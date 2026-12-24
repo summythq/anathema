@@ -611,7 +611,8 @@ fn apply_bytes(buf: &mut [u8], buf_base_va: u64, va: u64, expect: &[u8], replace
 
 /// Disables PCIe 10-bit tags in `IOPCIeFamily::probeBusGated` when uniquely matched in `xkc.bin`.
 pub fn patch_pci_10bit_tags(kext_blob: &mut [u8]) -> usize {
-    const SIG: [u8; 12] = [0x0f, 0xba, 0xe3, 0x11, 0x73, 0x4a, 0x48, 0x8b, 0x41, 0x78, 0x48, 0x8b];
+    // the 27.3 KDK (26C60): btl $17, %ebx; jae past the write of the enable bit; movq 0x80(%rcx), %rax
+    const SIG: [u8; 12] = [0x0f, 0xba, 0xe3, 0x11, 0x73, 0x4d, 0x48, 0x8b, 0x81, 0x80, 0x00, 0x00];
     let hits: Vec<usize> = kext_blob
         .windows(SIG.len())
         .enumerate()
@@ -627,8 +628,9 @@ pub fn patch_pci_10bit_tags(kext_blob: &mut [u8]) -> usize {
 /// Makes `AppleUSBXHCIPCI::start` skip its MSI interrupt and take the INTx one, when both sites match exactly once in
 /// `xkc.bin` (see xhci.rs for why). Returns 1 when patched, otherwise the larger hit count (0 or 2 and up).
 pub fn patch_xhci_intx(kext_blob: &mut [u8]) -> usize {
-    // testb $1, -0x32(%rbp) (type has kIOInterruptTypePCIMessaged); jne to the MSI path; leal 1(%r12), %r14d
-    const SIG: [u8; 11] = [0xf6, 0x45, 0xce, 0x01, 0x75, 0x37, 0x45, 0x8d, 0x74, 0x24, 0x01];
+    // the driver of the 27.3 KDK (26C60):
+    // testb $1, -0x32(%rbp) (type has kIOInterruptTypePCIMessaged); jne to the MSI path; leal 2(%r15), %esi
+    const SIG: [u8; 10] = [0xf6, 0x45, 0xce, 0x01, 0x75, 0x2a, 0x41, 0x8d, 0x77, 0x02];
     let hits: Vec<usize> = kext_blob
         .windows(SIG.len())
         .enumerate()
@@ -636,9 +638,9 @@ pub fn patch_xhci_intx(kext_blob: &mut [u8]) -> usize {
         .map(|(i, _)| i)
         .collect();
     // the fallback then takes the last index it saw, the MSI one: make it index 0, the INTx pin.
-    // movl %ebx, %r8d; call createInterruptSource; movq %rax, 0xe80(%r13); testq %rax, %rax
+    // movl %r15d, %r8d; call filterInterruptEventSource; movq %rax, 0xef8(%r13); testq %rax, %rax
     let index_sites: Vec<usize> = (0..kext_blob.len().saturating_sub(18))
-        .filter(|&i| kext_blob[i..i + 4] == [0x41, 0x89, 0xd8, 0xe8] && kext_blob[i + 8..i + 18] == [0x49, 0x89, 0x85, 0x80, 0x0e, 0, 0, 0x48, 0x85, 0xc0])
+        .filter(|&i| kext_blob[i..i + 4] == [0x45, 0x89, 0xf8, 0xe8] && kext_blob[i + 8..i + 18] == [0x49, 0x89, 0x85, 0xf8, 0x0e, 0, 0, 0x48, 0x85, 0xc0])
         .collect();
     if hits.len() == 1 && index_sites.len() == 1 {
         kext_blob[hits[0] + 4..hits[0] + 6].copy_from_slice(&[0x66, 0x90]);

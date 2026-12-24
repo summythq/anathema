@@ -2,10 +2,10 @@
 //! `EFI/BOOT/BOOTX64.EFI` is not ours to touch unless it is our loader too.
 mod common;
 use anathema_update::updater::{Outcome, Updater};
-use anathema_xboot::update::{check, Esp};
+use anathema_xboot::update::{check, Esp, Outcome as Loader, ROLLED_BACK};
+use common::image::{start, Image};
 use common::*;
 use std::collections::BTreeMap;
-use std::io::{Read, Write};
 
 const BOOT: &str = "efi/boot/bootx64.efi";
 const BOOT_PREV: &str = "efi/boot/bootx64.efi.prev";
@@ -59,52 +59,23 @@ fn new_loader() -> Vec<u8> {
     standard_update().remove(0).data
 }
 
-/// The loader's view of the test image.
-struct Image(Mem);
-
-impl Image {
-    fn fs(&self) -> fatfs::FileSystem<Mem> {
-        fatfs::FileSystem::new(self.0.clone(), fatfs::FsOptions::new()).unwrap()
-    }
-}
-
-impl Esp for Image {
-    fn read(&mut self, p: &str) -> Option<Vec<u8>> {
-        let fs = self.fs();
-        let mut f = fs.root_dir().open_file(p).ok()?;
-        let mut out = Vec::new();
-        f.read_to_end(&mut out).ok()?;
-        Some(out)
-    }
-    fn exists(&mut self, p: &str) -> Option<bool> {
-        Some(self.fs().root_dir().open_file(p).is_ok())
-    }
-    fn write(&mut self, p: &str, data: &[u8]) -> bool {
-        let fs = self.fs();
-        let Ok(mut f) = fs.root_dir().create_file(p) else { return false };
-        f.truncate().is_ok() && f.write_all(data).is_ok()
-    }
-    fn remove(&mut self, p: &str) -> bool {
-        self.fs().root_dir().remove(p).is_ok()
-    }
-    fn rename(&mut self, from: &str, to: &str) -> bool {
-        let fs = self.fs();
-        let root = fs.root_dir();
-        root.rename(from, &root, to).is_ok()
-    }
-}
-
 /// Three starts that never reach macOS, and the one that gives up.
 fn never_boots(mem: &Mem) {
     let mut esp = Image(mem.clone());
     for _ in 0..4 {
-        check(&mut esp, &mut String::new());
+        start(&mut esp);
     }
 }
 
-/// Everything but the counter's own traces. A pending file cut short while being written is ignored by the loader.
+fn traded(mem: &Mem) -> Vec<anathema_fat::Swap> {
+    anathema_fat::swaps(&String::from_utf8(Image(mem.clone()).read(ROLLED_BACK).unwrap_or_default()).unwrap())
+}
+
+/// Everything but the counter's own traces, and what an update that was undone left for the helper to remove. A pending
+/// file cut short while being written is ignored by the loader.
 fn files(mem: &Mem) -> BTreeMap<String, Vec<u8>> {
     let mut s = snapshot(mem);
+    traded(mem).iter().for_each(|t| drop(s.remove(&t.from.to_ascii_lowercase())));
     s.retain(|k, v| !k.ends_with(".new") && k != "anathema/update-rolled-back" && !(k == "anathema/update-pending" && !v.ends_with(b"end\n")));
     s
 }
@@ -388,5 +359,25 @@ fn a_list_that_cannot_be_carried_changes_nothing_on_a_shared_esp() {
     // the standard update's collection has no place for a list
     assert_eq!(updater(&env, &op).apply(&stage(&env, "0.2.0", &standard_update())), Outcome::Failed);
     assert!(env.status()["message"].as_str().unwrap().contains("list of system programs"));
+    assert_eq!(snapshot(&mem), before);
+}
+
+/// The power goes when one of the two loaders is back, and that one starts this Mac: the helper brings back the other.
+#[test]
+fn a_way_back_cut_between_two_loaders_is_finished_in_macos() {
+    let (env, mem) = (Env::new(), both());
+    let before = snapshot(&mem);
+    let op = Opener::new(mem.clone());
+    assert_eq!(apply(&env, &op, None), Outcome::Done);
+    let mut esp = Image(mem.clone());
+    while check(&mut esp, &mut String::new()) != Loader::RolledBack {}
+    let swaps = traded(&mem);
+    let (last, first) = swaps.split_last().unwrap();
+    for s in first {
+        assert_eq!(anathema_fat::Fat::open(mem.clone()).unwrap().finish(s, &mut || Ok(())), Ok(true));
+    }
+    assert!(last.path.ends_with(".EFI"));
+    assert_ne!(files(&mem), before);
+    assert_eq!(updater(&env, &op).confirm(), Outcome::Done);
     assert_eq!(snapshot(&mem), before);
 }

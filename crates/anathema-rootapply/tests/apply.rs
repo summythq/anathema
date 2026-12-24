@@ -258,8 +258,34 @@ fn applies_like_apply_sh() {
         assert_eq!(m["/usr/sbin/visudo"], (0, 0, 0o111));
     }
     assert_eq!(m[&format!("{n}/users/alice.plist")], (0, 0, 0o600));
-    assert_eq!(m["/Users/alice"], (501, 20, 0o755));
-    assert_eq!(m["/Users/alice/Library/Containers"], (501, 20, 0o700));
+    // the first account's home as macOS 27.3 makes one: the other accounts reach Public and nothing else
+    for (p, mode) in [
+        ("", 0o750),
+        ("/Desktop", 0o700),
+        ("/Documents", 0o700),
+        ("/Downloads", 0o700),
+        ("/Library", 0o700),
+        ("/Library/Application Support", 0o755),
+        ("/Library/Caches", 0o700),
+        ("/Library/Compositions", 0o700),
+        ("/Library/Containers", 0o700),
+        ("/Library/Daemon Containers", 0o700),
+        ("/Library/Favorites", 0o700),
+        ("/Library/Group Containers", 0o700),
+        ("/Library/Input Methods", 0o700),
+        ("/Library/Preferences", 0o700),
+        ("/Movies", 0o700),
+        ("/Music", 0o700),
+        ("/Pictures", 0o700),
+        ("/Public", 0o755),
+        ("/Public/Drop Box", 0o733),
+        ("/Library/.localized", 0o644),
+        ("/Pictures/.localized", 0o644),
+        ("/Public/Drop Box/.localized", 0o644),
+    ] {
+        assert_eq!(m[&format!("/Users/alice{p}")], (501, 20, mode), "~{p}");
+        assert!(tree.join(format!("Users/alice{p}")).exists(), "~{p}");
+    }
     assert_eq!(m["/Library/Preferences"].1, 80, "new dirs take the parent's group from the base manifest");
     assert_eq!(m["/usr/libexec/init_featureflags"], (0, 0, 0o755));
     assert_eq!(m["/usr/local/sbin/anathema-bootfix"], (0, 0, 0o755));

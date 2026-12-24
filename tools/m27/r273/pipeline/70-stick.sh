@@ -51,6 +51,7 @@ python3 -I "$P/gen_ahci_override.py" "$S/ext_ovr/AppleAHCIPort.kext" "$KDK273/Ex
 
 # ---- 3. AnathemaAccel (built in a copy so the repo stays clean)
 log "AnathemaAccel"
+rm -rf "$S/shared"; cp -R "$M27T/kext/shared" "$S/shared"   # the kext copies next to it include ../shared/*.h
 rm -rf "$S/accel_src" "$S/ext_ana"
 cp -R "$M27T/kext/AnathemaAccel" "$S/accel_src"
 (cd "$S/accel_src" && bash ./build.sh) >"$S/accel_build.log" 2>&1 || { tail -20 "$S/accel_build.log" >&2; die "AnathemaAccel build failed (log: $S/accel_build.log)"; }
@@ -168,14 +169,17 @@ case ${M27_WIFI:-0} in
     fi ;;
   *) die "M27_WIFI must be native or intel, not '$M27_WIFI'" ;;
 esac
-# M27_LAPTOP=1 (experimental, off by default): Anathema's own laptop drivers, built from source. PS/2 keyboard and
-# touchpad (kext/AnathemaPS2), and ACPI battery, AC, lid, backlight and embedded controller (kext/AnathemaPlatform).
-# Each stays unloaded on a machine without the hardware. Not run on a real laptop yet. Boot-arg anacpi_events=1 gives
-# them the firmware's ACPI events (Notify()); without it they poll.
-LAPTOP_ARGS=
-if [ "${M27_LAPTOP:-0}" = 1 ]; then
-  LAPTOP_ARGS=" anacpi_events=1"
-  for k in AnathemaPS2 AnathemaPlatform AnathemaI2CHID AnathemaAMDGPIO; do
+# A laptop's own keyboard and touchpad, in by default (M27_INPUT=0 leaves them out): PS/2 (kext/AnathemaPS2) and HID over
+# I2C (kext/AnathemaI2CHID), with the AMD GPIO controller of AMD laptops (kext/AnathemaAMDGPIO). They look for their
+# devices in ACPI and touch nothing without them. M27_LAPTOP=1 (experimental, off by default) adds ACPI battery, AC, lid,
+# backlight and embedded controller (kext/AnathemaPlatform), and boot-arg anacpi_events=1, which gives it the firmware's
+# ACPI events (Notify()); without it it polls.
+LAPTOP_ARGS= INPUT_KEXTS=
+[ "${M27_INPUT:-1}" != 1 ] || INPUT_KEXTS="AnathemaPS2 AnathemaI2CHID AnathemaAMDGPIO"
+if [ "${M27_LAPTOP:-0}" = 1 ]; then INPUT_KEXTS="$INPUT_KEXTS AnathemaPlatform" LAPTOP_ARGS=" anacpi_events=1"; fi
+if [ -n "$INPUT_KEXTS" ]; then
+  cp -R "$M27T/kext/shared" "$S/"
+  for k in $INPUT_KEXTS; do
     [ -d "$M27T/kext/$k" ] || continue
     log "$k"
     rm -rf "$S/${k}_src"

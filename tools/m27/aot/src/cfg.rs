@@ -627,12 +627,8 @@ impl Program {
         let mut want = 0u64;
         if !same.is_empty() {
             for (&a, _) in self.insns.range(s..e) {
-                if self.table_dispatch(a) {
-                    for (_, (_, i)) in self.insns.range(a.saturating_sub(16)..a) {
-                        if let Insn::Ld { rn, addr: Addr::Reg { .. }, .. } = *i {
-                            want |= 1 << rn;
-                        }
-                    }
+                if let Some(rn) = self.dispatch_base(a) {
+                    want |= 1 << rn;
                 }
             }
         }
@@ -814,10 +810,7 @@ impl Program {
         // the base registers of the dispatches' register-indexed loads
         let base_regs: BTreeSet<u8> = dispatches
             .iter()
-            .flat_map(|&(a, _)| self.insns.range(a.saturating_sub(16)..a).filter_map(|(_, (_, i))| match *i {
-                Insn::Ld { rn, addr: Addr::Reg { .. }, .. } if rn != SP && rn != ZR => Some(rn),
-                _ => None,
-            }))
+            .filter_map(|&(a, _)| self.dispatch_base(a).filter(|&rn| rn != SP && rn != ZR))
             .collect();
         // The cases each dispatch is taken to have while propagating: none at first; then, for every dispatch whose
         // target the propagation knows, its table read ending at any other table base the range loads and at the
@@ -1141,16 +1134,38 @@ impl Program {
         false
     }
 
-    /// True if the `br` at `a` dispatches through a jump table: a register-indexed load of a byte, halfword or word entry
-    /// (`ldrb`/`ldrh`/`ldrsw ..., [base, index, lsl #n]`) and an add of it to a base come just before it.
+    /// True if the `br` at `a` dispatches through a jump table.
     fn table_dispatch(&self, a: u64) -> bool {
-        let Some((_, Insn::Br { rn })) = self.insns.get(&a) else { return false };
-        let back: Vec<&Insn> = self.insns.range(a.saturating_sub(16)..a).rev().map(|(_, (_, i))| i).collect();
-        let adds = back.iter().any(|i| match **i {
-            Insn::AddSubSh { sub: false, set: false, rd, .. } | Insn::AddSubExt { sub: false, set: false, rd, .. } => rd == *rn,
-            _ => false,
-        });
-        adds && back.iter().any(|i| matches!(**i, Insn::Ld { size, addr: Addr::Reg { .. }, .. } if size <= 2))
+        self.dispatch_base(a).is_some()
+    }
+
+    /// The register with the table's address, if the `br` at `a` dispatches through a jump table: the target is a sum, and
+    /// one side of it a register-indexed load of a byte, halfword or word entry (`ldrb`/`ldrh`/`ldrsw ..., [base, index,
+    /// lsl #n]`). Follows the registers back from the `br`: the compiler puts instructions of the cases in between, and
+    /// with -Oz calls of outlined ones.
+    fn dispatch_base(&self, a: u64) -> Option<u8> {
+        let Some((_, Insn::Br { rn })) = self.insns.get(&a) else { return None };
+        let mut want = vec![*rn];
+        let mut summed = false;
+        for (_, (_, i)) in self.insns.range(a.saturating_sub(64)..a).rev() {
+            match *i {
+                Insn::B { .. } | Insn::Br { .. } | Insn::Blr { .. } | Insn::Ret { .. } | Insn::Eret => return None,
+                Insn::Ld { size, rt, rn, addr: Addr::Reg { .. }, .. } if summed && size <= 2 && want.contains(&rt) => return Some(rn),
+                Insn::AddSubSh { sub: false, set: false, rd, rn, rm, .. } | Insn::AddSubExt { sub: false, set: false, rd, rn, rm, .. } if !summed && want == [rd] => {
+                    want = vec![rn, rm];
+                    summed = true;
+                    continue;
+                }
+                _ => {}
+            }
+            let mut w = vec![];
+            writes(i, &mut w);
+            want.retain(|r| !w.contains(r));
+            if want.is_empty() {
+                return None;
+            }
+        }
+        None
     }
 
     /// The cases of a `br` into a row of `b` instructions, as hand-written assembly has them (tract's kernels, in every
@@ -2357,6 +2372,23 @@ pub(crate) mod tests {
         let p = with_table(&code, &[CODE], &[0, 4, 1]);
         match p.resolved.get(&(CODE + 24)) {
             Some(Resolved::Table(t)) => assert_eq!(t, &vec![CODE + 28, CODE + 44]),
+            other => panic!("br x9 not resolved: {:?}", other.is_some()),
+        }
+    }
+
+    #[test]
+    fn instructions_of_the_cases_between_the_table_load_and_the_br() {
+        // The same with three instructions between the sum and the `br` (clang -Oz moves what the cases have in common up
+        // there). The load was looked for in the last four only, so the parked base was not followed; the table, listed as
+        // a function start in the code, then got a jump written over its first entry.
+        //   6: mov s15, v0.s[3]  7: mov s14, v0.s[1]  8: nop  9: br x9  10: mov x21, x27 ... 13: cbnz x0, 2  14: ret
+        let code = [
+            0x9000_003b, 0x9104_037b, 0x9240_0108, 0x1000_00e9, 0x3868_6b6a, 0x8b0a_0929, 0x5e1c_040f, 0x5e0c_040e, 0xd503_201f, 0xd61f_0120, 0xaa1b_03f5, 0xf940_03fb,
+            0xaa15_03fb, cbnz_x0(-11), RET,
+        ];
+        let p = with_table(&code, &[CODE], &[0, 4, 1]);
+        match p.resolved.get(&(CODE + 36)) {
+            Some(Resolved::Table(t)) => assert_eq!(t, &vec![CODE + 40, CODE + 56]),
             other => panic!("br x9 not resolved: {:?}", other.is_some()),
         }
     }

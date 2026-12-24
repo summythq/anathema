@@ -1,0 +1,39 @@
+name: Mac retry
+
+# When the Mac run ended only because GitHub gave it no runner, ask again, at most twice. Runs no code from the
+# repository. A job that ran and failed is left alone, and so is a run that a newer commit replaced.
+on:
+  workflow_run:
+    workflows: [Mac, runtime objects]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  retry:
+    if: github.event.workflow_run.conclusion != 'success' && github.event.workflow_run.run_attempt < 3
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+      checks: read
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN: ${{ github.event.workflow_run.id }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
+          BRANCH: ${{ github.event.workflow_run.head_branch }}
+          HEAD_REPO: ${{ github.event.workflow_run.head_repository.full_name }}
+        run: |
+          set -euo pipefail
+          jobs=$(gh api "repos/$REPO/actions/runs/$RUN/jobs?filter=latest&per_page=100" \
+            --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "cancelled") | .id')
+          [ -n "$jobs" ] || exit 0
+          for job in $jobs; do
+            gh api "repos/$REPO/check-runs/$job/annotations" --jq '.[].message' | grep -q 'was not acquired by Runner' || exit 0
+          done
+          # the branch moved on: the newer commit has its own run, and re-running this one would cancel that one
+          head=$(gh api "repos/$HEAD_REPO/commits/heads/$BRANCH" --jq .sha)
+          [ "$head" = "$SHA" ] || exit 0
+          echo "Not tested yet: GitHub gave no Mac. Asking again." >> "$GITHUB_STEP_SUMMARY"
+          gh api -X POST "repos/$REPO/actions/runs/$RUN/rerun-failed-jobs"

@@ -6,12 +6,19 @@
 //! which files belong together. When the kext collection's list of system programs turns out damaged later on
 //! (trustlist.rs), the loader goes back to that set at once ([`undo_damaged`]).
 //!
-//! Every step is safe to lose power in: files are moved with a rename (no copy, no extra space), and the pending
-//! file goes last, so the next boot finishes the job. When anything is in doubt the boot goes on unchanged.
+//! Every step is safe to lose power in. A firmware's rename is not: it takes the old name away first, and a loader
+//! without a name is a PC that starts nothing. So the files trade places by one sector each (crates/anathema-fat), and
+//! what is to be traded is written down before (`swap=` lines of [`ROLLED_BACK`]): the next start does the rest. The
+//! pending file is gone by then, because the loader that comes back may be one that would still rename and remove.
+//! The other files are written and removed the firmware's way, and a cut in that can leave a name that points to free
+//! space. [`mend`] comes before every other write, or the marker would share that space with a log.
+//! When anything is in doubt the boot goes on unchanged.
 
+use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
+use anathema_fat::{Disk, Fat, Swap};
 use core::fmt::Write;
 
 pub const PENDING: &str = "anathema/update-pending";
@@ -92,6 +99,11 @@ pub trait Esp {
     fn remove(&mut self, path: &str) -> bool;
     /// Moves a file within its directory; `to` must not exist.
     fn rename(&mut self, from: &str, to: &str) -> bool;
+    /// The partition itself, with all that was written so far on the drive. A write to it is on the drive when it
+    /// returns. None: only the firmware's own way is left, which a power cut can break.
+    fn disk(&mut self) -> Option<Box<dyn Disk + '_>> {
+        None
+    }
 }
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
@@ -100,7 +112,7 @@ pub enum Outcome {
     Nothing,
     /// this is boot number n of an unconfirmed update
     Counted(u32),
-    /// the previous files are back and the counter is gone: reset the machine
+    /// the counter is gone, and [`take_back`] puts the previous files back: call it, then reset the machine
     RolledBack,
     /// the ESP would not take a write (or an old copy cannot be read): boot what is there
     Failed,
@@ -152,13 +164,30 @@ fn parse(text: &str) -> Option<Pending<'_>> {
     Some(Pending { version: version?, previous: previous?, tries: tries?, targets, loaders, damaged })
 }
 
+/// The very first at a start: finishes the removal of files that a power cut left half removed (anathema-fat). True: there
+/// were some, so reset the machine, the firmware may still hold what was there before.
+pub fn mend(esp: &mut impl Esp, log: &mut String) -> bool {
+    let Some(mut fat) = esp.disk().and_then(|d| Fat::open(d).ok()) else { return false };
+    match fat.mend() {
+        Ok(names) if names.is_empty() => false,
+        Ok(names) => {
+            let _ = writeln!(log, "half removed before a power cut, gone now: {}", names.join(", "));
+            true
+        }
+        Err(e) => {
+            let _ = writeln!(log, "{e}");
+            false
+        }
+    }
+}
+
 /// Run once per boot, before anything else is read from the ESP. `log` gets a line for the boot log.
 pub fn check(esp: &mut impl Esp, log: &mut String) -> Outcome {
-    let Some(raw) = esp.read(PENDING) else { return Outcome::Nothing };
-    let Some(text) = core::str::from_utf8(&raw).ok() else { return Outcome::Nothing };
+    let Some(raw) = esp.read(PENDING) else { return half_back(esp, log) };
+    let text = core::str::from_utf8(&raw).unwrap_or("");
     let Some(p) = parse(text) else {
         let _ = writeln!(log, "update-pending is not readable, ignored");
-        return Outcome::Nothing;
+        return half_back(esp, log);
     };
     if p.tries < MAX_TRIES {
         let n = p.tries + 1;
@@ -169,7 +198,7 @@ pub fn check(esp: &mut impl Esp, log: &mut String) -> Outcome {
         let _ = writeln!(log, "update {}: unconfirmed boot {n} of {MAX_TRIES}", p.version);
         return Outcome::Counted(n);
     }
-    roll_back(esp, &p, log)
+    roll_back(esp, &p, text, log)
 }
 
 fn with_tries(text: &str, n: u32) -> String {
@@ -188,31 +217,33 @@ pub fn recount(raw: &[u8], n: u32) -> Option<String> {
 /// the loader and the collection belong together. `Nothing`: there is no such set, and nothing was changed.
 pub fn undo_damaged(esp: &mut impl Esp, usable: impl Fn(&[u8]) -> bool, log: &mut String) -> Outcome {
     // an update that is still unconfirmed, else the last good one
-    let raw = [PENDING, UNDO].iter().find_map(|f| esp.read(f).filter(|r| core::str::from_utf8(r).is_ok_and(|t| parse(t).is_some())));
-    let Some(raw) = raw else { return Outcome::Nothing };
+    let raw = [PENDING, UNDO].iter().find_map(|f| esp.read(f).filter(|r| core::str::from_utf8(r).is_ok_and(|t| parse(t).is_some())).map(|r| (*f, r)));
+    let Some((file, raw)) = raw else { return Outcome::Nothing };
     let Some(body) = core::str::from_utf8(&raw).ok().and_then(|t| t.strip_suffix("end\n")) else { return Outcome::Nothing };
     let prev = format!("{KEXT_COLLECTION}.prev");
     if !body.lines().any(|l| l.strip_prefix("target=") == Some(KEXT_COLLECTION)) || !esp.read(&prev).is_some_and(|kc| usable(&kc)) {
         let _ = writeln!(log, "no usable earlier kext collection to go back to");
         return Outcome::Nothing;
     }
-    // as a pending file that is out of tries, so `check` finishes the job after a power cut
+    // as a pending file that is out of tries, so `check` finishes the job after a power cut. One that is there already is
+    // not written again: cut short, that would lose it, and as it is the next start ends up here once more.
     let mut text = with_tries(body, MAX_TRIES);
     if !text.contains(DAMAGED) {
         text.push_str(DAMAGED);
     }
     text.push_str("end\n");
-    if !esp.write(PENDING, text.as_bytes()) {
+    if file == UNDO && !esp.write(PENDING, text.as_bytes()) {
         let _ = writeln!(log, "cannot write {PENDING}: nothing put back");
         return Outcome::Failed;
     }
     match parse(&text) {
-        Some(p) => roll_back(esp, &p, log),
+        Some(p) => roll_back(esp, &p, &text, log),
         None => Outcome::Failed,
     }
 }
 
-fn roll_back(esp: &mut impl Esp, p: &Pending, log: &mut String) -> Outcome {
+/// `text`: the pending file `p` is from, as the next start has to find it if this one renames.
+fn roll_back(esp: &mut impl Esp, p: &Pending, text: &str, log: &mut String) -> Outcome {
     let _ = if p.damaged {
         writeln!(log, "the kext collection of {} is damaged: going back to {}", p.version, p.previous)
     } else {
@@ -236,7 +267,8 @@ fn roll_back(esp: &mut impl Esp, p: &Pending, log: &mut String) -> Outcome {
         // another system may have put its loader there since: that file and the old copy beside it stay
         if t == LOADER && esp.exists(t) != Some(false) {
             match esp.read(t) {
-                Some(d) if is_ours(&d) => {}
+                // empty: made by `trade` below, before a power cut
+                Some(d) if d.is_empty() || is_ours(&d) => {}
                 Some(_) => {
                     let _ = writeln!(log, "{t} is not Anathema's loader, left alone");
                     continue;
@@ -267,11 +299,30 @@ fn roll_back(esp: &mut impl Esp, p: &Pending, log: &mut String) -> Outcome {
             false => Outcome::Failed,
         };
     }
-    let marker = format!("version={}\nprevious={}\n{}", p.version, p.previous, if p.damaged { DAMAGED } else { "" });
+    let swaps = match trade(esp, &plan) {
+        Ok(s) => s,
+        Err(e) => {
+            let _ = writeln!(log, "{e}: the files are renamed, keep the power on");
+            if esp.read(PENDING).as_deref() != Some(text.as_bytes()) && !esp.write(PENDING, text.as_bytes()) {
+                return Outcome::Failed;
+            }
+            Vec::new()
+        }
+    };
+    let mut marker = format!("version={}\nprevious={}\n{}", p.version, p.previous, if p.damaged { DAMAGED } else { "" });
+    for s in &swaps {
+        let _ = writeln!(marker, "swap={s}");
+    }
+    if !swaps.is_empty() {
+        marker.push_str("end\n");
+    }
     if !esp.write(ROLLED_BACK, marker.as_bytes()) {
         return Outcome::Failed;
     }
     for (t, has_prev) in plan {
+        if has_prev && !swaps.is_empty() {
+            continue; // take_back does it
+        }
         let done = (esp.exists(t) == Some(false) || esp.remove(t))
             && if has_prev { esp.rename(&format!("{t}.prev"), t) } else { esp.remove(&format!("{t}.prev-absent")) };
         if !done {
@@ -285,6 +336,68 @@ fn roll_back(esp: &mut impl Esp, p: &Pending, log: &mut String) -> Outcome {
     } else {
         Outcome::Failed
     }
+}
+
+/// What [`take_back`] is to do for the targets with an old copy, in their order.
+fn trade(esp: &mut impl Esp, plan: &[(&str, bool)]) -> Result<Vec<Swap>, String> {
+    let back = || plan.iter().filter(|(_, has_prev)| *has_prev).map(|(t, _)| *t);
+    if back().next().is_none() {
+        return Ok(Vec::new());
+    }
+    for t in back() {
+        // an older helper renamed, and a cut there left no file: a name for the old copy to come to
+        if esp.exists(t) == Some(false) && !esp.write(t, b"") {
+            return Err(format!("{t} cannot be made"));
+        }
+    }
+    let mut fat = Fat::open(esp.disk().ok_or("no way to the partition itself")?)?;
+    back().map(|t| fat.swap(t, &format!("{t}.prev"))).collect()
+}
+
+/// The swaps of a whole marker file.
+fn swaps(esp: &mut impl Esp) -> Vec<Swap> {
+    let raw = esp.read(ROLLED_BACK).unwrap_or_default();
+    core::str::from_utf8(&raw).map(anathema_fat::swaps).unwrap_or_default()
+}
+
+/// No update is waiting, but the power may have gone while the previous files were put back.
+fn half_back(esp: &mut impl Esp, log: &mut String) -> Outcome {
+    let swaps = swaps(esp);
+    if swaps.is_empty() {
+        return Outcome::Nothing;
+    }
+    let Some(mut fat) = esp.disk().and_then(|d| Fat::open(d).ok()) else { return Outcome::Nothing };
+    // a file that is not the one it was has been changed by somebody else since: it stays
+    if swaps.iter().any(|s| fat.is_done(s) == Ok(false)) {
+        let _ = writeln!(log, "the way back to the previous files was cut short: going on");
+        return Outcome::RolledBack;
+    }
+    Outcome::Nothing
+}
+
+/// After [`Outcome::RolledBack`], and last of all before the reset: the firmware does not see these writes, and one of
+/// its own after them can put an old sector over them. False: do not reset, or every start would.
+pub fn take_back(esp: &mut impl Esp, log: &mut String) -> bool {
+    let swaps = swaps(esp);
+    if swaps.is_empty() {
+        return true; // all done by renaming
+    }
+    let mut fat = match esp.disk().ok_or_else(|| "the partition is gone".into()).and_then(Fat::open) {
+        Ok(f) => f,
+        Err(e) => {
+            let _ = writeln!(log, "{e}");
+            return false;
+        }
+    };
+    for s in &swaps {
+        if fat.is_done(s) == Ok(false) {
+            if let Err(e) = fat.finish(s, &mut || Ok(())) {
+                let _ = writeln!(log, "could not put {} back: {e}", s.path);
+                return false;
+            }
+        }
+    }
+    true
 }
 
 fn clear(esp: &mut impl Esp) -> bool {

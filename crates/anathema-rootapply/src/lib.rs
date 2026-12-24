@@ -9,6 +9,7 @@ use plist::{Dictionary, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
 use tree::{basename, dirname, join, load_manifest, Content};
+pub mod home;
 pub use tree::{Data, Inode, MemFs, Meta, Node, Tree};
 
 const NECP: &[u8] = include_bytes!("../data/necp.plist");
@@ -779,16 +780,19 @@ impl Applier {
         self.t.write_bytes(&format!("{s}/Index.plist"), &idx, 0o644, 0, Some(0))?;
 
         say("== fix273t: the home belongs to the user; container roots exist");
-        self.t.chown_r(&uh, 501, 20);
-        for d in ["Containers", "Group Containers", "Daemon Containers", "Application Support", "Caches", "Preferences"] {
-            let dp = format!("{uh}/Library/{d}");
+        // the folders macOS copies from its user template into a new home. The login makes Desktop, Documents and Downloads
+        // itself, but not the others, and without Pictures Photos has no place for its library ("cannot find the System
+        // Photo Library"). Their modes are what keeps the other accounts out.
+        for f in home::HOME_FOLDERS {
+            let dp = format!("{uh}/{}", f.path);
             self.t.mkdir_p(&dp)?;
-            self.t.chown(&dp, 501, 20);
+            if f.localized {
+                self.t.write_bytes(&format!("{dp}/.localized"), b"", 0o644, 0, Some(0))?;
+            }
+            self.t.chmod(&dp, f.mode);
         }
-        self.t.chmod(&uh, 0o755);
-        for d in ["Containers", "Group Containers", "Daemon Containers"] {
-            self.t.chmod(&format!("{uh}/Library/{d}"), 0o700);
-        }
+        self.t.chown_r(&uh, 501, 20);
+        self.t.chmod(&uh, home::HOME_MODE);
 
         say("== no Apple software updates");
         let su = "/Library/Preferences/com.apple.SoftwareUpdate";

@@ -29,3 +29,87 @@ or git.
 ## Withdrawing a version
 
 - [ ] `tools/release/sign-revoked.sh --system 1.2.3 --live` (or `--app`, `--drivers`). Earlier entries are kept.
+
+## Before publishing an installer
+
+Learned with 0.1.0 to 0.1.2. All of it, for the exact files that will be published. If one file changes, do it again.
+
+- [ ] One full install of that image in a virtual machine, beside another system: the other system's drive unchanged,
+      five starts into the chosen system, macOS to the desktop.
+- [ ] The repair of an install made by the previous version.
+- [ ] Two real PCs, at least one with the other system the notes make promises about. A virtual machine does not show
+      what firmware does (a black screen after the start menu showed only on a Dell XPS 8700).
+- [ ] The new app downloads the new image. 0.1.1's app fetched the image of 0.1.0, and its testers tried the wrong one.
+- [ ] A USB drive written by each app on real hardware. A test on a file does not show what Windows or a Mac does to a
+      drive.
+- [ ] What was not tested is written in the notes.
+
+## Image and licence archive
+
+Run on a Linux machine, from a clean checkout of the release commit. **Not run while writing this list.**
+
+```sh
+tools/release/engine-bundle.sh OLD.tar.gz NAME OUT_DIR
+tools/m27/gui/image/pack-from-bundle.sh WORK --bundle OUT_DIR/NAME.tar.gz --br-out BUILDROOT_OUTPUT
+tools/release/add-image.sh installer-vX.Y.Z IMAGE.img.zst LICENSES.tar.zst
+```
+
+The scripts say at the top what they need and what they check. The licence list must include every Rust crate
+(`python3 tools/notices/crates.py --check`, run on December 23).
+
+## Mac files by hand
+
+GitHub often has no Mac runner. Then build the two Mac downloads on your own Mac, with paths remapped so that no file
+names your home folder.
+
+The terminal flasher needs only the Command Line Tools. Run on December 23 on the 0.1.2 sources:
+
+```sh
+VERSION=0.1.2
+export RUSTFLAGS="--remap-path-prefix=$HOME=/build"
+rustup target add aarch64-apple-darwin x86_64-apple-darwin
+for t in aarch64-apple-darwin x86_64-apple-darwin; do cargo build --locked --release -p anathema-flash --target $t; done
+mkdir -p bin out
+lipo -create target/{aarch64,x86_64}-apple-darwin/release/anathema-flash -output bin/anathema-flash
+codesign -s - -f bin/anathema-flash
+d=Anathema-flash-macos-$VERSION
+mkdir "$d" && cp bin/anathema-flash LICENSE THIRD_PARTY_CRATES.txt "$d/"
+ditto -c -k --keepParent "$d" "out/$d.zip"
+installers/check-licenses.sh "out/$d.zip"
+```
+
+The app needs Xcode (the Command Line Tools alone stop on SwiftUI's macros). **Not run while writing this list:**
+
+```sh
+OUT="$PWD/app" VERSION="$VERSION" installers/macos/make-app.sh --flash "$PWD/bin/anathema-flash"
+ditto -c -k --keepParent app/Anathema.app "out/Anathema-macos-$VERSION.zip"
+installers/check-licenses.sh "out/Anathema-macos-$VERSION.zip"
+```
+
+Then look for home folders inside each zip. No output is good:
+
+```sh
+for f in out/*.zip; do t=$(mktemp -d); ditto -x -k "$f" "$t"; grep -r -a -l -e /Users/ -e /home/ "$t"; rm -rf "$t"; done
+```
+
+## Checking the files
+
+In a folder with every file of the release and `SHA256SUMS`, downloaded again from the draft (run on December 23 with
+the 0.1.2 files):
+
+```sh
+shasum -a 256 -c SHA256SUMS
+```
+
+`sign-sums.sh` needs the key, so it runs only on the machine that holds it. The draft's target must be the commit the
+files were built from.
+
+## The text of the notes
+
+- The warning a person needs first goes first, for example "read this if your PC has Windows or Linux that you need".
+- Say what was tested and on what: virtual machines, which real PCs. Say what was not.
+- Only real PCs count as real PCs. No names of testers without asking them.
+- Plain words and short sentences. Say what to do, not only what is wrong.
+- Keep the security warning in the known issues while privacy permissions don't protect.
+- The notes, the website's [help page](https://anathema.summyt.net/help/) and [troubleshooting](troubleshooting.md) say
+  the same things.
