@@ -19,6 +19,8 @@ typedef struct {
 #define x86_THREAD_STATE64 4
 #define x86_THREAD_STATE64_COUNT 42
 #define KERN_SUCCESS 0
+#define KERN_INVALID_ARGUMENT 4
+typedef int kern_return_t;
 #define F_GETPATH 50
 mach_port_t mach_task_self(void), mach_thread_self(void), pthread_mach_thread_np(pthread_t);
 int mach_vm_read_overwrite(mach_port_t, mach_vm_address_t, mach_vm_size_t, mach_vm_address_t, mach_vm_size_t *);
@@ -28,6 +30,7 @@ int task_threads(mach_port_t, thread_act_array_t *, mach_msg_type_number_t *), m
 uint64_t mach_absolute_time(void);
 void *pthread_get_stackaddr_np(pthread_t);
 size_t pthread_get_stacksize_np(pthread_t);
+pthread_t pthread_from_mach_thread_np(mach_port_t);
 int pthread_threadid_np(pthread_t, uint64_t *), pthread_main_np(void);
 
 struct mach_header { int x; };
@@ -42,6 +45,10 @@ pthread_introspection_hook_t pthread_introspection_hook_install(pthread_introspe
 enum { PTHREAD_INTROSPECTION_THREAD_START = 2, PTHREAD_INTROSPECTION_THREAD_TERMINATE = 3 };
 
 /* a signal set is an int there, and the thread state hangs on a pointer */
-typedef struct { struct { x86_thread_state64_t __ss; } *uc_mcontext; } darwin_ucontext_t;
+typedef struct {
+    struct { struct { uint16_t __trapno, __cpu; uint32_t __err; uint64_t __faultvaddr; } __es; x86_thread_state64_t __ss; struct { uint8_t __pad[512]; } __fs; } *uc_mcontext;
+    uint32_t uc_sigmask;
+    uint64_t uc_mcsize;
+} darwin_ucontext_t;
 #define ucontext_t darwin_ucontext_t
 #define sigset_t uint32_t

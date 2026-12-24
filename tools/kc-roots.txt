@@ -41,6 +41,8 @@ com.apple.AppleFSCompression.AppleFSCompressionTypeZlib
 com.apple.AppleFSCompression.AppleFSCompressionTypeDataless
 com.apple.iokit.IONDRVSupport
 com.apple.filesystems.lifs
+# hdiutil and the disk image mounter cannot attach a .dmg without it; tools/xcp/loadkexts.c starts it
+com.apple.driver.AppleDiskImages2
 com.apple.driver.usb.IOUSBHostHIDDevice
 com.apple.driver.usb.IOUSBHostHIDDeviceSafeBoot
 com.apple.iokit.IOHIDEventDriver

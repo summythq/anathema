@@ -66,4 +66,38 @@ static u64 aot_async_pop(aot_site *tab, u64 ret, u64 rbp, u64 slot, u64 lo) {
     return (pop & 15) == 8 && pop <= AOT_POP_MAX ? pop : 0;
 }
 
+/* Whether the callee entered with this entry word, for the x86 caller whose return address is at rsp[0], may be an async
+ * function that pops: the caller re-reserves with `sub rsp, 8` (48 83 ec 08) right after the call. An entry whose arm
+ * code returns with `ret` (bit 32, set by m27aot) is no async function. A frame the runtime builds itself for a native
+ * adapter (aot_rt.c sret_cb_call) has no return address, rsp[0] = 0: its adapter returns plainly. Reading the code at 0
+ * was mds's SIGSEGV on every query, through the struct-returning path filter SpotlightIndex calls (entry words from
+ * aot_find_fn keep only the low 32 bits, so bit 32 is clear there). */
+static int aot_async_ret(u64 entry, const u64 *rsp) {
+    u32 code;
+    if (entry >> 32 & 1 || !rsp[0]) return 0;
+    __builtin_memcpy(&code, (const void *)rsp[0], 4); /* a return address has any alignment */
+    return code == 0x08ec8348;
+}
+
+/* The same bytes also follow ordinary calls (padding before the next call's stack arguments), and m27aot cannot always
+ * tell that a function is not async: one whose only exits are jumps through a register (closure forwarders,
+ * reabstraction thunks) has no `ret` to go by. Popping 8 bytes for such a call leaves the native caller, and everything
+ * it calls, on a stack that is off by 8, until an aligned SSE access faults (Weather with Metal on: a general protection
+ * fault in swift_getGenericMetadata). Native async functions reach each other by jmp, so the only `call` an async
+ * function returns to is the job loop's, in libswift_Concurrency. `lib` names the library a return address is in (NULL:
+ * not known, then the bytes decide alone); the answer is kept per return address. */
+#define AOT_CALLERS 256
+static int aot_async_caller(u64 *tab, u64 ret, const char *(*lib)(u64 ret)) {
+    u64 *e = &tab[(ret ^ ret >> 8) % AOT_CALLERS];
+    u64 v = __atomic_load_n(e, __ATOMIC_RELAXED);
+    if (v >> 1 == ret) return v & 1;
+    const char *p = lib(ret), *b = p;
+    if (!p) return 1;
+    for (; *p; p++)
+        if (*p == '/') b = p + 1;
+    int yes = !__builtin_strcmp(b, "libswift_Concurrency.dylib");
+    __atomic_store_n(e, ret << 1 | (u64)yes, __ATOMIC_RELAXED);
+    return yes;
+}
+
 #endif

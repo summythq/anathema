@@ -1,0 +1,67 @@
+venus: Anathema backend for macOS guests
+
+On Darwin, build vn_renderer_anathema.c (AnathemaFB's virtio-gpu 3D user client) instead of vtest, link IOKit,
+leave the weak entry points nothing implements unresolved and dead-strip; vn_renderer_create uses it on Apple.
+
+Copyright 2026 Anathema contributors
+SPDX-License-Identifier: MIT (the same licence as the Mesa files it changes)
+
+diff --git a/src/virtio/vulkan/meson.build b/src/virtio/vulkan/meson.build
+index ff48d24..8e6236b 100644
+--- a/src/virtio/vulkan/meson.build
++++ b/src/virtio/vulkan/meson.build
+@@ -124,7 +124,13 @@ vn_link_args = [
+ 
+ vn_libs = []
+ 
+-if not with_platform_windows
++if host_machine.system() == 'darwin'
++  # Anathema: macOS guests reach virtio-gpu through AnathemaFB's user client, not vtest or DRM
++  libvn_files += files('vn_renderer_anathema.c')
++  vn_deps += dependency('appleframeworks', modules : ['IOKit', 'CoreFoundation'])
++  # the weak entrypoints nothing implements stay unresolved (null at run time), as for kosmickrisp
++  vn_link_args += ['-Wl,-undefined,dynamic_lookup', '-Wl,-dead_strip']
++elif not with_platform_windows
+   libvn_files += files('vn_renderer_vtest.c')
+ endif
+ 
+diff --git a/src/virtio/vulkan/vn_physical_device.c b/src/virtio/vulkan/vn_physical_device.c
+index 1eb8ff7..5ef6a0f 100644
+--- a/src/virtio/vulkan/vn_physical_device.c
++++ b/src/virtio/vulkan/vn_physical_device.c
+@@ -1219,7 +1219,7 @@ vn_physical_device_get_native_extensions(
+    exts->KHR_deferred_host_operations =
+       physical_dev->ray_tracing && renderer_exts->KHR_acceleration_structure;
+    exts->KHR_map_memory2 = true;
+-#if !DETECT_OS_WINDOWS
++#if !DETECT_OS_WINDOWS && !DETECT_OS_APPLE
+    exts->EXT_map_memory_placed = true;
+    exts->EXT_physical_device_drm = true;
+ #endif
+diff --git a/src/virtio/vulkan/vn_renderer.h b/src/virtio/vulkan/vn_renderer.h
+index ea224ea..c3de674 100644
+--- a/src/virtio/vulkan/vn_renderer.h
++++ b/src/virtio/vulkan/vn_renderer.h
+@@ -225,12 +225,21 @@ vn_renderer_create_vtest(struct vn_instance *instance,
+                          const VkAllocationCallbacks *alloc,
+                          struct vn_renderer **renderer);
+ 
++#ifdef __APPLE__
++VkResult
++vn_renderer_create_anathema(struct vn_instance *instance,
++                            const VkAllocationCallbacks *alloc,
++                            struct vn_renderer **renderer);
++#endif
++
+ static inline VkResult
+ vn_renderer_create(struct vn_instance *instance,
+                    const VkAllocationCallbacks *alloc,
+                    struct vn_renderer **renderer)
+ {
+-#ifdef HAVE_LIBDRM
++#if defined(__APPLE__)
++   return vn_renderer_create_anathema(instance, alloc, renderer);
++#elif defined(HAVE_LIBDRM)
+    VkResult result;
+    if (VN_DEBUG(VTEST)) {
+       result = vn_renderer_create_vtest(instance, alloc, renderer);

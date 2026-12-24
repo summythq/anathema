@@ -5,7 +5,7 @@ Scripts, C stubs and helpers used to build the kext collection, assemble the mac
 ## Top level: kext collection and payload mount
 The Rust build reads `tools/kc-roots.txt`, so these stay at the top of `tools/`.
 
-- `kcbuild.py` — Links Intel kexts from KDK extension trees into `xkc.bin` (Rust port: `crates/anathema-kc`).
+- `kcbuild.py` — Links Intel kexts from KDK extension trees into `xkc.bin` (Rust port: `crates/anathema-kc`). Lists kext imports outside their KPI sets and libraries (`--kpi error` fails on them).
 - `mkkc.sh` — Wrapper around `kcbuild.py` using `kc-roots.txt`.
 - `kc-roots.txt` — Root kext bundle IDs included in `xkc.bin`.
 - `kc_parity.sh` — Verifies that `anathema-kc` and `kcbuild.py` produce identical `xkc.bin` output.

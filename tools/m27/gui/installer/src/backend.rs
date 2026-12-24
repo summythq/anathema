@@ -58,6 +58,8 @@ pub struct Shared {
     licence_sha: Mutex<String>,
     macos_size: Mutex<Option<u64>>,
     busy_net: AtomicBool,
+    /// the newest network command that arrived while another one was under way; it runs when that one ends
+    net_next: Mutex<Option<NetWork>>,
     /// the interfaces that were asked for an address since their link came up, without an answer
     net_tried: Mutex<std::collections::HashSet<String>>,
     busy_licence: AtomicBool,
@@ -147,6 +149,7 @@ impl Backend {
             licence_sha: Mutex::new(String::new()),
             macos_size: Mutex::new(None),
             busy_net: AtomicBool::new(false),
+            net_next: Mutex::new(None),
             net_tried: Mutex::default(),
             busy_licence: AtomicBool::new(false),
             busy_hw: AtomicBool::new(false),
@@ -235,18 +238,14 @@ impl Backend {
 
 fn run(sh: &Arc<Shared>, cmd: Cmd) {
     match cmd {
-        Cmd::NetAuto => net_auto_then_wifi(sh),
-        Cmd::NetDhcp(iface) => guarded(&sh.busy_net, || {
-            if !net_dhcp(sh, &iface) {
-                offline(sh, Some("The network did not give this PC an address. If your network needs fixed settings, enter them by hand.".into()));
-            }
-        }),
-        Cmd::NetStatic(iface, ip) => guarded(&sh.busy_net, || net_static(sh, &iface, ip)),
+        Cmd::NetAuto => net_command(sh, NetWork::Auto),
+        Cmd::NetDhcp(iface) => net_command(sh, NetWork::Dhcp(iface)),
+        Cmd::NetStatic(iface, ip) => net_command(sh, NetWork::Static(iface, ip)),
         // also looks again for adapters that cannot work as they are (a cable having worked, nobody looked yet)
         Cmd::WifiScan => wifi_prepare(sh),
         Cmd::WifiJoin(net, password) => {
             sh.secret(&password);
-            guarded(&sh.busy_net, || wifi_join(sh, net, &password))
+            net_command(sh, NetWork::Join(net, password))
         }
         Cmd::FetchB43(legacy) => fetch_b43(sh, legacy),
         Cmd::CheckApple => check_apple(sh),
@@ -401,19 +400,71 @@ fn online(sh: &Arc<Shared>, iface: &str, ip: Ipv4, manual: bool) {
     check_apple(sh);
 }
 
-/// The silent attempt: a cable and automatic addressing. Only when that fails does the wizard have work.
-/// The automatic attempt, and after it the look for Wi-Fi when it found no way out.
-/// The Wi-Fi scan runs after the network guard is released: it takes seconds, and while the guard is held every
-/// other network command (settings by hand, "try again") is dropped. A person who pressed "Use these settings"
-/// during the scan got no answer at all.
-fn net_auto_then_wifi(sh: &Arc<Shared>) {
-    let mut offline = false;
-    guarded(&sh.busy_net, || offline = net_auto(sh));
-    if offline {
+/// One piece of network work asked for by the user or by the watch on the links.
+enum NetWork {
+    Auto,
+    Dhcp(String),
+    Static(String, Ipv4),
+    Join(WifiNet, String),
+    /// a link came up, or came back; the address set by hand, if it had one
+    Back(String, Option<Ipv4>),
+    /// an answer that arrived after the attempt somebody waited for
+    Late(String, Ipv4),
+}
+
+/// Runs a network command; if another is under way (joining a Wi-Fi network takes seconds, longer with a wrong
+/// password), keeps it and runs it when that one ends. Only the newest is kept: it is what the person wants now.
+/// Before this, a command that arrived at such a moment was dropped without a word: choosing another network or
+/// sending settings by hand during a join did nothing.
+fn net_command(sh: &Arc<Shared>, work: NetWork) {
+    *sh.net_next.lock().unwrap() = Some(work);
+    net_run(sh);
+}
+
+/// Network work nobody asked for: never in place of something the person asked for a moment ago.
+fn net_unasked(sh: &Arc<Shared>, work: NetWork) {
+    sh.net_next.lock().unwrap().get_or_insert(work);
+    net_run(sh);
+}
+
+fn net_run(sh: &Arc<Shared>) {
+    let mut scan = false;
+    loop {
+        if sh.busy_net.swap(true, Ordering::SeqCst) {
+            // whoever holds the guard looks at net_next when it is done
+            break;
+        }
+        let next = sh.net_next.lock().unwrap().take();
+        match next {
+            Some(NetWork::Auto) => scan = net_auto(sh),
+            Some(NetWork::Dhcp(iface)) => {
+                if !net_dhcp(sh, &iface) {
+                    offline(sh, Some("The network did not give this PC an address. If your network needs fixed settings, enter them by hand.".into()));
+                }
+            }
+            Some(NetWork::Static(iface, ip)) => net_static(sh, &iface, ip),
+            Some(NetWork::Join(net, password)) => wifi_join(sh, net, &password),
+            Some(NetWork::Back(iface, fixed)) => net_back(sh, &iface, fixed),
+            Some(NetWork::Late(iface, ip)) => {
+                if sh.state.lock().unwrap().net.phase == NetPhase::Offline {
+                    online(sh, &iface, ip, false);
+                }
+            }
+            None => {}
+        }
+        sh.busy_net.store(false, Ordering::SeqCst);
+        if sh.net_next.lock().unwrap().is_none() {
+            break;
+        }
+    }
+    if scan {
+        // The look for Wi-Fi after a failed automatic attempt runs with the guard released and after anything that
+        // was waiting: it takes seconds, and settings by hand or "try again" must be taken meanwhile.
         wifi_prepare(sh);
     }
 }
 
+/// The silent attempt: a cable and automatic addressing. Only when that fails does the wizard have work.
 /// True when it ended without a connection.
 fn net_auto(sh: &Arc<Shared>) -> bool {
     sh.set(|s| {
@@ -676,19 +727,16 @@ fn net_watch(sh: &Arc<Shared>) {
             NetPhase::Offline if !sh.busy_net.load(Ordering::SeqCst) => {
                 let up: Vec<String> = ifs.iter().filter(|i| i.carrier).map(|i| i.name.clone()).collect();
                 let new = { let tried = sh.net_tried.lock().unwrap(); up.iter().find(|n| !tried.contains(*n)).cloned() };
-                if let Some(name) = new {
-                    let fixed = by_hand.clone().filter(|(n, _)| *n == name).map(|(_, ip)| ip);
+                let work = match new {
+                    Some(name) => {
+                        let fixed = by_hand.clone().filter(|(n, _)| *n == name).map(|(_, ip)| ip);
+                        Some(NetWork::Back(name, fixed))
+                    }
+                    None => up.into_iter().find_map(|n| sh.platform.lease(&n).map(|ip| NetWork::Late(n, ip))),
+                };
+                if let Some(work) = work {
                     let sh = sh.clone();
-                    std::thread::spawn(move || guarded(&sh.busy_net, || net_back(&sh, &name, fixed)));
-                } else if let Some((name, ip)) = up.into_iter().find_map(|n| sh.platform.lease(&n).map(|ip| (n, ip))) {
-                    let sh = sh.clone();
-                    std::thread::spawn(move || {
-                        guarded(&sh.busy_net, || {
-                            if sh.state.lock().unwrap().net.phase == NetPhase::Offline {
-                                online(&sh, &name, ip, false);
-                            }
-                        })
-                    });
+                    std::thread::spawn(move || net_unasked(&sh, work));
                 }
             }
             NetPhase::Online => {
@@ -910,16 +958,20 @@ impl Run<'_> {
         let cmd = self.sh.platform.core();
         self.sh.log("info", format!("core: {} {}", cmd.program.file_name().unwrap_or_default().to_string_lossy(), args.join(" ")));
         // The stages that are running. An older core says only when a step begins, so a step ends the one before
-        // it. A newer core says when each ends (`step_end`) and runs steps side by side: from its first such event
-        // on, a stage ends only when the core says so, and several can be active at once.
+        // it. A newer core says when each ends (`step_end`) and runs steps side by side: there a stage ends only
+        // when the core says so, and several can be active at once. Such a core is known by the time in its first
+        // step already: it starts the kernel beside the extraction, before any step has ended.
         let mut open: Vec<&'static str> = vec![first];
         let mut current: &'static str = first;
         let mut explicit = false;
         self.begin(current);
         let r = core::run(&cmd, &args, stdin, &self.sh.core, &|l| self.sh.raw_event(l), &mut |e| match e {
-            CoreEvent::Step { id, title } => {
+            CoreEvent::Step { id, title, timed } => {
+                explicit |= timed;
                 self.sh.core_log("info", format!("== {title}"));
-                if let Some(stage) = eta::stage_of_step(&id) {
+                // the kernel made beside another step is not a stage of its own: the startup files come last
+                let beside = explicit && id == "kernel" && !open.is_empty();
+                if let Some(stage) = eta::stage_of_step(&id).filter(|_| !beside) {
                     if !open.contains(&stage) {
                         if !explicit {
                             for st in open.drain(..) {
@@ -951,6 +1003,9 @@ impl Run<'_> {
             }
             CoreEvent::Progress { step, done, total, unit } => {
                 let stage = step.as_deref().and_then(eta::stage_of_step).unwrap_or(current);
+                if step.as_deref() == Some("kernel") && !open.contains(&stage) {
+                    return;
+                }
                 match step.as_deref() {
                     Some(part) => self.part_progress(stage, part, done, total, &unit),
                     None => self.progress(stage, done, total, &unit),

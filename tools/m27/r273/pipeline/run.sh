@@ -12,7 +12,7 @@ if [ "$(uname -s)" != Linux ]; then
 elif [ "$INSTALL" = host ]; then   # 70 after 82: 81 wrote $WORK/target_uuid, so the stick gets its boot-uuid directly
 	STEPS="00-preflight 05-src-portable 10-tahoe-portable 20-exports-portable 30-root-portable 40-aot-portable 50-payload-portable 81-install-host 82-disk-host 70-stick-portable 90-boot"
 elif [ "$INSTALL" = guest ]; then
-	STEPS="00-preflight 05-src-portable 10-tahoe-portable 20-exports-portable 30-root-portable 40-aot-portable 50-payload-portable 60-target-portable 70-stick-portable 80-install 70-stick-portable:--set-uuid 90-boot"
+	STEPS="00-preflight 05-src-portable 10-tahoe-portable 20-exports-portable 30-root-portable 40-aot-portable 50-payload-portable 60-target-portable 70-stick-portable 80-install 70-stick-portable:--set-uuid 83-trust-cache-guest 90-boot"
 else die "INSTALL=$INSTALL (host or guest)"; fi
 go=0
 for s in $STEPS; do

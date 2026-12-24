@@ -88,6 +88,22 @@ static inline int dw_transfer(DWBus *b, const uint8_t *w, size_t wn, uint8_t *r,
     return 0;
 }
 
+/* Intel's LPSS functions can come out of the firmware asleep (D3hot), where every register reads as ones; an HP laptop
+ * with Raptor Lake does (found by Knaphixis). IOPCIDevice::enablePCIPowerManagement only says how the device is to sleep
+ * and never writes the power state, so this does. Leaving D3 may reset the header (No_Soft_Reset clear), so the BARs and
+ * the command register are saved and put back. pm: the power management capability. 1 if it slept. */
+static inline int lpss_wake(uint32_t (*rd)(void *, int), void (*wr)(void *, int, uint32_t), void (*wait)(void *, uint32_t us),
+                            void *ctx, int pm) {
+    uint32_t csr, head[16];
+    if (!pm || (csr = rd(ctx, pm + 4)) == 0xffffffff || !(csr & 3)) return 0;
+    for (int i = 1; i < 16; i++) head[i] = rd(ctx, i * 4);
+    wr(ctx, pm + 4, csr & 0x00001e00);          /* D0, without PME_En and the write-1-to-clear PME status */
+    wait(ctx, 20000);
+    for (int i = 15; i > 1; i--) if (i != 2 && rd(ctx, i * 4) != head[i]) wr(ctx, i * 4, head[i]);
+    wr(ctx, 4, head[1] & 0xffff);               /* the command last, once the BARs are back; the status half stays */
+    return 1;
+}
+
 struct I2CHIDDescriptor {
     uint16_t report_desc_length, report_desc_register, input_register, max_input_length;
     uint16_t output_register, command_register, data_register, vendor, product, version;
@@ -129,7 +145,15 @@ static inline uint8_t crs_i2c_address(const uint8_t *crs, size_t len) {
             size = 1 + (size_t)(tag & 7);
         }
         if (i + size > len || (tag >> 3) == 0x0f) break;
-        if (tag == 0x8e && size >= 18 && crs[i + 5] == 1) return (uint8_t)(le16(crs + i + 16) & 0x7f);
+        if (tag == 0x8e && size >= 6 && crs[i + 5] == 1) {
+            // ACPI I2cSerialBus: dw_init only supports 7-bit addressing.
+            // Never mask a 10-bit address into a different device on this bus.
+            if (size < 18 || (crs[i + 7] & 1)) return 0;
+            size_t data = le16(crs + i + 10);
+            if (data < 6 || data > size - 12) return 0;
+            uint16_t address = le16(crs + i + 16);
+            return address <= 0x7f ? (uint8_t)address : 0;
+        }
         i += size;
     }
     return 0;

@@ -87,6 +87,7 @@ dependencies = [
  "anathema-mediapack",
  "anathema-rootapply",
  "anathema-setup",
+ "anathema-xboot",
  "anyhow",
  "base64 0.22.1",
  "flate2",
@@ -99,6 +100,10 @@ dependencies = [
  "sha1 0.10.7",
  "sha2 0.10.9",
 ]
+
+[[package]]
+name = "anathema-fat"
+version = "0.1.0"
 
 [[package]]
 name = "anathema-flash"
@@ -200,6 +205,8 @@ dependencies = [
 name = "anathema-update"
 version = "0.1.0"
 dependencies = [
+ "anathema-fat",
+ "anathema-rootapply",
  "anathema-xboot",
  "base64 0.22.1",
  "core-foundation",
@@ -218,6 +225,7 @@ dependencies = [
 name = "anathema-xboot"
 version = "0.1.0"
 dependencies = [
+ "anathema-fat",
  "anathema-media",
  "crc32fast",
  "uefi",

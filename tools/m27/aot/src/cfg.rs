@@ -2,7 +2,7 @@
 //! branch into each other's middles into lifting units, and resolve statically known
 //! indirect branches (jump tables, calls through GOT slots).
 
-use crate::decode::{decode, Addr, ExcKind, Insn, Mode, SP, ZR};
+use crate::decode::{decode, Addr, ExcKind, IOp, Insn, Mode, SP, ZR};
 use crate::macho::{Fixup, Macho};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -44,6 +44,9 @@ pub struct Program {
     /// A Go program (`__go_buildinfo`): Go saves return addresses (gobuf.pc, the morestack caller) and later branches
     /// to them, so every call's return site can be resumed (`resume`, Lifter::go_check, the runtime's aot_go_after).
     pub go: bool,
+    /// the program can look at the floating-point exception flags (an import, or `mrs xN, fpsr`): `fcmpe` of a quiet NaN
+    /// raises invalid only then
+    pub fpflags: bool,
     /// per unit, in Go programs: the return sites of its calls that are in the unit (labels the unit can be entered at)
     pub resume: Vec<Vec<u64>>,
 }
@@ -51,6 +54,14 @@ pub struct Program {
 /// True for a Go program: its build info section is there.
 pub fn is_go(m: &Macho) -> bool {
     m.segs.iter().flat_map(|s| s.sects.iter()).any(|s| s.name == "__go_buildinfo")
+}
+
+/// `mrs xN, fpsr`, the floating-point status register, in Insn::Mrs
+const FPSR: u16 = 0x5a21;
+
+/// Does the program import a function that tells it the floating-point exception flags?
+fn reads_fpflags(m: &Macho) -> bool {
+    m.imports.iter().any(|i| matches!(i.name.as_str(), "_fetestexcept" | "_fegetexceptflag" | "_fegetenv" | "_feholdexcept"))
 }
 
 fn is_code_sect(flags: u32) -> bool {
@@ -91,6 +102,16 @@ impl Program {
                 a += 4;
             }
         }
+        // SQADD, UQADD, SQSUB and UQSUB are lowered without FPSR.QC, the "something saturated" flag. A program that reads
+        // FPSR gets them from the interpreter, which sets it as the other saturating instructions do.
+        let reads_fpsr = insns.values().any(|x: &(u32, Insn)| matches!(x.1, Insn::Mrs { id: FPSR, .. }));
+        if reads_fpsr {
+            for x in insns.values_mut() {
+                if matches!(x.1, Insn::VInt { op: IOp::Sqadd | IOp::Uqadd | IOp::Sqsub | IOp::Uqsub, .. }) {
+                    x.1 = Insn::VInterp { word: x.0 };
+                }
+            }
+        }
         let mut p = Program {
             insns,
             code,
@@ -103,6 +124,7 @@ impl Program {
             data: dic.iter().map(|&(a, l)| (a, a + l)).collect(),
             eh: crate::eh::EhInfo::parse(m),
             go: is_go(m),
+            fpflags: reads_fpsr || reads_fpflags(m),
             resume: vec![],
         };
         // Function starts.
@@ -167,8 +189,25 @@ impl Program {
                 starts.insert(t);
             }
         }
+        let bases = p.label_bases(m, &starts);
+        for (l, _) in &bases {
+            starts.remove(l);
+        }
         p.starts = starts;
         p.resolve_indirect(m);
+        // a label whose function still has a jump to somewhere unknown may be where it goes
+        let back: Vec<u64> = bases
+            .into_iter()
+            .filter(|&(_, (s, e))| {
+                p.insns.range(s..e).any(|(&a, (_, i))| matches!(i, Insn::Br { .. }) && !p.resolved.contains_key(&a) && !p.tail_call(a))
+            })
+            .map(|(l, _)| l)
+            .collect();
+        if !back.is_empty() {
+            p.starts.extend(back);
+            p.data.retain(|&(s, e)| m.data_in_code.iter().any(|d| d.0 == s && d.0 + d.1 == e));
+            p.resolve_indirect(m);
+        }
         // jump tables and data-in-code are read at run time: never treat them as functions
         // (an entry jmp patched there would corrupt the data)
         let data = p.data.clone();
@@ -204,6 +243,46 @@ impl Program {
             self.units[u].labels.extend(resume[u].iter().copied());
         }
         self.resume = resume;
+    }
+
+    /// Labels inside a function whose address its own code loads from a constant: the base of a table of label
+    /// differences (`goto *(&&x + t[k])`). A pointer into code makes a function start (a table of label addresses needs
+    /// them), but one here would cut the function in two, and what its registers hold before the label (the table, the
+    /// base) would not be known behind it. With the function's bounds.
+    fn label_bases(&self, m: &Macho, starts: &BTreeSet<u64>) -> Vec<(u64, (u64, u64))> {
+        let funcs: BTreeSet<u64> = m.func_starts.iter().copied().collect();
+        let mut out = BTreeMap::new();
+        let mut page = [None::<u64>; 32];
+        for (&a, (_, ins)) in &self.insns {
+            if funcs.contains(&a) {
+                page = [None; 32];
+            }
+            match *ins {
+                Insn::Adrp { rd, imm } if rd < 31 => page[rd as usize] = Some(((a & !0xfff) as i64 + imm) as u64),
+                Insn::Ld { size: 3, sext: 0, rn, addr: Addr::Imm { off, mode: Mode::Offset }, .. } if rn < 31 => {
+                    let Some(slot) = page[rn as usize].map(|b| (b as i64 + off) as u64) else { continue };
+                    if !matches!(m.fixups.get(&slot), Some(Fixup::Rebase { .. })) || !m.sect_at(slot).is_some_and(|s| s.name == "__const") {
+                        continue;
+                    }
+                    let Some(l) = m.ptr_at(slot).filter(|l| starts.contains(l) && !funcs.contains(l)) else { continue };
+                    let (Some(&s), Some(&f)) = (funcs.range(..=l).next_back(), funcs.range(..=a).next_back()) else { continue };
+                    if s == f {
+                        out.insert(l, (s, funcs.range(s + 1..).next().copied().unwrap_or(u64::MAX)));
+                    }
+                }
+                _ => {}
+            }
+        }
+        // pointers to it from anywhere else: a table of label addresses, or data
+        let mut refs: HashMap<u64, u32> = HashMap::new();
+        for fx in m.fixups.values() {
+            if let Fixup::Rebase { target, .. } = fx {
+                if out.contains_key(target) {
+                    *refs.entry(*target).or_default() += 1;
+                }
+            }
+        }
+        out.into_iter().filter(|(l, _)| refs.get(l) == Some(&1)).collect()
     }
 
     fn range_end(&self, s: u64) -> u64 {
@@ -401,6 +480,7 @@ impl Program {
                 joins.insert((a as i64 + off) as u64);
             }
         }
+        let mut reads: Vec<(u64, u64)> = vec![];
         for &s in &starts {
             let e = self.range_end(s);
             // Which paths reach a join depends on where the range's jump tables go, and those are what the scan finds.
@@ -419,9 +499,10 @@ impl Program {
             let mut known: HashMap<u64, Vec<u64>> = HashMap::new();
             let mut stops: BTreeSet<u64> = BTreeSet::new();
             let mut same: DefVals = HashMap::new();
+            let mut now = vec![]; // what the scan's loads read from the code
             for round in 0.. {
                 let mut passed = std::collections::HashSet::new();
-                let (r, t, vals, retry) = self.scan_range(m, s, e, &joins, &known, &stops, &mut passed, &same, &calls);
+                let (r, t, vals, retry) = self.scan_range(m, s, e, &joins, &known, &stops, &mut passed, &same, &calls, &mut now);
                 same = vals;
                 let n = stops.len();
                 stops.extend(t.iter().map(|&(tab, _)| tab));
@@ -454,13 +535,55 @@ impl Program {
                     }
                     res.extend(r);
                     tabs.extend(t);
+                    reads.append(&mut now);
                     break;
                 }
             }
         }
         self.resolved = res;
         self.data.extend(tabs);
+        self.constants_in_code(m, reads, joins);
         self.data.sort();
+    }
+
+    /// Constants between functions that hand-written assembly loads by address (`adr x2, coeffs; ld1 {v0.4s-v3.4s}, [x2]`),
+    /// without a data-in-code entry. Their label is in LC_FUNCTION_STARTS like any other, and the jump written over a
+    /// function's entry (link.rs) turned the first coefficient of tract's sigmoid and tanh into the jump's distance:
+    /// wrong or not by where the stub lay. `reads`: what loads read, address and length; `jumps`: branch targets.
+    fn constants_in_code(&mut self, m: &Macho, reads: Vec<(u64, u64)>, jumps: BTreeSet<u64>) {
+        // (jump tables are data already)
+        let known = |t: u64| self.data.iter().any(|&(s, e)| t >= s && t < e);
+        let reads: BTreeSet<(u64, u64)> = reads.into_iter().filter(|r| r.0 % 4 == 0 && self.insns.contains_key(&r.0) && !known(r.0)).collect();
+        if reads.is_empty() {
+            return;
+        }
+        let mut code = jumps;
+        code.extend(self.eh.pads.iter().copied());
+        code.extend(self.insns.iter().filter_map(|(&a, (_, i))| if let Insn::Bl { off } = i { Some((a as i64 + off) as u64) } else { None }));
+        code.extend(m.fixups.iter().filter_map(|(_, f)| if let Fixup::Rebase { target, .. } = f { Some(*target) } else { None }));
+        code.extend(self.resolved.values().flat_map(|r| if let Resolved::Table(ts) = r { ts.clone() } else { vec![] }));
+        let mut found = vec![];
+        for (t, len) in reads {
+            // nothing gets there as code: no jump, call or pointer, and what comes before does not run on into it
+            let before = self.insns.range(..t).rev().map(|(&a, (w, i))| (a, *w, i)).find(|&(_, w, _)| w != 0xd503_201f && w != 0);
+            let ends = before.map_or(true, |(_, _, i)| matches!(i, Insn::B { .. } | Insn::Br { .. } | Insn::Ret { .. }));
+            if code.contains(&t) || !ends {
+                continue;
+            }
+            let next = |s: &BTreeSet<u64>| s.range(t + 1..).next().copied().unwrap_or(u64::MAX);
+            let sect = self.code.iter().find(|c| t >= c.0 && t < c.1).map_or(t, |c| c.1);
+            let end = next(&self.starts).min(next(&code)).max(t + len).min(sect);
+            found.push((t, end));
+        }
+        for &(t, end) in &found {
+            let gone: Vec<u64> = self.insns.range(t..end).map(|(&a, _)| a).collect();
+            gone.iter().for_each(|a| drop(self.insns.remove(a)));
+        }
+        if !found.is_empty() {
+            let n = found.iter().filter(|f| self.starts.contains(&f.0)).count();
+            eprintln!("m27aot: constants in the code read by loads: {} places, {n} of them listed as functions, first {:x}", found.len(), found[0].0);
+        }
+        self.data.extend(found);
     }
 
     /// One scan of [s, e) for resolve_indirect. `known`: jump tables of the range (br address -> targets) whose cases
@@ -478,7 +601,9 @@ impl Program {
         passed: &mut std::collections::HashSet<u64>,
         same: &DefVals,
         calls: &Calls,
+        reads: &mut Vec<(u64, u64)>,
     ) -> (HashMap<u64, Resolved>, Vec<(u64, u64)>, DefVals, bool) {
+        reads.clear();
         let mut res: HashMap<u64, Resolved> = HashMap::new();
         let mut tabs: Vec<(u64, u64)> = vec![];
         // At a join a register keeps its value if the write that gave it (D) reaches the join on every path: no path
@@ -502,12 +627,8 @@ impl Program {
         let mut want = 0u64;
         if !same.is_empty() {
             for (&a, _) in self.insns.range(s..e) {
-                if self.table_dispatch(a) {
-                    for (_, (_, i)) in self.insns.range(a.saturating_sub(16)..a) {
-                        if let Insn::Ld { rn, addr: Addr::Reg { .. }, .. } = *i {
-                            want |= 1 << rn;
-                        }
-                    }
+                if let Some(rn) = self.dispatch_base(a) {
+                    want |= 1 << rn;
                 }
             }
         }
@@ -611,6 +732,12 @@ impl Program {
                                 res.insert(a, Resolved::Table(ts));
                             }
                         }
+                        V::Row { base } if matches!(ins, Insn::Br { .. }) => {
+                            let ts = self.branch_row(base);
+                            if ts.len() > 1 {
+                                res.insert(a, Resolved::Table(ts));
+                            }
+                        }
                         _ => {}
                     }
                     if let Insn::Blr { .. } = ins {
@@ -620,7 +747,16 @@ impl Program {
                         r[30] = V::Unk;
                     }
                 }
-                _ => self.transfer(m, a, ins, &mut r, calls),
+                _ => {
+                    if let Some((rn, off, len)) = loads(ins) {
+                        match (rn, get(&r, rn.unwrap_or(ZR))) {
+                            (None, _) => reads.push(((a as i64 + off) as u64, len)),
+                            (Some(_), V::Const(b)) => reads.push(((b as i64 + off) as u64, len)),
+                            _ => {}
+                        }
+                    }
+                    self.transfer(m, a, ins, &mut r, calls)
+                }
             }
             for &d in &defs {
                 if r[d as usize] != V::Unk {
@@ -674,10 +810,7 @@ impl Program {
         // the base registers of the dispatches' register-indexed loads
         let base_regs: BTreeSet<u8> = dispatches
             .iter()
-            .flat_map(|&(a, _)| self.insns.range(a.saturating_sub(16)..a).filter_map(|(_, (_, i))| match *i {
-                Insn::Ld { rn, addr: Addr::Reg { .. }, .. } if rn != SP && rn != ZR => Some(rn),
-                _ => None,
-            }))
+            .filter_map(|&(a, _)| self.dispatch_base(a).filter(|&rn| rn != SP && rn != ZR))
             .collect();
         // The cases each dispatch is taken to have while propagating: none at first; then, for every dispatch whose
         // target the propagation knows, its table read ending at any other table base the range loads and at the
@@ -860,7 +993,13 @@ impl Program {
                     V::Const(c) => {
                         let slot = (c as i64 + off) as u64;
                         match m.fixups.get(&slot) {
-                            Some(Fixup::Bind { import, addend: 0 }) => V::Got(*import),
+                            Some(Fixup::Bind { import, addend: 0 }) if !m.writable(slot) => V::Got(*import),
+                            // the address of a label out of the constant pool: `goto *(&&x + t[k])` (interpreters,
+                            // with a table of label differences) has it for the base its entries are added to
+                            Some(Fixup::Rebase { .. }) if m.sect_at(slot).is_some_and(|s| s.name == "__const") => match m.ptr_at(slot) {
+                                Some(t) if self.insns.contains_key(&t) => V::Const(t),
+                                _ => V::Unk,
+                            },
                             _ => V::Unk,
                         }
                     }
@@ -870,8 +1009,9 @@ impl Program {
             }
             // `nop; ldr x16, slot; br x16`: what the linker makes of adrp + ldr when the slot is near
             Insn::Ld { size: 3, sext: 0, rt, addr: Addr::Lit { off }, .. } => {
-                let v = match m.fixups.get(&((a as i64 + off) as u64)) {
-                    Some(Fixup::Bind { import, addend: 0 }) => V::Got(*import),
+                let slot = (a as i64 + off) as u64;
+                let v = match m.fixups.get(&slot) {
+                    Some(Fixup::Bind { import, addend: 0 }) if !m.writable(slot) => V::Got(*import),
                     _ => V::Unk,
                 };
                 set(r, rt, v)
@@ -887,6 +1027,7 @@ impl Program {
                 let v = match (get(r, rn), get(r, rm)) {
                     (V::Const(b), V::Ent { tab, lg, signed }) => V::Tgt { base: b, tab, lg, signed, sh: amt },
                     (V::Ent { tab, lg, signed }, V::Const(b)) if amt == 0 => V::Tgt { base: b, tab, lg, signed, sh: 0 },
+                    (V::Const(base), V::Unk) if amt == 2 => V::Row { base },
                     _ => V::Unk,
                 };
                 set(r, rd, v)
@@ -993,16 +1134,45 @@ impl Program {
         false
     }
 
-    /// True if the `br` at `a` dispatches through a jump table: a register-indexed load of a byte, halfword or word entry
-    /// (`ldrb`/`ldrh`/`ldrsw ..., [base, index, lsl #n]`) and an add of it to a base come just before it.
+    /// True if the `br` at `a` dispatches through a jump table.
     fn table_dispatch(&self, a: u64) -> bool {
-        let Some((_, Insn::Br { rn })) = self.insns.get(&a) else { return false };
-        let back: Vec<&Insn> = self.insns.range(a.saturating_sub(16)..a).rev().map(|(_, (_, i))| i).collect();
-        let adds = back.iter().any(|i| match **i {
-            Insn::AddSubSh { sub: false, set: false, rd, .. } | Insn::AddSubExt { sub: false, set: false, rd, .. } => rd == *rn,
-            _ => false,
-        });
-        adds && back.iter().any(|i| matches!(**i, Insn::Ld { size, addr: Addr::Reg { .. }, .. } if size <= 2))
+        self.dispatch_base(a).is_some()
+    }
+
+    /// The register with the table's address, if the `br` at `a` dispatches through a jump table: the target is a sum, and
+    /// one side of it a register-indexed load of a byte, halfword or word entry (`ldrb`/`ldrh`/`ldrsw ..., [base, index,
+    /// lsl #n]`). Follows the registers back from the `br`: the compiler puts instructions of the cases in between, and
+    /// with -Oz calls of outlined ones.
+    fn dispatch_base(&self, a: u64) -> Option<u8> {
+        let Some((_, Insn::Br { rn })) = self.insns.get(&a) else { return None };
+        let mut want = vec![*rn];
+        let mut summed = false;
+        for (_, (_, i)) in self.insns.range(a.saturating_sub(64)..a).rev() {
+            match *i {
+                Insn::B { .. } | Insn::Br { .. } | Insn::Blr { .. } | Insn::Ret { .. } | Insn::Eret => return None,
+                Insn::Ld { size, rt, rn, addr: Addr::Reg { .. }, .. } if summed && size <= 2 && want.contains(&rt) => return Some(rn),
+                Insn::AddSubSh { sub: false, set: false, rd, rn, rm, .. } | Insn::AddSubExt { sub: false, set: false, rd, rn, rm, .. } if !summed && want == [rd] => {
+                    want = vec![rn, rm];
+                    summed = true;
+                    continue;
+                }
+                _ => {}
+            }
+            let mut w = vec![];
+            writes(i, &mut w);
+            want.retain(|r| !w.contains(r));
+            if want.is_empty() {
+                return None;
+            }
+        }
+        None
+    }
+
+    /// The cases of a `br` into a row of `b` instructions, as hand-written assembly has them (tract's kernels, in every
+    /// Rust program that runs a network with it: `adr x3, row; add x3, x3, x2, lsl #2; br x3`). There is no table to
+    /// read: the row is code, and ends at the first instruction that is not a `b`.
+    fn branch_row(&self, base: u64) -> Vec<u64> {
+        (0..1024).map(|i| base + 4 * i).take_while(|a| matches!(self.insns.get(a), Some((_, Insn::B { .. })))).collect()
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1074,10 +1244,17 @@ fn async_import(name: &str) -> bool {
 impl Program {
     /// The import a branch to `t` reaches when `t` is a stub (`adrp; ldr; br`).
     pub fn stub_import(&self, t: u64) -> Option<usize> {
-        (0..4).map(|k| t + 4 * k).find_map(|a| match (self.insns.get(&a).map(|x| &x.1), self.resolved.get(&a)) {
-            (Some(Insn::Br { .. }), Some(Resolved::Import(i))) => Some(*i),
-            _ => None,
-        })
+        // Only what a stub is made of on the way: the last function of __text can be a `ret` or a `b` right before the
+        // first stub, and was taken for it (its callers' x8 then made another import a struct-return one).
+        for a in (0..4).map(|k| t + 4 * k) {
+            match (self.insns.get(&a).map(|x| &x.1), self.resolved.get(&a)) {
+                (Some(Insn::Br { .. }), Some(Resolved::Import(i))) => return Some(*i),
+                (Some(Insn::Adrp { .. } | Insn::Adr { .. } | Insn::Ld { size: 3, .. } | Insn::AddSubImm { .. } | Insn::Hint { .. }), _)
+                    if a == t || !self.starts.contains(&a) => {}
+                _ => return None,
+            }
+        }
+        None
     }
 
     /// True if the function at `entry` is certainly not a Swift async function: some way out of it is a `ret` or a
@@ -1157,6 +1334,16 @@ impl Program {
     }
 }
 
+/// Program::arg_scan's result.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct ArgScan {
+    pub x6: bool,
+    pub x7: bool,
+    /// (offset from the sp at entry, bytes, integer load), sorted
+    pub loads: Vec<(i64, i64, bool)>,
+    pub words: i64,
+}
+
 impl Program {
     /// How many bytes the x86_64 twin of the async function at `entry` pops when it returns, as far as its code shows:
     /// a lower bound, 8 at least. An argument nothing reads stays unseen; rt/aot_pop.h finds the exact number at run
@@ -1167,13 +1354,27 @@ impl Program {
     /// evidence: x6 or x7 read before anything is written to it, a load from above the stack pointer the function was
     /// entered with, and a jump out with the stack pointer above that (it popped its own arm area).
     pub fn async_pop(&self, imports: &[crate::macho::Import], entry: u64) -> u64 {
+        let a = self.arg_scan(imports, entry);
+        let (x6, x7, words) = (a.x6, a.x7, a.words);
+        let int_slot = a.loads.iter().any(|l| l.2);
+        let slots: BTreeSet<i64> = a.loads.iter().map(|l| l.0).collect();
+        // integer words on the arm stack mean that x6 and x7 are arguments too; doubles spill on their own
+        let regs = if int_slot || x7 { 2 } else { x6 as u64 };
+        let s = regs + words.max(slots.len() as i64) as u64;
+        8 * (s.max(1) | 1)
+    }
+
+    /// What the function at `entry` reads of what its caller passed beyond the registers x0..x5: x6, x7 (read before
+    /// written), and loads from its incoming stack area (offset from the entry sp, size, integer load), plus the words
+    /// a jump out shows it popped. A lower bound: an argument nothing reads does not show.
+    pub fn arg_scan(&self, imports: &[crate::macho::Import], entry: u64) -> ArgScan {
         // a place in the code with what is known there: where sp and x29 are relative to the entry's sp, and whether
         // x6 and x7 still hold what the caller passed
         type At = (u64, Option<i64>, Option<i64>, bool, bool);
         let mut todo: Vec<At> = vec![(entry, Some(0), None, true, true)];
         let mut seen = BTreeSet::new();
-        let (mut x6, mut x7, mut int_slot) = (false, false, false);
-        let mut slots: BTreeSet<i64> = BTreeSet::new();
+        let (mut x6, mut x7) = (false, false);
+        let mut loads: BTreeSet<(i64, i64, bool)> = BTreeSet::new();
         let mut words = 0i64;
         while let Some(at) = todo.pop() {
             if seen.len() >= 4096 || !seen.insert(at) {
@@ -1192,9 +1393,8 @@ impl Program {
                     _ => None,
                 };
                 if let Some(o) = base.map(|b| b + off).filter(|o| (0..1024).contains(o)) {
-                    slots.insert(o);
+                    loads.insert((o, size, int));
                     words = words.max((o + size + 7) / 8);
-                    int_slot |= int;
                 }
             };
             match *ins {
@@ -1264,10 +1464,7 @@ impl Program {
                 _ => fall(&mut todo),
             }
         }
-        // integer words on the arm stack mean that x6 and x7 are arguments too; doubles spill on their own
-        let regs = if int_slot || x7 { 2 } else { x6 as u64 };
-        let s = regs + words.max(slots.len() as i64) as u64;
-        8 * (s.max(1) | 1)
+        ArgScan { x6, x7, loads: loads.into_iter().collect(), words }
     }
 
     /// What a short helper the code calls with `bl` does to sp and x29 (LLVM's outlined code: a Swift async prologue
@@ -1379,6 +1576,25 @@ enum V {
     Ent { tab: u64, lg: u8, signed: bool },
     /// base + (entry << sh)
     Tgt { base: u64, tab: u64, lg: u8, signed: bool, sh: u8 },
+    /// code address + (unknown index << 2): one of the instructions from there on
+    Row { base: u64 },
+}
+
+/// What a load reads: base register (None: the pc), offset, bytes (one element for an indexed one).
+fn loads(i: &Insn) -> Option<(Option<u8>, i64, u64)> {
+    let at = |rn: u8, addr: &Addr, len: u64| match *addr {
+        Addr::Imm { off, mode } => Some((Some(rn), if mode == Mode::Post { 0 } else { off }, len)),
+        Addr::Reg { .. } => Some((Some(rn), 0, len)),
+        Addr::Lit { off } => Some((None, off, len)),
+    };
+    match i {
+        Insn::Ld { size, rn, addr, .. } | Insn::VLd { size, rn, addr, .. } => at(*rn, addr, 1 << size),
+        Insn::VLdp { sz, rn, off, mode, .. } => Some((Some(*rn), if *mode == Mode::Post { 0 } else { *off }, 2 << sz)),
+        Insn::Ldp { rn, off, mode, .. } => Some((Some(*rn), if *mode == Mode::Post { 0 } else { *off }, 8)),
+        Insn::LdMul { store: false, selem, rpt, q, rn, .. } => Some((Some(*rn), 0, (*selem as u64 * *rpt as u64) << (3 + *q as u8))),
+        Insn::LdRep { selem, size, rn, .. } | Insn::LdLane { store: false, selem, size, rn, .. } => Some((Some(*rn), 0, (*selem as u64) << size)),
+        _ => None,
+    }
 }
 
 /// The value each write (address, register) left, from one scan of resolve_indirect.
@@ -1388,6 +1604,7 @@ impl Program {
     fn calls(&self) -> Calls {
         let mut c = Calls::default();
         let mut never: HashMap<u64, bool> = HashMap::new();
+        let mut frag = HashMap::new();
         let mut defs = vec![];
         for (&a, (_, ins)) in &self.insns {
             let Insn::Bl { off } = *ins else { continue };
@@ -1423,9 +1640,63 @@ impl Program {
             };
             if ok {
                 c.clobbers.insert(a, mask);
+                continue;
+            }
+            // any other callee keeps x19..x28, but for a fragment of the machine outliner, which may set one for its caller
+            // and end in a call: `ldr x20, [x8, #40]; mov w0, #2; b scratch`
+            let kept = self.sets_kept(t, 0, &mut frag).0;
+            if kept != 0 {
+                c.clobbers.insert(a, 0x7ffff | kept);
             }
         }
         c
+    }
+
+    /// Of x19..x28: the ones the code at `t` changes for its caller, that is writes without having stored them on the
+    /// stack before, and the ones it leaves stored there (an outlined prologue). Along the way that takes no conditional
+    /// branch, for 64 instructions: a function saves what it uses before that.
+    fn sets_kept(&self, t: u64, depth: u32, memo: &mut HashMap<u64, (u32, u32)>) -> (u32, u32) {
+        const KEPT: u32 = 0x1ff8_0000;
+        if let Some(&v) = memo.get(&t) {
+            return v;
+        }
+        memo.insert(t, (0, 0)); // a cycle
+        let (mut set, mut saved, mut x, mut end) = (0u32, 0u32, t, false);
+        let mut defs = vec![];
+        for _ in 0..64 {
+            let Some((_, i)) = self.insns.get(&x) else { break };
+            let pair = |a: u8, b: u8| (1u32 << (a & 31) | 1 << (b & 31)) & KEPT;
+            match *i {
+                Insn::Ret { .. } => {
+                    end = true;
+                    break;
+                }
+                Insn::Br { .. } | Insn::Eret | Insn::Unsup(_) => break,
+                Insn::B { off } => {
+                    x = (x as i64 + off) as u64;
+                    continue;
+                }
+                Insn::Bl { off } if depth < 3 => {
+                    let (w, s) = self.sets_kept((x as i64 + off) as u64, depth + 1, memo);
+                    set |= w & !saved;
+                    saved |= s;
+                }
+                Insn::St { size: 3, rt, rn: SP, .. } => saved |= pair(rt, rt) & !set,
+                Insn::Stp { rt, rt2, rn: SP, .. } => saved |= pair(rt, rt2) & !set,
+                // back from the stack
+                Insn::Ld { size: 3, rt, rn: SP, .. } if pair(rt, rt) & !saved == 0 => saved &= !pair(rt, rt),
+                Insn::Ldp { rt, rt2, rn: SP, .. } if pair(rt, rt2) & !saved == 0 => saved &= !pair(rt, rt2),
+                ref i => {
+                    defs.clear();
+                    writes(i, &mut defs);
+                    set |= defs.iter().filter(|&&d| d < 31).fold(0, |m, &d| m | 1 << d) & KEPT & !saved;
+                }
+            }
+            x += 4;
+        }
+        let v = (set, if end { saved } else { 0 });
+        memo.insert(t, v);
+        v
     }
 
     /// True if no path of the function at `f` returns: no `ret`, `br` or jump out of its range, and its last
@@ -1650,6 +1921,57 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn saturating_adds_set_the_flag_where_fpsr_is_read() {
+        const SQADD: u32 = 0x4ea1_0c00; // sqadd v0.4s, v0.4s, v1.4s
+        const MRS_FPSR: u32 = 0xd53b_4420; // mrs x0, fpsr
+        let first = |code: &[u32]| Program::build(&image(code)).insns[&CODE].1.clone();
+        assert!(matches!(first(&[SQADD, RET]), Insn::VInt { op: IOp::Sqadd, .. }));
+        assert_eq!(first(&[SQADD, MRS_FPSR, RET]), Insn::VInterp { word: SQADD });
+    }
+
+    #[test]
+    fn an_outlined_fragment_that_ends_in_a_call_may_set_x20() {
+        // 0: adrp x20, got  1: ldr x20, [x20, #0x10]  2: bl 5  3: blr x20  4: ret  5: ldr x20, [x8, #40]  6: b 7  7: mov w0, #1; ret
+        let code = |five: u32| [0x9000_0034, 0xf940_0a94, 0x9400_0003, 0xd63f_0280, RET, five, 0x1400_0001, 0x5280_0020, RET];
+        assert!(Program::build(&image(&code(0xf940_1514))).resolved.is_empty());
+        // with `ldr x9, [x8, #40]` there x20 is the caller's
+        assert!(matches!(Program::build(&image(&code(0xf940_1509))).resolved.get(&(CODE + 12)), Some(Resolved::Import(0))));
+        // a function that saves x20 first: 5: stp x20, x19, [sp, #-16]!  6: mov x20, x0  7: ldp x20, x19, [sp], #16; b 9; 9: mov w0, #1; ret
+        let saves = [0x9000_0034, 0xf940_0a94, 0x9400_0003, 0xd63f_0280, RET, 0xa9bf_4ff4, 0xaa00_03f4, 0xa8c1_4ff4, 0x1400_0001, 0x5280_0020, RET];
+        assert!(matches!(Program::build(&image(&saves)).resolved.get(&(CODE + 12)), Some(Resolved::Import(0))));
+    }
+
+    #[test]
+    fn a_function_pointer_variable_that_starts_as_an_import_is_no_import() {
+        // `int (*op)(int) = toupper;` in __data: the program may store another function there
+        let mut m = image(&[ADRP_X8_GOT, LDR_X8_SLOT, BLR_X8, RET]);
+        let slot = *m.fixups.iter().find(|f| matches!(f.1, Fixup::Bind { .. })).unwrap().0;
+        assert!(matches!(Program::build(&m).resolved.get(&(CODE + 8)), Some(Resolved::Import(0))));
+        m.segs[1].name = "__DATA".into();
+        m.segs[1].sects.push(Sect {
+            seg: "__DATA".into(),
+            name: "__data".into(),
+            addr: slot & !0xff,
+            size: 0x100,
+            offset: 0,
+            align: 0,
+            flags: 0,
+            reserved1: 0,
+            reserved2: 0,
+            reserved3: 0,
+        });
+        assert!(Program::build(&m).resolved.is_empty());
+    }
+
+    #[test]
+    fn a_short_function_before_the_first_stub_is_no_stub() {
+        // `ret` (or a tail call) as the last function of __text, then a stub: adrp, ldr, br
+        let p = Program::build(&image(&[RET, ADRP_X8_GOT, LDR_X8_SLOT, 0xd61f_0100]));
+        assert_eq!(p.stub_import(CODE + 4), Some(0));
+        assert_eq!(p.stub_import(CODE), None);
+    }
+
+    #[test]
     fn got_call_resolves_in_straight_line_code() {
         assert_eq!(resolved(&[ADRP_X8_GOT, LDR_X8_SLOT, BLR_X8, RET]), vec![2]);
     }
@@ -1744,6 +2066,41 @@ pub(crate) mod tests {
             other => panic!("br x10 not resolved to the table: {:?}", other.is_some()),
         }
         assert_ne!(p.unit_of[&CODE], p.unit_of[&(CODE + 32)]);
+    }
+
+    #[test]
+    fn constants_a_load_reads_are_no_function() {
+        // tract's sigmoid: 0: adr x2, 4  1: ld1 {v0.4s-v3.4s}, [x2]  2: ret  3: nop  4..: 16 floats, listed as a function
+        let mut code = vec![0x1000_0082, 0x4c40_2840, RET, 0xd503_201f];
+        code.extend([0xc194_cccd; 16]);
+        code.push(RET);
+        let mut m = image(&code);
+        m.func_starts.extend([CODE + 16, CODE + 80]);
+        let p = Program::build(&m);
+        assert!(!p.starts.contains(&(CODE + 16)) && p.starts.contains(&(CODE + 80)));
+        assert!(p.data.contains(&(CODE + 16, CODE + 80)));
+        // the same bytes where a call goes: a function that something reads, and it stays one
+        code[3] = 0x9400_0001;
+        code[4] = RET;
+        code[2] = 0xd503_201f;
+        let mut m = image(&code);
+        m.func_starts.push(CODE + 16);
+        assert!(Program::build(&m).starts.contains(&(CODE + 16)));
+    }
+
+    #[test]
+    fn a_row_of_branches_is_a_jump_table() {
+        // tract's matrix kernels: 0: adr x3, 3  1: add x3, x3, x2, lsl #2  2: br x3  3: b 6  4: b 7  5: b 6  6: ret  7: ret
+        let row = [0x1000_0063, 0x8b02_0863, 0xd61f_0060, 0x1400_0003, 0x1400_0003, 0x1400_0001, RET, RET];
+        let p = Program::build(&image(&row));
+        match p.resolved.get(&(CODE + 8)) {
+            Some(Resolved::Table(t)) => assert_eq!(t, &vec![CODE + 12, CODE + 16, CODE + 20]),
+            other => panic!("br x3 not resolved to the row: {:?}", other.is_some()),
+        }
+        // the same into other code: nothing says where that ends
+        let mut other = row;
+        other[3] = 0xd503_201f;
+        assert!(!p.resolved.is_empty() && Program::build(&image(&other)).resolved.get(&(CODE + 8)).is_none());
     }
 
     #[test]
@@ -1882,6 +2239,38 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn goto_over_label_differences_takes_its_base_from_a_constant() {
+        // clang's `static const int t[] = {&&x - &&x, &&y - &&x, &&z - &&x}; goto *(&&x + t[k]);`
+        //   0: adrp x8, table  1: add x8, x8, #0x100  2: ldrsw x8, [x8, w0, sxtw #2]  3: adrp x9, slot
+        //   4: ldr x9, [x9, #0x120] (&&x)  5: add x8, x9, x8  6: br x8  7: x: mov w0, #1  8: y: nop  9: z: ret
+        let code = [0x9000_0028, 0x9104_0108, 0xb8a0_d908, 0x9000_0029, 0xf940_9129, 0x8b08_0128, 0xd61f_0100, 0x5280_0020, 0xd503_201f, RET];
+        let mut m = image(&code);
+        let (tab, slot, x) = (0x1_0000_4100u64, 0x1_0000_4120u64, CODE + 28);
+        for (i, d) in [0u32, 4, 8, 1 << 20].iter().enumerate() {
+            m.data[0x4100 + 4 * i..0x4104 + 4 * i].copy_from_slice(&d.to_le_bytes());
+        }
+        m.fixups.insert(slot, Fixup::Rebase { target: x, high8: 0 });
+        m.segs[1].sects.push(Sect {
+            seg: "__DATA_CONST".into(),
+            name: "__const".into(),
+            addr: tab,
+            size: 0x28,
+            offset: 0x4100,
+            align: 0,
+            flags: 0,
+            reserved1: 0,
+            reserved2: 0,
+            reserved3: 0,
+        });
+        let p = Program::build(&m);
+        assert!(matches!(p.resolved.get(&(CODE + 24)), Some(Resolved::Table(t)) if *t == [x, x + 4, x + 8]));
+        assert!(!p.starts.contains(&x));
+        // with a second pointer to the label it may be reached some other way: it stays a function of its own
+        m.fixups.insert(slot + 0x100, Fixup::Rebase { target: x, high8: 0 });
+        assert!(Program::build(&m).starts.contains(&x));
+    }
+
+    #[test]
     fn table_base_hoisted_out_of_the_loop_and_set_again_after_a_call() {
         // PCRE2's find_minlength: the base is set by adr once, before the loop (hoisted), and set again by the same adr
         // after a case's call, which clobbers it; another case goes round without touching it. Main had the dispatch
@@ -1983,6 +2372,23 @@ pub(crate) mod tests {
         let p = with_table(&code, &[CODE], &[0, 4, 1]);
         match p.resolved.get(&(CODE + 24)) {
             Some(Resolved::Table(t)) => assert_eq!(t, &vec![CODE + 28, CODE + 44]),
+            other => panic!("br x9 not resolved: {:?}", other.is_some()),
+        }
+    }
+
+    #[test]
+    fn instructions_of_the_cases_between_the_table_load_and_the_br() {
+        // The same with three instructions between the sum and the `br` (clang -Oz moves what the cases have in common up
+        // there). The load was looked for in the last four only, so the parked base was not followed; the table, listed as
+        // a function start in the code, then got a jump written over its first entry.
+        //   6: mov s15, v0.s[3]  7: mov s14, v0.s[1]  8: nop  9: br x9  10: mov x21, x27 ... 13: cbnz x0, 2  14: ret
+        let code = [
+            0x9000_003b, 0x9104_037b, 0x9240_0108, 0x1000_00e9, 0x3868_6b6a, 0x8b0a_0929, 0x5e1c_040f, 0x5e0c_040e, 0xd503_201f, 0xd61f_0120, 0xaa1b_03f5, 0xf940_03fb,
+            0xaa15_03fb, cbnz_x0(-11), RET,
+        ];
+        let p = with_table(&code, &[CODE], &[0, 4, 1]);
+        match p.resolved.get(&(CODE + 36)) {
+            Some(Resolved::Table(t)) => assert_eq!(t, &vec![CODE + 40, CODE + 56]),
             other => panic!("br x9 not resolved: {:?}", other.is_some()),
         }
     }

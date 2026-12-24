@@ -50,6 +50,7 @@ replacement for it, so it is the only way to publish a display from our code.
 
 Our own `IOFramebuffer`. Off by default; boot-arg `anfb` turns it on, and then it outbids IONDRV (probe score
 60000) on the display's PCI device. If anything in the probe looks wrong it returns the device to IONDRV.
+QEMU's virtio-gpu (1af4:1050) is the exception: AnathemaFB takes it without `anfb`, and `anfb=0` leaves it to IONDRV.
 
 Build into a stick with `M27_FB=1 ./70-stick.sh` (`M27_ANFB=` sets the value, default 3).
 

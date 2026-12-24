@@ -648,6 +648,17 @@ public struct InstallInfo: Decodable, Equatable, Sendable {
     public static func parse(_ data: Data) -> InstallInfo? { try? JSONDecoder().decode(InstallInfo.self, from: data) }
     public static func load(from file: URL) -> InstallInfo? { (try? Data(contentsOf: file)).flatMap(parse) }
 
-    /// "0.1.0 (abc1234)"
-    public var systemText: String { build.map { $0.isEmpty ? system : "\(system) (\($0))" } ?? system }
+    /// Versions an installer wrote down wrongly, and what can truthfully be said for them. The 0.1.0 and 0.1.1
+    /// installers both wrote "0.1.0". `build` can't tell them apart: it is the commit of the runtime objects
+    /// (61c68a2f), which both releases share.
+    static let shownVersions = ["0.1.0": "0.1.0 or 0.1.1"]
+
+    /// For people to read. Comparing versions uses `system` as it is.
+    public static func shown(_ version: String) -> String { shownVersions[version] ?? version }
+
+    /// "0.2.0 (abc1234)"
+    public var systemText: String {
+        let v = Self.shown(system)
+        return build.map { $0.isEmpty ? v : "\(v) (\($0))" } ?? v
+    }
 }

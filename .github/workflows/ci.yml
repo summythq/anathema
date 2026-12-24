@@ -9,10 +9,12 @@ on:
 permissions:
   contents: read
 
-# a new push to a pull request cancels its older run; runs on main always finish
+# Linux and Windows only, so a missing Mac never holds this up. Everything that needs a Mac is in mac.yml.
+# An older run of the same branch ends when a new one starts: nothing here is filtered by files, so the newer
+# run tests all the older one would have.
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always
@@ -29,42 +31,14 @@ jobs:
           targets: x86_64-unknown-uefi
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - run: cargo build --release -p anathema-xboot --target x86_64-unknown-uefi
+      - name: The update helper recognises this loader
+        run: ANATHEMA_LOADER_EFI="$PWD/target/x86_64-unknown-uefi/release/anathema-xboot.efi" cargo test --locked -p anathema-xboot --test update_fallback built_loader
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: uefi-loader
           if-no-files-found: error
           path: |
             target/x86_64-unknown-uefi/release/anathema-xboot.efi
-
-  swift:
-    name: Companion app and macOS installer (Swift)
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - run: swift --version
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
-        with:
-          toolchain: "1.99.1"
-      - run: cargo build --locked -p anathema-flash
-      - name: AnathemaKit and the installer, with the real helper and a fake drive
-        working-directory: installers/macos
-        env:
-          ANATHEMA_FLASH: ${{ github.workspace }}/target/debug/anathema-flash
-        run: swift test
-      - name: The packaged app carries its licences and flashes a test image to a file
-        working-directory: installers/macos
-        run: |
-          set -euo pipefail
-          OUT="$RUNNER_TEMP/app" ./make-app.sh --flash "$GITHUB_WORKSPACE/target/debug/anathema-flash"
-          info=$("$GITHUB_WORKSPACE/target/debug/anathema-flash" test-release --out "$RUNNER_TEMP/rel" --version 0.0.1 --mb 8)
-          key=$(python3 -c 'import sys,json;print(json.loads(sys.argv[1])["test_key"])' "$info")
-          want=$(python3 -c 'import sys,json;print(json.loads(sys.argv[1])["raw_sha256"])' "$info")
-          ANATHEMA_FLASH_AUTORUN=1 ANATHEMA_FLASH_TEST_KEY="$key" ANATHEMA_FLASH_FAKE_DISK="$RUNNER_TEMP/drive.img" \
-            ANATHEMA_FLASH_BASE="$RUNNER_TEMP/rel" ANATHEMA_FLASH_VERSION=0.0.1 "$RUNNER_TEMP/app/Anathema.app/Contents/MacOS/Anathema"
-          [ "$(shasum -a 256 "$RUNNER_TEMP/drive.img" | cut -d' ' -f1)" = "$want" ]
-      - name: Anathema.app
-        working-directory: apps/companion
-        run: swift test
 
   installer-linux:
     name: Linux installer (GTK4)
@@ -114,7 +88,7 @@ jobs:
           workspaces: tools/m27/gui
       - run: cargo test --locked --manifest-path tools/m27/gui/Cargo.toml
       - name: Scripts parse
-        run: python3 -m py_compile tools/m27/gui/e2e.py tools/m27/gui/image/mkefi.py tools/m27/gui/image/mkimage.py tools/m27/gui/image/board/firmware.py && python3 tools/m27/gui/image/test_mkimage.py && python3 -c "import ast,sys; ast.parse(open('tools/m27/gui/anathema-installer-debug').read())"
+        run: python3 tools/m27/gui/test_e2e.py && python3 tools/m27/gui/image/test_mkimage.py && python3 -m py_compile tools/m27/gui/e2e.py tools/m27/gui/image/mkefi.py tools/m27/gui/image/mkimage.py tools/m27/gui/image/board/firmware.py && python3 -c "import ast,sys; ast.parse(open('tools/m27/gui/anathema-installer-debug').read())"
 
   m27aot:
     # m27aot is a workspace of its own (tools/m27/aot): the workspace jobs above never build or test it
@@ -136,13 +110,23 @@ jobs:
       - name: cargo test
         working-directory: tools/m27/aot
         run: cargo test --release ${{ matrix.features == 'cranelift' && '--features cranelift' || '' }}
+      # package.sh relies on it: a runtime from the same sources passes, one without aot_abi.c's functions is refused
+      - name: m27aot checks its runtime objects
+        working-directory: tools/m27/aot
+        run: |
+          cargo build --release ${{ matrix.features == 'cranelift' && '--features cranelift' || '' }}
+          ./target/release/m27aot --build-rt "$RUNNER_TEMP/rt"
+          ./target/release/m27aot --check-rt "$RUNNER_TEMP/rt"
+          cp "$RUNNER_TEMP/rt/aot_eh.c.o" "$RUNNER_TEMP/rt/aot_abi.c.o"
+          if ./target/release/m27aot --check-rt "$RUNNER_TEMP/rt" 2>err.txt; then echo "an incomplete runtime passed"; exit 1; fi
+          grep _aot_call_vafmt err.txt
 
   test:
     name: Host tests (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -152,10 +136,6 @@ jobs:
           targets: x86_64-unknown-uefi
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - run: cargo test --locked -p anathema-bootlog
-      - name: Test PS/2 negotiation and HID reports
-        if: runner.os == 'Linux'
-        working-directory: tools/m27/kext/AnathemaPS2
-        run: clang++ -std=gnu++17 -Wall -Wextra -Werror test.cpp -o "$RUNNER_TEMP/ps2-test" && "$RUNNER_TEMP/ps2-test"
       - name: Updater (signed ESP updates)
         if: runner.os != 'Windows'
         run: cargo test --locked -p anathema-update
@@ -180,43 +160,6 @@ jobs:
           name: windows-bootlog
           if-no-files-found: error
           path: target/release/anathema-bootlog.exe
-      - name: Build Intel boot logger
-        if: runner.os == 'macOS'
-        run: |
-          rustup target add x86_64-apple-darwin
-          cargo build --release --locked -p anathema-bootlog --target x86_64-apple-darwin
-          codesign -s - -f target/x86_64-apple-darwin/release/anathema-bootlog
-          export WORK="$RUNNER_TEMP/bootlog-staging"
-          . tools/m27/r273/pipeline/config.sh
-          mkdir -p "$WORK/prebuilt" "$WORK/payload"
-          cp target/x86_64-apple-darwin/release/anathema-bootlog "$WORK/prebuilt/"
-          M27_BOOTLOG=1 stage_bootlog "$WORK/payload"
-          cmp "$WORK/prebuilt/anathema-bootlog" "$WORK/payload/anathema-bootlog"
-          plutil -lint "$WORK/payload/com.anathema.bootlog.plist"
-          M27_BOOTLOG=0 stage_bootlog "$WORK/payload"
-          test ! -e "$WORK/payload/anathema-bootlog"
-          test ! -e "$WORK/payload/com.anathema.bootlog.plist"
-      - name: Build the platform driver with disk enumeration support
-        if: runner.os == 'macOS'
-        run: bash tools/m27/kext/AnathemaACPIPlatform/build.sh
-      - name: Build the Intel Ethernet driver
-        if: runner.os == 'macOS'
-        run: bash tools/m27/kext/AnathemaGbE/build.sh
-      - name: Build the PS/2 driver
-        if: runner.os == 'macOS'
-        run: bash tools/m27/kext/AnathemaPS2/build.sh
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: runner.os == 'macOS'
-        with:
-          name: bootlog-acpi
-          path: tools/m27/kext/AnathemaACPIPlatform/AnathemaACPIPlatform.kext
-          if-no-files-found: error
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: runner.os == 'macOS'
-        with:
-          name: intel-bootlog
-          if-no-files-found: error
-          path: target/x86_64-apple-darwin/release/anathema-bootlog
       # the outside APFS checkers, built from pinned sources (GPL, used only to check our images, never shipped):
       # without them the apfsck and apfs-fuse tests would have nothing to check with
       - name: Build apfsck and apfs-fuse
@@ -257,7 +200,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -322,7 +265,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: "1.99.1"
-      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: "8.0.x"
       - run: cargo build --locked -p anathema-flash
@@ -363,54 +306,14 @@ jobs:
           echo "got $got want $want"
           [ "$got" = "$want" ] || { echo "::error::the written file is not the image"; exit 1; }
 
-  beta1-logger:
-    name: Beta1 diagnostic image
-    needs: [uefi, test]
-    runs-on: ubuntu-latest
+  kext-tests:
+    # every host test of our kexts, with the address and undefined behaviour sanitizers. They need no kernel
+    # headers. That the kexts compile and link is checked on a Mac (mac.yml).
+    name: Kext host tests
+    runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          ref: 8b13168b541ddfb2ff9c352060b411e0fc1ab288
-          path: beta1-source
-          persist-credentials: false
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
-        with:
-          toolchain: "1.99.1"
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
-        with:
-          workspaces: beta1-source
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          name: intel-bootlog
-          path: addon/assets
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          name: bootlog-acpi
-          path: addon/assets/AnathemaACPIPlatform.kext
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          name: uefi-loader
-          path: loader
-      - run: |
-          git -C beta1-source apply "$PWD/tools/m27/r273/beta1/core.patch"
-          cp tools/m27/r273/beta1/bootlog.rs beta1-source/crates/anathema-core/src/
-          cargo build --locked -p anathema-bootlog
-          cargo build --locked --release --manifest-path beta1-source/Cargo.toml -p anathema-core
-          cp beta1-source/target/release/anathema-core addon/
-          cp loader/anathema-xboot.efi addon/assets/BOOTX64.EFI
-          cp tools/m27/r273/pipeline/guest/com.anathema.bootlog.plist addon/assets/
-          test -s addon/assets/AnathemaACPIPlatform.kext/Contents/MacOS/AnathemaACPIPlatform
-          mkdir -p beta1-source/crates/anathema-core/tests
-          cp tools/m27/r273/beta1/logger_stage.rs beta1-source/crates/anathema-core/tests/
-          TEST_ASSETS="$PWD/addon/assets" cargo test --locked --release --manifest-path beta1-source/Cargo.toml -p anathema-core --test logger_stage
-          python3 -B tools/m27/r273/beta1/test_image.py addon/anathema-core target/debug/anathema-bootlog
-          tar -C addon -cf bootlog-beta1.tar anathema-core assets
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: beta1-addon
-          path: bootlog-beta1.tar
-          if-no-files-found: error
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: tools/ci/kext-host-tests.sh
 
   scripts:
     name: Script syntax
@@ -436,6 +339,10 @@ jobs:
         run: bash tools/m27/r273/pipeline/test-kdk.sh
       - name: Boot log comparison
         run: python3 -B tools/test_boot_compare.py
+      - name: Which parts the Mac workflow runs
+        run: tools/ci/test-changes.sh
+      - name: Startup partition check
+        run: tools/m27/r273/usb/test-esp-check.sh
       - name: Boot logger utility selection
         run: python3 -B tools/m27/r273/pipeline/test_bootlog_tools.py
       - name: python scripts

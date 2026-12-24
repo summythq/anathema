@@ -6,17 +6,6 @@ use alloc::vec::Vec;
 pub const DEFAULT_ARGS: &str =
     "-v serial=3 debug=0x14e kt_fixed_zones=200 kt_var_heaps=6";
 pub const AMFI_GLOBAL_PA: u64 = 0x118_0828;
-/// macOS 27.3 (26C62, KDK 26C60) addresses for the AMFI stand-in's entitlement stub, from the KDK symbol table
-pub const AMFI_SYMS: AmfiSyms = AmfiSyms {
-    kalloc_data: 0xffffff80002848e0,
-    kfree_data: 0xffffff80002850f0,
-    ubc_cs_blob_get: 0xffffff8000851900,
-    os_unserialize_xml: 0xffffff80009a0430,
-    safe_meta_cast: 0xffffff800096c060,
-    osdict_metaclass: 0xffffff8001051f08,
-    osdict_get_object: 0xffffff80009731a0,
-};
-
 /// `args` without its `serial=` boot-arg.
 pub fn without_serial_arg(args: &str) -> String {
     args.split_whitespace().filter(|t| !t.starts_with("serial=")).collect::<Vec<_>>().join(" ")
@@ -98,49 +87,81 @@ pub fn write_runtime_stub(buf: &mut [u8], rt_va: u64) {
     buf[..t.len()].copy_from_slice(&t);
 }
 
-/// Kernel addresses the entitlement queries call (`tools/amfi_entitlement.c`), one set per kernel build.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct AmfiSyms {
-    /// `_kalloc_data_external`
-    pub kalloc_data: u64,
-    pub kfree_data: u64,
-    pub ubc_cs_blob_get: u64,
-    /// `OSUnserializeXML(const char*, size_t, OSString**)`
-    pub os_unserialize_xml: u64,
-    pub safe_meta_cast: u64,
-    /// `OSDictionary::gMetaClass`
-    pub osdict_metaclass: u64,
-    /// `OSDictionary::getObject(const char*) const`
-    pub osdict_get_object: u64,
-}
+/// The interface slots the kernel calls (the loader's call log, anx_amfi_trace=1: no others, and none before
+/// AnathemaAMFI starts): the validation category / team id hook `_ubc_cs_blob_add` calls (adjustContextWithoutMonitor),
+/// and the entitlement queries (libkern/amfi/amfi.h, `OSEntitlementsInterface`): `IOTaskHasEntitlement`,
+/// `IOTaskHasStringEntitlement`, `copyClientEntitlement` / `IOTaskGetEntitlement`.
+pub const AMFI_SLOT_ADJUST_CONTEXT: usize = 0x1a8;
+pub const AMFI_SLOT_ENT_BOOL: usize = 0x1c8;
+pub const AMFI_SLOT_ENT_STRING: usize = 0x1d8;
+pub const AMFI_SLOT_ENT_OBJECT: usize = 0x1e8;
 
-/// The entitlement queries of the AMFI interface, `tools/amfi_entitlement.c` built by `tools/mkamfi.sh`: every answer
-/// comes from the entitlements the program declares in its own (unverified) signature. The blob starts with four
-/// offsets: the boolean, string and object queries, and the table of kernel addresses the loader fills in.
-const AMFI_ENTITLEMENT_BLOB: &[u8] = include_bytes!("amfi_entitlement.bin");
-const AMFI_ENTITLEMENT_OFF: usize = 0x830;
-/// The interface slots they answer, in the order of the offsets (libkern/amfi/amfi.h, `OSEntitlementsInterface`):
-/// `IOTaskHasEntitlement`, `IOCurrentTaskHasStringEntitlement`, `copyClientEntitlement` / `IOTaskGet*Entitlement`.
-const AMFI_ENTITLEMENT_SLOTS: [usize; 3] = [0x1c8, 0x1d8, 0x1e8];
+/// xnu `CS_VALIDATION_CATEGORY_NONE` (osfmk/kern/cs_blobs.h): "matches no other category".
+pub const CS_VALIDATION_CATEGORY_NONE: u32 = 10;
 
-/// AMFI vtable slot `0x1a8` (called from `_ubc_cs_blob_add` with `rsi = &local_blob`).
-/// Sets `csb_validation_category` (`+0xe0`) to `CS_VALIDATION_CATEGORY_PLATFORM` (1) and returns 0.
-const AMFI_VALIDATION_CAT_SLOT: usize = 0x1a8;
-const AMFI_VALIDATION_CAT_OFF: usize = 0x810;
-const AMFI_VALIDATION_CAT_CODE: [u8; 18] = [
+// the answers until AnathemaAMFI installs its table: no entitlement is held (1; the object query also clears *out),
+// and a signature gets category NONE, never PLATFORM
+const AMFI_EARLY_NO: [u8; 6] = [0xb8, 0x01, 0x00, 0x00, 0x00, 0xc3]; // mov eax, 1; ret
+const AMFI_EARLY_NO_OBJECT: [u8; 18] = [
+    0x48, 0x85, 0xd2, // test rdx, rdx
+    0x74, 0x07, // je +7
+    0x48, 0xc7, 0x02, 0x00, 0x00, 0x00, 0x00, // mov qword [rdx], 0
+    0xb8, 0x01, 0x00, 0x00, 0x00, // mov eax, 1
+    0xc3, // ret
+];
+const AMFI_EARLY_CATEGORY: [u8; 18] = [
     0x48, 0x85, 0xf6, // test rsi, rsi
     0x74, 0x0a, // je +10
-    0xc7, 0x86, 0xe0, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, // mov dword [rsi+0xe0], 1
+    0xc7, 0x86, 0xe0, 0x00, 0x00, 0x00, 0x0a, 0x00, 0x00, 0x00, // mov dword [rsi+0xe0], 10 (csb_validation_category)
     0x31, 0xc0, // xor eax, eax
     0xc3, // ret
 ];
+const AMFI_EARLY_NO_OFF: usize = 0x810;
+const AMFI_EARLY_NO_OBJECT_OFF: usize = 0x820;
+const AMFI_EARLY_CATEGORY_OFF: usize = 0x840;
 
-/// Writes the AMFI interface stand-in (table of 256 pointers to `xor eax, eax; ret`, plus the entitlement queries and
-/// the validation-category setter) into a 4 KiB page.
+/// AnathemaAMFI's log line when it installs its table (tools/m27/kext/AnathemaAMFI/amfi_iface.c). A kext collection
+/// without it has an AnathemaAMFI too old to answer, and then the table below answers every query "no" for good.
+pub const AMFI_TAKE_OVER_TEXT: &[u8] = b"AnathemaAMFI: takes over the AMFI interface";
+
+/// Whether the kext collection's AnathemaAMFI installs its own AMFI interface table.
+pub fn kc_takes_over_amfi(kc: &[u8]) -> bool {
+    kc.windows(AMFI_TAKE_OVER_TEXT.len()).any(|w| w == AMFI_TAKE_OVER_TEXT)
+}
+
+/// What this loader says about the kext collection's AMFI side: `Ok` = the log line, `Err` = why it will not start the
+/// kernel with this collection.
 ///
-/// `ext` = the kernel addresses the queries call (`AMFI_SYMS` for 27.3); `None` gives the plain table (every slot
-/// `xor eax, eax; ret`). Never hand one kernel's addresses to another: the queries then call into the void.
-pub fn write_amfi_standin(buf: &mut [u8], va: u64, ext: Option<&AmfiSyms>) {
+/// A collection without the takeover (built before the rules moved into AnathemaAMFI, or without AnathemaAMFI:
+/// M27_AMFI_POLICY=0, a loader copied over an older install) relied on the old loader answering entitlement queries
+/// from each program's own unverified signature, PLATFORM for every signature. This loader no longer carries those
+/// answers, so every query would be refused for good: no desktop, and no clear reason why. Refusing here says so
+/// before anything starts. Falling back to the old answers instead would silently bring back the holes the takeover
+/// closes (self-signed programs claiming private entitlements, every signature PLATFORM) on a machine whose owner
+/// believes it updated. No KC at all (`have_kc` false) is left alone: nothing in userspace starts then anyway.
+pub fn amfi_pairing(kc: &[u8], have_kc: bool) -> Result<&'static str, &'static str> {
+    if kc_takes_over_amfi(kc) {
+        Ok("every query refused until AnathemaAMFI installs its table")
+    } else if !have_kc {
+        Ok("no kext collection: every entitlement query is refused")
+    } else {
+        // a loader copied by hand has no rollback: the last line says how to get back
+        Err("this kext collection's AnathemaAMFI does not take over the AMFI interface (older than this loader, or \
+             left out): this loader would refuse every entitlement query and macOS would not start. Install the kext \
+             collection that came with this loader (\\anathema\\xkc.bin).\n\
+             To start macOS again: put the previous BOOTX64.EFI back (\\EFI\\BOOT\\BOOTX64.EFI on this disk's EFI \
+             partition), or start from the install stick.")
+    }
+}
+
+/// Writes the AMFI interface table the kernel's `amfi` global points at from the start (4 KiB at `va`): 256 slots of
+/// `xor eax, eax; ret`, except the four the kernel calls, which say no: no entitlement held, validation category NONE.
+///
+/// The kernel calls through `amfi` without checking it, so a NULL one would crash. Nothing calls it before AnathemaAMFI
+/// starts (the call log), and AnathemaAMFI then installs its own table (amfi_iface.c), where the rules live
+/// (amfi_rules.c: entitlements from the program's signature, the platform-only families, the category and team id
+/// rules). This table only has to be safe should anything ever ask before that: it refuses.
+pub fn write_amfi_standin(buf: &mut [u8], va: u64) {
     assert!(buf.len() >= 0x1000);
     buf[..0x1000].fill(0);
     let stub_va = va + 0x800;
@@ -149,33 +170,56 @@ pub fn write_amfi_standin(buf: &mut [u8], va: u64, ext: Option<&AmfiSyms>) {
     for i in 0..(0x800 / 8) {
         buf[i * 8..i * 8 + 8].copy_from_slice(&stub_va.to_le_bytes());
     }
-    let Some(syms) = ext else {
-        return;
-    };
-    buf[AMFI_VALIDATION_CAT_OFF..AMFI_VALIDATION_CAT_OFF + AMFI_VALIDATION_CAT_CODE.len()]
-        .copy_from_slice(&AMFI_VALIDATION_CAT_CODE);
-    let cat_va = va + AMFI_VALIDATION_CAT_OFF as u64;
-    buf[AMFI_VALIDATION_CAT_SLOT..AMFI_VALIDATION_CAT_SLOT + 8].copy_from_slice(&cat_va.to_le_bytes());
+    buf[AMFI_EARLY_NO_OFF..AMFI_EARLY_NO_OFF + AMFI_EARLY_NO.len()].copy_from_slice(&AMFI_EARLY_NO);
+    buf[AMFI_EARLY_NO_OBJECT_OFF..AMFI_EARLY_NO_OBJECT_OFF + AMFI_EARLY_NO_OBJECT.len()].copy_from_slice(&AMFI_EARLY_NO_OBJECT);
+    buf[AMFI_EARLY_CATEGORY_OFF..AMFI_EARLY_CATEGORY_OFF + AMFI_EARLY_CATEGORY.len()].copy_from_slice(&AMFI_EARLY_CATEGORY);
+    for (slot, off) in [
+        (AMFI_SLOT_ADJUST_CONTEXT, AMFI_EARLY_CATEGORY_OFF),
+        (AMFI_SLOT_ENT_BOOL, AMFI_EARLY_NO_OFF),
+        (AMFI_SLOT_ENT_STRING, AMFI_EARLY_NO_OFF),
+        (AMFI_SLOT_ENT_OBJECT, AMFI_EARLY_NO_OBJECT_OFF),
+    ] {
+        buf[slot..slot + 8].copy_from_slice(&(va + off as u64).to_le_bytes());
+    }
+}
 
-    let blob = &mut buf[AMFI_ENTITLEMENT_OFF..0x1000];
-    blob[..AMFI_ENTITLEMENT_BLOB.len()].copy_from_slice(AMFI_ENTITLEMENT_BLOB);
-    let at = rd32(blob, 12) as usize;
-    let addrs = [
-        syms.kalloc_data,
-        syms.kfree_data,
-        syms.ubc_cs_blob_get,
-        syms.os_unserialize_xml,
-        syms.safe_meta_cast,
-        syms.osdict_metaclass,
-        syms.osdict_get_object,
-    ];
-    for (i, a) in addrs.iter().enumerate() {
-        blob[at + i * 8..at + i * 8 + 8].copy_from_slice(&a.to_le_bytes());
+/// The AMFI interface call log (`tools/amfi_trace.c`): header at 0, thunk entry at 0x80.
+const AMFI_TRACE_BLOB: &[u8] = include_bytes!("amfi_trace.bin");
+/// Size of the call log region `write_amfi_trace` fills: the table `amfi` points at (0), the log's code and header
+/// (0x800), one 16-byte thunk per slot (0x1000), the entries (0x2000).
+pub const AMFI_TRACE_SIZE: usize = 0x4000;
+pub const AMFI_TRACE_HDR_OFF: usize = 0x800;
+pub const AMFI_TRACE_ENTS_OFF: usize = 0x2000;
+pub const AMFI_TRACE_ENTS: usize = 256;
+pub const AMFI_TRACE_MAGIC: &[u8; 16] = b"ANXAMFITRACE1\0\0\0";
+
+/// Writes the AMFI interface call log into `buf` (`AMFI_TRACE_SIZE` bytes, kernel-executable and writable at `va`) and
+/// returns the address of its table: point the kernel's `amfi` global there instead of at `table_va` (the stand-in
+/// page). Every one of the 256 slots then records (slot, return address, before or after AnathemaAMFI started) and
+/// jumps on to what `table_va` holds for that slot, so every answer stays the stand-in's. Diagnostic only (boot arg
+/// anx_amfi_trace=1); it changes no answer.
+pub fn write_amfi_trace(buf: &mut [u8], va: u64, table_va: u64) -> u64 {
+    assert!(buf.len() >= AMFI_TRACE_SIZE && AMFI_TRACE_BLOB.len() <= 0x800);
+    buf[..AMFI_TRACE_SIZE].fill(0);
+    let h = AMFI_TRACE_HDR_OFF;
+    buf[h..h + AMFI_TRACE_BLOB.len()].copy_from_slice(AMFI_TRACE_BLOB);
+    assert_eq!(&buf[h..h + 16], AMFI_TRACE_MAGIC);
+    buf[h + 16..h + 24].copy_from_slice(&table_va.to_le_bytes());
+    buf[h + 24..h + 32].copy_from_slice(&(va + AMFI_TRACE_ENTS_OFF as u64).to_le_bytes());
+    buf[h + 32..h + 36].copy_from_slice(&(AMFI_TRACE_ENTS as u32).to_le_bytes());
+    let entry = va + h as u64 + 0x80;
+    for i in 0..256usize {
+        let t = 0x1000 + i * 16;
+        let rel = (entry as i64 - (va + t as u64 + 15) as i64) as i32;
+        // sub rsp, 8; push rax; mov eax, slot; jmp entry
+        buf[t..t + 6].copy_from_slice(&[0x48, 0x83, 0xec, 0x08, 0x50, 0xb8]);
+        buf[t + 6..t + 10].copy_from_slice(&(i as u32).to_le_bytes());
+        buf[t + 10] = 0xe9;
+        buf[t + 11..t + 15].copy_from_slice(&rel.to_le_bytes());
+        buf[t + 15] = 0xcc;
+        buf[i * 8..i * 8 + 8].copy_from_slice(&(va + t as u64).to_le_bytes());
     }
-    for (i, slot) in AMFI_ENTITLEMENT_SLOTS.into_iter().enumerate() {
-        let f = va + AMFI_ENTITLEMENT_OFF as u64 + rd32(AMFI_ENTITLEMENT_BLOB, i * 4) as u64;
-        buf[slot..slot + 8].copy_from_slice(&f.to_le_bytes());
-    }
+    va
 }
 
 /// Builds a copy of the UEFI system table with `RuntimeServices` replaced by `rt_va` and updated CRC-32.

@@ -23,8 +23,10 @@ the installer shows it (the License screen and `anathema-installer-debug state` 
 running the test has read and accepted exactly that text. Any other text on the screen stops the run.
 
 What the two stages prove is in the files they leave in DIR: install.json, install.log, shots/*.png, boot/*.png and
-boot/serial.log. "login window" and "desktop" are told from the screenshots by simple measures (see `looks_like`);
-look at the pictures before saying a system works.
+boot/serial.log. "login window" and "desktop" are told from the screenshots (see `looks_like`): the desktop is there when
+the Dock is. If the started system answers on ssh (Remote Login on, the installed account), it is asked instead and
+the picture is the second opinion (see `guest_facts`); a new installation has Remote Login off. Look at the pictures
+before saying a system works.
 
 Needs: qemu-system-x86_64 with KVM, OVMF, mtools (to write cmdline.txt into the stick copy). The target is a sparse
 file; with discard it holds about 20 GB at the end.
@@ -34,6 +36,7 @@ import importlib.util
 import json
 import os
 import secrets
+import shlex
 import shutil
 import socket
 import subprocess
@@ -101,6 +104,11 @@ class Qmp:
             self.cmd("input-send-event", events=[{"type": "btn", "data": {"down": down, "button": "left"}}])
             time.sleep(0.1)
 
+    def nudge(self, n):
+        for v in (12000 + 500 * (n % 2), 14000):
+            self.cmd("input-send-event", events=[{"type": "abs", "data": {"axis": k, "value": v}} for k in ("x", "y")])
+            time.sleep(0.1)
+
     def shot(self, path, fmt="png"):
         self.cmd("screendump", filename=str(path), format=fmt)
         time.sleep(0.3)
@@ -123,9 +131,10 @@ def ppm(path):
 
 
 def looks_like(path):
-    """Measures of a screen picture: its mean brightness, how colourful it is, and the brightness of its top rows.
-    The start-up screens are dark; the login window is a mid grey picture with little colour in it; the desktop has a
-    light menu bar across the top and a colourful wallpaper under it."""
+    """What a screen picture shows. The colours of wallpaper, windows and menu bar say little (a dark window over the
+    desktop, a black or white wallpaper that is drawn late, a login window in grey, white or black), so this looks for
+    shapes: "dock" is a row of equally wide icons along the bottom, "menu_bar" is text at the left of the top rows,
+    "login" is the clock and the password field in the middle with nothing beside them, "dark" is a black screen."""
     w, h, px = ppm(path)
     step = max(1, (w * h) // 20000)
     n = bright = colour = 0
@@ -135,7 +144,77 @@ def looks_like(path):
         colour += max(r, g, b) - min(r, g, b)
         n += 1
     top = [px[3 * (y * w + x) + c] for y in range(4, 20, 4) for x in range(w // 4, 3 * w // 4, 16) for c in range(3)]
-    return {"brightness": bright / (3 * n), "colour": colour / n, "top": sum(top) / len(top), "size": (w, h)}
+    grey = lambda x, y: sum(px[3 * (y * w + x):3 * (y * w + x) + 3])
+
+    # the Dock: the edges of its icons repeat at one distance (2 to 7 % of the width); a wallpaper's do not
+    period = 0
+    for y in (h - 36, h - 28):
+        edge = [min(200, sum(abs(px[3 * (r * w + x) + c] - px[3 * (r * w + x) + c - 3]) for r in (y - 4, y, y + 4) for c in range(3)))
+                for x in range(int(w * 0.04), int(w * 0.96))]
+        mean = sum(edge) / len(edge)
+        edge = [e - mean for e in edge]
+        power = sum(e * e for e in edge) / len(edge)
+        if not power:
+            continue
+        low = 1
+        for lag in range(int(w * 0.008), int(w * 0.07)):
+            like = sum(p * q for p, q in zip(edge, edge[lag:])) / (len(edge) - lag) / power
+            # neighbouring columns are always alike: what counts is how far the likeness comes back after it was gone
+            low = min(low, like)
+            if lag >= w * 0.018:
+                period = max(period, like - low)
+
+    # the menu bar: many columns with text in them
+    band = range(8, int(w * 0.22))
+    text = sum(max(c) - min(c) > 120 for c in ([grey(x, y) for y in range(6, 19)] for x in band)) / len(band)
+
+    def rough(x0, x1, y0, y1):
+        """the share of pixels that differ from the one beside them"""
+        d = [abs(grey(x, y) - grey(x - 1, y)) > 24 for y in range(int(h * y0), int(h * y1), 2) for x in range(int(w * x0), int(w * x1))]
+        return sum(d) / len(d)
+    field, clock = rough(0.42, 0.58, 0.78, 0.93), rough(0.4, 0.6, 0.03, 0.28)
+    beside = max(rough(0.05, 0.38, 0.78, 0.93), rough(0.62, 0.95, 0.78, 0.93))
+    dock, menu_bar = period > 0.28, 0.2 < text < 0.9
+    m = {"brightness": bright / (3 * n), "colour": colour / n, "top": sum(top) / len(top), "size": (w, h), "dock_period": period, "menu_text": text,
+         "dock": dock, "menu_bar": menu_bar, "login": not dock and not menu_bar and field > 0.015 and clock > 0.025 and beside < 0.01}
+    m["dark"] = m["brightness"] < 4 and not (dock or menu_bar or m["login"])
+    return m
+
+
+def says(m):
+    """The same in a word or two, for the log."""
+    if m["dock"]:
+        return "desktop" if m["menu_bar"] else "desktop, no menu bar"
+    return "login window" if m["login"] else "dark" if m["dark"] else "no Dock"
+
+
+# the windows on the screen, asked of WindowServer; no permission is needed for owner and layer
+WINDOWS_JS = """ObjC.import("CoreGraphics");
+(ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo(1, 0))) || []).map(w => w.kCGWindowLayer + " " + w.kCGWindowOwnerName).join("\\n")"""
+
+
+def guest_facts(port, user, password_file):
+    """The started system's own answer over ssh, or None if it gives none. "desktop": the user is logged in at the screen,
+    the Dock and Finder have their windows up and loginwindow (login, lock screen, screen saver) covers nothing."""
+    askpass = Path(password_file).with_name("askpass.sh")
+    askpass.write_text(f"#!/bin/sh\ncat {shlex.quote(str(Path(password_file).resolve()))}\n")
+    askpass.chmod(0o700)
+    cmd = ["ssh", "-q", "-F", "none", "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null", "-o", "ConnectTimeout=5", "-o", "PubkeyAuthentication=no",
+           "-o", "NumberOfPasswordPrompts=1", "-p", str(port), f"{user}@127.0.0.1", "stat -f 'console %Su' /dev/console; osascript -l JavaScript -"]
+    try:
+        r = subprocess.run(cmd, input=WINDOWS_JS, capture_output=True, text=True, timeout=40, env={**os.environ, "SSH_ASKPASS": str(askpass.resolve()), "SSH_ASKPASS_REQUIRE": "force"})
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    finally:
+        askpass.unlink()
+    lines = r.stdout.splitlines()
+    if r.returncode or not lines or not lines[0].startswith("console "):
+        return None
+    windows = [(int(layer), owner) for layer, _, owner in (l.partition(" ") for l in lines[1:])]
+    f = {"console": lines[0][8:], "dock": (20, "Dock") in windows, "finder": any(o == "Finder" for _, o in windows), "menu_bar": (24, "Window Server") in windows,
+         "covered": any(o == "loginwindow" and layer >= 1000 for layer, o in windows)}
+    f["desktop"] = f["console"] == user and f["dock"] and f["finder"] and not f["covered"]
+    return f
 
 
 def qemu(args, name, out, disk_args, visible, mem, smp, cpu):
@@ -398,13 +477,16 @@ def finish_install(a, out, result, proc, bystander, before):
 
 def boot(a, out, name="boot"):
     password = (out / "password").read_text().strip()
+    with socket.socket() as free:
+        free.bind(("127.0.0.1", 0))
+        ssh_port = free.getsockname()[1]
     disks = ["-drive", f"if=none,id=target,format=raw,file={a.target},discard=unmap,cache=none,aio=native", "-device", "nvme,serial=ANATHEMAE2E01,drive=target,bootindex=0",
-             "-netdev", "user,id=n0", "-device", "e1000e,netdev=n0"]
+             "-netdev", f"user,id=n0,hostfwd=tcp:127.0.0.1:{ssh_port}-:22", "-device", "e1000e,netdev=n0"]
     bdir = out / name
     bdir.mkdir(exist_ok=True)
     # the machine the project's QEMU runs use for macOS
     proc = qemu(a, name, out, disks, a.visible, a.boot_mem, a.boot_smp, os.getenv("CPU", "Haswell-noTSX,stepping=3"))
-    result = {"login_window_s": None, "desktop_s": None}
+    result = {"login_window_s": None, "desktop_s": None, "menu_bar_s": None, "desktop_told_by": None}
     t0 = time.monotonic()
     try:
         q = Qmp(out / (name + "-qmp.sock"))
@@ -417,10 +499,13 @@ def boot(a, out, name="boot"):
             q.shot(frame, "ppm")
             m = looks_like(frame)
             q.shot(bdir / f"{n:03d}-{t}s.png")
-            print(f"{name} {t:5d} s  brightness {m['brightness']:.0f}  colour {m['colour']:.0f}  top {m['top']:.0f}", flush=True)
+            facts = guest_facts(ssh_port, a.user, out / "password") if typed else None
+            print(f"{name} {t:5d} s  {says(m)}  brightness {m['brightness']:.0f}  dock {m['dock_period']:.2f}  menu {m['menu_text']:.2f}" + (f"  guest {facts}" if facts else ""), flush=True)
+            if m["dark"]:
+                # a black screen saver, or nothing drawn yet: a moved mouse ends the first (no key: Shift means a safe start)
+                q.nudge(n)
             if typed is None:
-                # a mid grey, nearly colourless picture twice in a row: the login window, waiting
-                steady = steady + 1 if 90 < m["brightness"] < 200 and m["colour"] < 12 else 0
+                steady = steady + 1 if m["login"] else 0
                 if steady >= 2:
                     result["login_window_s"] = t
                     w, h = m["size"]
@@ -428,12 +513,17 @@ def boot(a, out, name="boot"):
                     q.type(password)
                     q.key("ret")
                     typed = time.monotonic()
-            elif m["top"] > 185 and m["colour"] > 25:
-                # a light bar across the top and a colourful picture under it: the desktop with its menu bar
-                result["desktop_s"] = t
-                time.sleep(20)
-                q.shot(bdir / "desktop.png")
-                break
+                continue
+            if result["desktop_s"] is None and (facts["desktop"] if facts else m["dock"]):
+                result.update({"desktop_s": t, "desktop_told_by": "guest" if facts else "picture", "guest": facts, "picture": says(m)})
+            if result["desktop_s"] is not None:
+                if m["dock"] and m["menu_bar"]:
+                    result.update({"menu_bar_s": t, "picture": says(m)})
+                # the menu bar can come after the Dock, or not at all: that is written down, it does not undo the desktop
+                if result["menu_bar_s"] is not None or t - result["desktop_s"] >= 120:
+                    time.sleep(20)
+                    q.shot(bdir / "desktop.png")
+                    break
         log = (bdir / "serial.log").read_bytes() if (bdir / "serial.log").exists() else b""
         result["serial"] = {"cluster_pageout": log.count(b"cluster_pageout"), "crashed": log.count(b"crashed:"), "panic": log.count(b"panic(cpu")}
     finally:
@@ -463,6 +553,7 @@ def main():
     ap.add_argument("--boot-smp", type=int, default=4)
     ap.add_argument("--seconds", type=int, default=900, help="how long the first start may take")
     ap.add_argument("--port", type=int, default=47411, help="local port forwarded to the installer's debug port")
+    ap.add_argument("--user", default="ada", help="the installed account's short name, for asking the started system over ssh")
     ap.add_argument("--visible", action="store_true", help="show the guest in a window (it takes no keyboard or mouse unless clicked)")
     ap.add_argument("--skip-boot", action="store_true")
     ap.add_argument("--stop-test", action="store_true", help="stop the installation during the download instead of finishing it")

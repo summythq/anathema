@@ -3,6 +3,7 @@
 //! Set `ANATHEMA_KERNEL` to the kernel Mach-O the stick carries as `xkernel` (the KDK
 //! `System/Library/Kernels/kernel` is byte-identical). Without it every test prints a note and passes, so a plain
 //! `cargo test` stays offline. Set `ANATHEMA_XMARK` too to check an early-marker blob (`tools/m27/debian/xmark-273.bin`).
+//! Set `ANATHEMA_XKC` to a stick's `xkc.bin` to check the patches of Apple's kexts the same way.
 //! The tables in this tree are for the macOS 27.3 kernel of KDK 26C60 (26C62's xnu); a bump to another kernel starts by
 //! running these.
 //! `ADDRESSES` ties every address to a symbol and an offset: add an entry with every new patch or hook.
@@ -100,6 +101,11 @@ const ADDRESSES: &[(u64, &str, u64)] = &[
     (0x830067, "_get_lockdown_mode_state", 0x17),
     (0x8410e2, "_work_interval_ctl", 0x422),
     (0x851900, "_ubc_cs_blob_get", 0x0),
+    (0x7bf8d0, "_csproc_get_platform_binary", 0x0),
+    (0x7bf250, "_csblob_get_platform_binary", 0x0),
+    (0x7bf240, "_csblob_get_addr", 0x0),
+    (0x7bf230, "_csblob_get_size", 0x0),
+    (0x7bf680, "_csblob_get_code_directory", 0x0),
     (0x8a9ee9, "_shared_region_map_and_slide_2_np", 0x2059),
     (0x96c060, "__ZN15OSMetaClassBase12safeMetaCastEPKS_PK11OSMetaClass", 0x0),
     (0x9731a0, "__ZNK12OSDictionary9getObjectEPKc", 0x0),
@@ -161,8 +167,6 @@ fn addresses_in_use() -> Vec<u64> {
         ]
         .map(|pa| KBASE + pa),
     );
-    let s = anathema_xboot::boot_data::AMFI_SYMS;
-    va.extend([s.kalloc_data, s.kfree_data, s.ubc_cs_blob_get, s.os_unserialize_xml, s.safe_meta_cast, s.osdict_metaclass, s.osdict_get_object]);
     va.push(DEBUG_BUF_INIT_VA);
     for f in ["commpage_stub.c", "commpage_enter.c", "loadkexts.c"] {
         let path = format!("{}/../../tools/xcp/{f}", env!("CARGO_MANIFEST_DIR"));
@@ -377,35 +381,19 @@ fn amd_topology_patches_apply_after_the_static_ones() {
     }
 }
 
-#[test]
-fn amfi_stub_symbols_are_functions_of_this_kernel() {
-    use anathema_xboot::boot_data::AMFI_SYMS as s;
-    let Some(img) = kernel_image() else { return };
-    // every function the entitlement queries call starts with the frame prologue (push rbp; mov rbp, rsp)
-    for (name, va) in [
-        ("kalloc_data", s.kalloc_data),
-        ("kfree_data", s.kfree_data),
-        ("ubc_cs_blob_get", s.ubc_cs_blob_get),
-        ("OSUnserializeXML", s.os_unserialize_xml),
-        ("safeMetaCast", s.safe_meta_cast),
-        ("OSDictionary::getObject", s.osdict_get_object),
-    ] {
-        let pa = (va - KBASE) as usize;
-        assert_eq!(&img[pa..pa + 4], &[0x55, 0x48, 0x89, 0xe5], "{name} at {va:#x}");
-    }
-    // OSDictionary::gMetaClass is built by a static constructor at boot (zeros in the image): only check it lies in
-    // the kernel, the address itself is from the KDK symbol table
-    assert!(((s.osdict_metaclass - KBASE) as usize) < img.len());
-}
-
 /// The AMFI stand-in and AnathemaAMFI's MAC policy fill interface slots by offset, so the offsets must be the ones
 /// the kernel loads: a slot that moved would answer for another function.
 #[test]
 fn interface_slots_are_the_offsets_the_kernel_calls() {
     let mut page = vec![0u8; 0x1000];
-    anathema_xboot::boot_data::write_amfi_standin(&mut page, 0, Some(&anathema_xboot::boot_data::AMFI_SYMS));
+    anathema_xboot::boot_data::write_amfi_standin(&mut page, 0);
     let filled: Vec<u32> = (0..256u32).filter(|&i| rd64(&page, i as usize * 8) != 0x800).map(|i| i * 8).collect();
     assert_eq!(filled, [0x1a8, 0x1c8, 0x1d8, 0x1e8]);
+    let iface = format!("{}/../../tools/m27/kext/AnathemaAMFI/amfi_iface.c", env!("CARGO_MANIFEST_DIR"));
+    let iface = std::fs::read_to_string(&iface).unwrap_or_else(|e| panic!("cannot read {iface}: {e}"));
+    for d in ["SLOT_ADJUST_CONTEXT 0x1a8", "SLOT_ENT_BOOL 0x1c8", "SLOT_ENT_STRING 0x1d8", "SLOT_ENT_OBJECT 0x1e8"] {
+        assert!(iface.contains(&format!("#define {d}")), "{d}");
+    }
     let policy = format!("{}/../../tools/m27/kext/AnathemaAMFI/policy.c", env!("CARGO_MANIFEST_DIR"));
     let policy = std::fs::read_to_string(&policy).unwrap_or_else(|e| panic!("cannot read {policy}: {e}"));
     assert!(policy.contains("#define ANX_SLOT_POLICY_SYSCALL (0x3a8 / 8)"));
@@ -436,4 +424,18 @@ fn interface_slots_are_the_offsets_the_kernel_calls() {
     let has = (find_symbols(&k, &["_IOTaskHasEntitlement"])[0].unwrap() + 0x42 - KBASE) as usize;
     assert_eq!(&img[has..has + 6], &[0x48, 0x89, 0xc7, 0x48, 0x89, 0xde]);
     assert_eq!(&img[has + 12..has + 21], &[0x45, 0x31, 0xf6, 0x85, 0xc0, 0x41, 0x0f, 0x94, 0xc6]);
+}
+
+/// The sites in Apple's kexts are found by their bytes alone, so a new KDK can lose them without any error: the xhci one
+/// was that of macOS 26's driver and matched nothing in 27.3's.
+#[test]
+fn kext_patches_match_once() {
+    use anathema_xboot::patches::{patch_pci_10bit_tags, patch_xhci_intx};
+    let Ok(path) = std::env::var("ANATHEMA_XKC") else {
+        println!("ANATHEMA_XKC not set, kext patches not checked");
+        return;
+    };
+    let mut kc = std::fs::read(path).unwrap();
+    assert_eq!(patch_xhci_intx(&mut kc), 1, "AppleUSBXHCIPCI::start");
+    assert_eq!(patch_pci_10bit_tags(&mut kc), 1, "IOPCIFamily probeBusGated");
 }

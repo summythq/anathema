@@ -57,7 +57,7 @@ fn names(v: &Value, key: &str) -> Vec<String> {
 }
 
 /// user services moved aside for every account, as in guest/apply.sh
-const USER_SERVICES_OFF: [&str; 8] = [
+const USER_SERVICES_OFF: [&str; 9] = [
     "com.apple.siriactionsd",
     "com.apple.identityservicesd",
     "com.apple.imagent",
@@ -66,6 +66,7 @@ const USER_SERVICES_OFF: [&str; 8] = [
     "com.apple.SoftwareUpdateNotificationManager",
     "com.apple.AirPlayUIAgent",
     "com.apple.sirittsd",
+    "com.apple.mobilerepaird",
 ];
 
 #[test]
@@ -231,6 +232,7 @@ fn applies_like_apply_sh() {
     assert!(fs::read_to_string(tree.join("Library/LaunchDaemons/com.anathema.necp.plist")).unwrap().contains("net.necp.drop_management_level=0"));
     let da = Value::from_file(tree.join("Library/Preferences/SystemConfiguration/com.apple.DiskArbitration.diskarbitrationd.plist")).unwrap();
     assert_eq!(da.as_dictionary().unwrap().get("DADisableUnreadableNotification").unwrap().as_boolean(), Some(true));
+    assert!(fs::read_to_string(tree.join("Library/Preferences/FeatureFlags/Domain/FuseBoard.plist")).unwrap().contains("<key>enable_skybridge</key>"));
     let moved = tree.join("System/Library/CoreServices/UAUPlugins.off/ScreenTimeUAU.bundle/Contents/file");
     assert!(moved.exists());
     assert!(!tree.join("System/Library/CoreServices/UAUPlugins/ScreenTimeUAU.bundle").exists());
@@ -256,8 +258,34 @@ fn applies_like_apply_sh() {
         assert_eq!(m["/usr/sbin/visudo"], (0, 0, 0o111));
     }
     assert_eq!(m[&format!("{n}/users/alice.plist")], (0, 0, 0o600));
-    assert_eq!(m["/Users/alice"], (501, 20, 0o755));
-    assert_eq!(m["/Users/alice/Library/Containers"], (501, 20, 0o700));
+    // the first account's home as macOS 27.3 makes one: the other accounts reach Public and nothing else
+    for (p, mode) in [
+        ("", 0o750),
+        ("/Desktop", 0o700),
+        ("/Documents", 0o700),
+        ("/Downloads", 0o700),
+        ("/Library", 0o700),
+        ("/Library/Application Support", 0o755),
+        ("/Library/Caches", 0o700),
+        ("/Library/Compositions", 0o700),
+        ("/Library/Containers", 0o700),
+        ("/Library/Daemon Containers", 0o700),
+        ("/Library/Favorites", 0o700),
+        ("/Library/Group Containers", 0o700),
+        ("/Library/Input Methods", 0o700),
+        ("/Library/Preferences", 0o700),
+        ("/Movies", 0o700),
+        ("/Music", 0o700),
+        ("/Pictures", 0o700),
+        ("/Public", 0o755),
+        ("/Public/Drop Box", 0o733),
+        ("/Library/.localized", 0o644),
+        ("/Pictures/.localized", 0o644),
+        ("/Public/Drop Box/.localized", 0o644),
+    ] {
+        assert_eq!(m[&format!("/Users/alice{p}")], (501, 20, mode), "~{p}");
+        assert!(tree.join(format!("Users/alice{p}")).exists(), "~{p}");
+    }
     assert_eq!(m["/Library/Preferences"].1, 80, "new dirs take the parent's group from the base manifest");
     assert_eq!(m["/usr/libexec/init_featureflags"], (0, 0, 0o755));
     assert_eq!(m["/usr/local/sbin/anathema-bootfix"], (0, 0, 0o755));
@@ -330,5 +358,73 @@ fn no_autologin_without_kcpassword() {
     assert!(v.as_dictionary().unwrap().get("autoLoginUser").is_none());
     assert!(v.as_dictionary().unwrap().get("autoLoginUserScreenLocked").is_none());
     assert!(!tree2.join("private/etc/kcpassword").exists());
+    let _ = fs::remove_dir_all(&work);
+}
+
+/// Every build with the Metal layer in its assets: the Vulkan package at / (its /Library/Anathema/Vulkan part and the
+/// loader's manifests in /usr/local/share/vulkan) and the Metal bundle, root-owned, with IOPresentment still off (fix39)
+/// unless the payload is a --gpu one (gpu/iop). Folders the system already has keep their owner and mode.
+#[test]
+fn metal_layer_in_every_build_fix39_only_without_gpu() {
+    let work = tmpdir("metal");
+    let (pkg, pay) = (work.join("pkg"), work.join("pay"));
+    put(&pkg, "Library/Anathema/Vulkan/lib/libvulkan.1.dylib", b"loader");
+    put(&pkg, "Library/Anathema/Vulkan/LICENSES/mesa-license.rst", b"mit");
+    put(&pkg, "usr/local/share/vulkan/icd.d/anathema_venus_icd.x86_64.json", b"{}");
+    fs::create_dir_all(pkg.join("usr/local/lib")).unwrap();
+    std::os::unix::fs::symlink("/Library/Anathema/Vulkan/lib/libvulkan.1.dylib", pkg.join("usr/local/lib/libvulkan.dylib")).unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(pkg.join("Library/Anathema/Vulkan/lib/libvulkan.1.dylib"), fs::Permissions::from_mode(0o755)).unwrap();
+        fs::set_permissions(pkg.join("Library"), fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    fs::create_dir_all(pay.join("gpu")).unwrap();
+    // build-vulkan.sh's own tar line (GNU tar), uncompressed as payload::metal_layer leaves it
+    let st = std::process::Command::new("tar").args(["-C", pkg.to_str().unwrap(), "--owner=0", "--group=0", "--numeric-owner", "-cf"]).arg(pay.join("gpu/vulkan.tar")).arg(".").status().unwrap();
+    assert!(st.success());
+    put(&pay, "gpu/AnathemaMetal.bundle/Contents/Info.plist", b"info");
+    put(&pay, "gpu/AnathemaMetal.bundle/Contents/MacOS/AnathemaMetal", b"gate");
+    put(&pay, "aot/list.tsv", b"");
+    put(&pay, "aot/MenuBarAgent.app/Contents/Info.plist", b"info");
+    put(&pay, "creds/user", b"alice\n");
+    put(&pay, "creds/shd.b64", b"AQID\nBA==\n");
+    put(&pay, "Index.plist", b"idx");
+
+    let cd = "Library/Preferences/com.apple.CoreDisplay.plist";
+    for gpu in [false, true] {
+        if gpu {
+            put(&pay, "gpu/iop", b"");
+        }
+        let tree = work.join(format!("tree-{gpu}"));
+        fs::create_dir_all(tree.join("Library")).unwrap();
+        let base = work.join("base.jsonl");
+        fs::write(&base, "{\"path\":\"/Library\",\"uid\":0,\"gid\":80,\"mode\":493,\"flags\":0,\"extra\":1}\n").unwrap();
+        let mf = work.join(format!("out-{gpu}.jsonl"));
+        let args: Vec<String> = [tree.to_str().unwrap(), pay.to_str().unwrap(), "--manifest", mf.to_str().unwrap(), "--base-manifest", base.to_str().unwrap()].iter().map(|s| s.to_string()).collect();
+        anathema_rootapply::run(&args).unwrap();
+
+        assert_eq!(fs::read(tree.join("Library/Anathema/Vulkan/lib/libvulkan.1.dylib")).unwrap(), b"loader");
+        assert_eq!(fs::read(tree.join("usr/local/share/vulkan/icd.d/anathema_venus_icd.x86_64.json")).unwrap(), b"{}");
+        assert_eq!(fs::read_link(tree.join("usr/local/lib/libvulkan.dylib")).unwrap(), Path::new("/Library/Anathema/Vulkan/lib/libvulkan.1.dylib"));
+        assert_eq!(fs::read(tree.join("System/Library/Extensions/AnathemaMetal.bundle/Contents/MacOS/AnathemaMetal")).unwrap(), b"gate");
+        let m: HashMap<String, serde_json::Value> = fs::read_to_string(&mf).unwrap().lines().map(|l| {
+            let v: serde_json::Value = serde_json::from_str(l).unwrap();
+            (v["path"].as_str().unwrap().to_string(), v)
+        }).collect();
+        let e = |p: &str| m.get(p).unwrap_or_else(|| panic!("{p} not in the manifest"));
+        assert_eq!((e("/Library/Anathema/Vulkan/lib/libvulkan.1.dylib")["uid"].as_u64(), e("/Library/Anathema/Vulkan/lib/libvulkan.1.dylib")["mode"].as_u64().map(|m| m & 0o7777)), (Some(0), Some(0o755)));
+        assert_eq!(e("/usr/local/share/vulkan/icd.d/anathema_venus_icd.x86_64.json")["uid"].as_u64(), Some(0));
+        assert_eq!(e("/System/Library/Extensions/AnathemaMetal.bundle/Contents/MacOS/AnathemaMetal")["mode"].as_u64().map(|m| m & 0o7777), Some(0o755));
+        // the package's own /Library entry (0700 here) does not change the system's folder
+        if let Some(l) = m.get("/Library") {
+            assert_eq!((l["gid"].as_u64(), l["mode"].as_u64().map(|m| m & 0o7777)), (Some(80), Some(0o755)), "/Library changed: {l}");
+        }
+        if gpu {
+            assert!(!tree.join(cd).exists(), "--gpu: fix39 written");
+        } else {
+            let (v, _) = load(&tree.join(cd));
+            assert_eq!(v.as_dictionary().unwrap().get("useIOP").and_then(|v| v.as_boolean()), Some(false), "fix39 left out without --gpu");
+        }
+    }
     let _ = fs::remove_dir_all(&work);
 }

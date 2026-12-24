@@ -24,7 +24,7 @@ if rsh "test -e $DEBDIR/$NAME.target.qcow2" && [ "${FORCE:-}" != 1 ]; then
 fi
 rput "$P/debian/assemble_inst.sh" "$P/debian/vm.sh" "$P/guest/inst.sh" "$P/guest/prep_target.sh" "$WORK/payload.tar" "$DEBDIR/"
 # a new blank disk means a new volume UUID: drop the old one so a stale boot-uuid can't be used by mistake
-rm -f "$WORK/target_uuid"
+rm -f "$WORK/target_uuid" "$WORK/trustcache.bin" "$WORK/trustcache.tsv"   # both belong to the old disk
 rsh "cd $DEBDIR && rm -f $NAME.target.qcow2 && qemu-img create -q -f qcow2 $NAME.target.qcow2 $SIZE && \
 	chmod +x vm.sh assemble_inst.sh && ./assemble_inst.sh $NAME"
 # prep_target.sh rides in MiB 0 of the install image, behind inst.sh (assemble_inst.sh leaves the rest of MiB 0 zero)

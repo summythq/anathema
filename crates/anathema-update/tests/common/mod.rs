@@ -1,4 +1,6 @@
 #![allow(dead_code)]
+pub mod image;
+
 use anathema_update::blockdev::{Aligned, Dev};
 use anathema_update::esp::EspOpener;
 use ed25519_dalek::{Signer, SigningKey};
@@ -85,6 +87,8 @@ pub struct Strict {
     pub writes: Arc<AtomicUsize>,
     pub fail_at: Option<usize>,
     pub fail_from: Option<usize>,
+    pub log: Log,
+    pub watch: Vec<PathBuf>,
 }
 
 impl Read for Strict {
@@ -99,6 +103,7 @@ impl Write for Strict {
         let pos = self.inner.pos;
         assert!(pos % 512 == 0 && buf.len() % 512 == 0, "unaligned write {pos} {}", buf.len());
         let n = self.writes.fetch_add(1, Ordering::SeqCst);
+        self.log.lock().unwrap().push(Some(Write1 { at: pos, data: buf.to_vec(), files: self.watch.iter().map(|p| std::fs::read(p).ok()).collect() }));
         if Some(n) == self.fail_at || self.fail_from.is_some_and(|f| n >= f) {
             return Err(io::Error::new(io::ErrorKind::Other, "injected write failure"));
         }
@@ -114,7 +119,19 @@ impl Seek for Strict {
     }
 }
 
+pub struct Write1 {
+    pub at: u64,
+    pub data: Vec<u8>,
+    /// what was in the watched files on the volume at that moment
+    pub files: Vec<Option<Vec<u8>>>,
+}
+
+/// Every write that arrived, None where all before it had to be on the drive.
+pub type Log = Arc<Mutex<Vec<Option<Write1>>>>;
+
 pub struct Opener {
+    pub log: Log,
+    pub watch: Vec<PathBuf>,
     pub mem: Mem,
     pub writes: Arc<AtomicUsize>,
     pub fail_at: Option<usize>,
@@ -123,26 +140,34 @@ pub struct Opener {
 
 impl Opener {
     pub fn new(mem: Mem) -> Self {
-        Opener { mem, writes: Arc::new(AtomicUsize::new(0)), fail_at: None, fail_from: None }
+        Opener { log: Log::default(), watch: vec![], mem, writes: Arc::new(AtomicUsize::new(0)), fail_at: None, fail_from: None }
     }
 }
 
 impl EspOpener for Opener {
+    fn settle(&self) -> Result<(), String> {
+        self.log.lock().unwrap().push(None);
+        Ok(())
+    }
     fn open(&self) -> Result<Box<dyn Dev>, String> {
         let len = self.mem.len();
-        let s = Strict { inner: self.mem.clone(), writes: self.writes.clone(), fail_at: self.fail_at, fail_from: self.fail_from };
+        let s = Strict { inner: self.mem.clone(), writes: self.writes.clone(), fail_at: self.fail_at, fail_from: self.fail_from, log: self.log.clone(), watch: self.watch.clone() };
         Ok(Box::new(Aligned::new(s, Some(len)).map_err(|e| e.to_string())?))
     }
 }
 
 /// A FAT32 image (one sector per cluster, so a small image still counts as FAT32).
 pub fn make_image(mib: usize, files: &[(&str, &[u8])]) -> Mem {
+    make_fat(fatfs::FatType::Fat32, mib, files)
+}
+
+pub fn make_fat(kind: fatfs::FatType, mib: usize, files: &[(&str, &[u8])]) -> Mem {
     let mut buf = vec![0u8; mib << 20];
     {
         let mut c = Cursor::new(&mut buf[..]);
         fatfs::format_volume(
             &mut c,
-            fatfs::FormatVolumeOptions::new().fat_type(fatfs::FatType::Fat32).bytes_per_cluster(512),
+            fatfs::FormatVolumeOptions::new().fat_type(kind).bytes_per_cluster(512),
         )
         .unwrap();
     }
@@ -164,9 +189,18 @@ pub fn make_image(mib: usize, files: &[(&str, &[u8])]) -> Mem {
     mem
 }
 
+/// Enough of a loader to be recognised as ours.
+pub fn fake_loader(fill: u8, len: usize) -> Vec<u8> {
+    let mut v = b"MZ".to_vec();
+    v.extend(anathema_xboot::update::TWO_PLACES.as_bytes());
+    v.extend("\\anathema\\xkernel".encode_utf16().flat_map(u16::to_le_bytes));
+    v.resize(len, fill);
+    v
+}
+
 pub fn standard_files() -> Vec<(&'static str, Vec<u8>)> {
     vec![
-        ("EFI/BOOT/BOOTX64.EFI", vec![1u8; 3000]),
+        ("EFI/BOOT/BOOTX64.EFI", fake_loader(1, 3000)),
         ("anathema/xkc.bin", vec![2u8; 9000]),
         ("anathema/xkernel", vec![3u8; 5000]),
         ("anathema/xargs.txt", format!("-v boot-uuid={UUID} debug=0x100\n").into_bytes()),
@@ -174,9 +208,13 @@ pub fn standard_files() -> Vec<(&'static str, Vec<u8>)> {
 }
 
 pub fn standard_image() -> Mem {
+    standard_fat(fatfs::FatType::Fat32)
+}
+
+pub fn standard_fat(kind: fatfs::FatType) -> Mem {
     let f = standard_files();
     let refs: Vec<(&str, &[u8])> = f.iter().map(|(p, d)| (*p, d.as_slice())).collect();
-    make_image(36, &refs)
+    make_fat(kind, if kind == fatfs::FatType::Fat16 { 16 } else { 36 }, &refs)
 }
 
 /// path -> contents of every file on the image, directories skipped.
@@ -191,7 +229,7 @@ pub fn snapshot(mem: &Mem) -> BTreeMap<String, Vec<u8>> {
             let path = if prefix.is_empty() { name.clone() } else { format!("{prefix}/{name}") };
             if e.is_dir() {
                 walk(&e.to_dir(), &path, out);
-            } else {
+            } else if !image::LOGS.contains(&path.to_ascii_lowercase().as_str()) {
                 let mut v = Vec::new();
                 e.to_file().read_to_end(&mut v).unwrap();
                 out.insert(path.to_ascii_lowercase(), v);
@@ -247,7 +285,7 @@ pub struct UpFile<'a> {
 
 pub fn standard_update() -> Vec<UpFile<'static>> {
     vec![
-        UpFile { name: "BOOTX64.EFI", target: "esp:EFI/BOOT/BOOTX64.EFI", component: "loader", data: vec![11u8; 4000] },
+        UpFile { name: "BOOTX64.EFI", target: "esp:EFI/BOOT/BOOTX64.EFI", component: "loader", data: fake_loader(11, 4000) },
         UpFile { name: "xkc.bin", target: "esp:anathema/xkc.bin", component: "kexts", data: vec![12u8; 12000] },
         UpFile { name: "xnew.bin", target: "esp:anathema/xnew.bin", component: "other", data: vec![13u8; 700] },
     ]

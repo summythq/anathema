@@ -397,17 +397,27 @@ mod tests {
         assert!(all_pages(|_| Err("no answer".into())).is_err());
     }
 
-    /// The release of an installer carries one version everywhere.
+    /// SYSTEM_VERSION as anathema-rootapply has it (this program does not link that crate).
+    fn anathema_rootapply_version() -> &'static str {
+        include_str!("../../anathema-rootapply/src/lib.rs").split("SYSTEM_VERSION: &str = \"").nth(1).unwrap().split('"').next().unwrap()
+    }
+
+    /// The release of an installer carries one version everywhere. The system it installs has its own, which is never
+    /// older, or a fresh install would be offered an older update.
     #[test]
     fn every_part_of_the_installer_has_this_version() {
         let v = OWN_VERSION;
+        let system = anathema_rootapply_version();
+        let number = |v: &str| v.split('.').map(|n| n.parse::<u32>().unwrap()).collect::<Vec<_>>();
+        assert!(number(system) >= number(v), "the installed system ({system}) is older than the installer ({v})");
         for (file, text, line) in [
             ("linux", include_str!("../../../installers/linux/Cargo.toml"), format!("version = \"{v}\"")),
             ("macos", include_str!("../../../installers/macos/make-app.sh"), format!("VERSION=\"${{VERSION:-{v}}}\"")),
             ("windows", include_str!("../../../installers/windows/App/Anathema.App.csproj"), format!("<Version>{v}</Version>")),
             ("windows build", include_str!("../../../installers/windows/build.ps1"), format!("[string]$Version = \"{v}\"")),
-            ("the installed system", include_str!("../../anathema-rootapply/src/lib.rs"), format!("SYSTEM_VERSION: &str = \"{v}\"")),
-            ("the installed system (pipeline)", include_str!("../../../tools/m27/r273/pipeline/45-companion.sh"), format!("SYSTEM_VERSION:={v}}}")),
+            ("the installed system (pipeline)", include_str!("../../../tools/m27/r273/pipeline/45-companion.sh"), format!("SYSTEM_VERSION:={system}}}")),
+            // written by apps/companion/generate-xcodeproj.py, which reads SYSTEM_VERSION
+            ("the companion app", include_str!("../../../apps/companion/Anathema.xcodeproj/project.pbxproj"), format!("MARKETING_VERSION = {system};")),
             ("image", include_str!("../../../tools/m27/gui/installer/Cargo.toml"), format!("version = \"{v}\"")),
             ("image loader", include_str!("../../../tools/m27/gui/stub/Cargo.toml"), format!("version = \"{v}\"")),
         ] {

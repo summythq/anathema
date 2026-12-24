@@ -7,6 +7,10 @@
 #
 # --macos-version and --macos-build (together, for example 27.3 and 26C62) say which macOS build the files are for.
 # Machines on another build are not given them as an ordinary update.
+# --min-from is 0.2.0 when it is left out and a loader, kernel or kext collection is among the files, and no less is
+# taken then: installs before 0.2.0 have no list of system programs for the new collection, and the loader would not
+# start it. 0.2.0 also covers the loader's place: systems before 0.1.1 have an update helper that writes
+# EFI/BOOT/BOOTX64.EFI, which brings back the file an installation beside another system keeps away from that path.
 # target is esp:EFI/BOOT/BOOTX64.EFI or esp:anathema/<name>; component is
 # loader|kernel|kexts|boot-args|other (default other). The key is an Ed25519 private key in PEM.
 set -euo pipefail
@@ -33,18 +37,6 @@ version=${args[0]}
 out=${args[1]}
 key=${args[2]}
 specs=("${args[@]:3}")
-
-# A loader update may only reach systems whose update helper knows that our loader can be at EFI/Anathema/BOOTX64.EFI
-# (installations beside another system). An older helper writes EFI/BOOT/BOOTX64.EFI, which brings back the file the
-# installer keeps away from that path so the PC does not start macOS by itself. 0.1.1 is the system update that carries
-# that helper; it has no loader in it.
-FIRST_WITH_HELPER=0.1.1
-for spec in "${specs[@]}"; do
-    if [[ $spec == *=esp:EFI/BOOT/BOOTX64.EFI* ]]; then
-        [ -n "$min_from" ] && [ "$(printf '%s\n%s\n' "$FIRST_WITH_HELPER" "$min_from" | sort -V | head -1)" = "$FIRST_WITH_HELPER" ] ||
-            die "a loader update needs --min-from $FIRST_WITH_HELPER or later: older update helpers put the loader back on the removable path"
-    fi
-done
 
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "version must look like 1.2.3"
 [ -z "$min_from" ] || [[ $min_from =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "--min-from must look like 1.2.3"
@@ -76,6 +68,16 @@ trap 'rm -rf "$tmp"' EXIT
 rows="$tmp/files.tsv"
 : > "$rows"
 names=()
+# the first system version whose installs have the list (anathema-rootapply SYSTEM_VERSION, docs/companion-app.md)
+BOOT_FROM=0.2.0
+boot_files=
+at_least() { # at_least A B: is version A B or newer?
+    local a b i
+    IFS=. read -ra a <<< "$1"; IFS=. read -ra b <<< "$2"
+    for i in 0 1 2; do
+        [ "$((10#${a[i]}))" = "$((10#${b[i]}))" ] || { [ "$((10#${a[i]}))" -gt "$((10#${b[i]}))" ]; return; }
+    done
+}
 for spec in "${specs[@]}"; do
     [[ $spec == *=* ]] || die "bad file spec $spec (want file=target[:component])"
     path=${spec%%=*}
@@ -90,9 +92,16 @@ for spec in "${specs[@]}"; do
     [[ $name =~ ^[A-Za-z0-9._-]{1,64}$ ]] || die "bad asset name $name"
     for n in ${names[@]+"${names[@]}"}; do [ "$n" != "$name" ] || die "two files are named $name"; done
     names+=("$name")
+    case $(printf %s "$rest" | tr A-Z a-z) in esp:efi/boot/bootx64.efi|esp:anathema/xkc.bin|esp:anathema/xkernel) boot_files=1 ;; esac
     cp "$path" "$out/$name"
     printf '%s\t%s\t%s\t%s\t%s\n' "$name" "$rest" "$(sha "$path")" "$(wc -c < "$path" | tr -d ' ')" "$component" >> "$rows"
 done
+
+if [ -n "$boot_files" ]; then
+    min_from=${min_from:-$BOOT_FROM}
+    at_least "$min_from" "$BOOT_FROM" || die "--min-from $min_from: a new loader, kernel or kext collection needs $BOOT_FROM or newer"
+    at_least "$min_from" "$version" && die "no install could take version $version: these files need $min_from or newer, and an update must be newer than what is installed"
+fi
 
 python3 -I - "$version" "$min_from" "$notes_file" "$rows" "$out/manifest.json" "$macos_version" "$macos_build" <<'PY'
 import json, sys, datetime

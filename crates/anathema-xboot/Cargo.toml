@@ -9,6 +9,8 @@ name = "anathema_xboot"
 path = "src/lib.rs"
 
 [dependencies]
+# files change by one sector, so that no power cut loses one
+anathema-fat = { path = "../anathema-fat" }
 crc32fast = { version = "1", default-features = false }
 
 [dev-dependencies]

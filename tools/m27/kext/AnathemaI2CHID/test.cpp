@@ -34,7 +34,33 @@ static void wr(void *c, uint32_t r, uint32_t v) {
 }
 static void dl(void *, uint32_t) {}
 
+/* a PCI function's configuration space: in D3 at first, and with its header lost on the way out if `forgets` */
+struct FakePCI { uint32_t cfg[64] = {}; bool forgets = false; int writes = 0; };
+static void checkWake() {
+    auto rd = [](void *c, int r) { return ((FakePCI *)c)->cfg[r / 4]; };
+    auto wr = [](void *c, int r, uint32_t v) {
+        FakePCI *f = (FakePCI *)c;
+        f->writes++;
+        if (r == 0x84 && (f->cfg[r / 4] & 3) && !(v & 3) && f->forgets) f->cfg[1] = f->cfg[4] = f->cfg[5] = 0;
+        f->cfg[r / 4] = v;
+    };
+    auto wait = [](void *, uint32_t) {};
+    for (bool forgets : {false, true}) {
+        FakePCI f;
+        f.forgets = forgets;
+        f.cfg[1] = 0x00100006; f.cfg[4] = 0x1114d004; f.cfg[5] = 0x60; f.cfg[0x84 / 4] = 0x8103;
+        assert(lpss_wake(rd, wr, wait, &f, 0x80) == 1);
+        assert(!(f.cfg[0x84 / 4] & 0x8103));                       // awake, no PME, its status not cleared by accident
+        assert((f.cfg[1] & 0xffff) == 6 && f.cfg[4] == 0x1114d004 && f.cfg[5] == 0x60);
+        f.writes = 0;
+        assert(lpss_wake(rd, wr, wait, &f, 0x80) == 0 && !f.writes);   // awake already: left alone
+    }
+    FakePCI none;
+    assert(lpss_wake(rd, wr, wait, &none, 0) == 0 && !none.writes);
+}
+
 int main() {
+    checkWake();
     Fake f;
     DWBus b = {rd, wr, dl, &f};
     assert(dw_init(&b, 0x2c) && f.reg[DW_TAR / 4] == 0x2c && f.reg[DW_ENABLE / 4] == 1 && f.reg[DW_FS_HCNT / 4]);
@@ -98,5 +124,29 @@ int main() {
     assert(crs_i2c_address(crs, sizeof(crs)) == 0x2c);
     assert(crs_memory32(crs, sizeof(crs)) == 0xfedc2000);
     assert(!crs_i2c_address(crs, 12));
+
+    // The controller is 7-bit only. A 10-bit device must not alias a
+    // different device at the low seven bits of its firmware address.
+    uint8_t *bus = crs + 12;
+    for (size_t len = 0; len < 18; ++len) assert(!crs_i2c_address(bus, len));
+    bus[7] = 1;
+    assert(!crs_i2c_address(bus, 18)); // 10-bit mode even at address 0x02c
+    bus[17] = 1;
+    assert(!crs_i2c_address(bus, 18)); // 0x12c is not 0x2c
+    bus[7] = 0;
+    assert(!crs_i2c_address(bus, 18)); // high byte in 7-bit mode
+    bus[17] = 0;
+    bus[16] = 0xac;
+    assert(!crs_i2c_address(bus, 18)); // bit 7 in 7-bit mode
+    bus[16] = 0x2c;
+    bus[10] = 5;
+    assert(!crs_i2c_address(bus, 18)); // address straddles the type data
+    bus[10] = 7;
+    assert(!crs_i2c_address(bus, 18)); // type data exceeds this descriptor
+    bus[10] = 6;
+    assert(crs_i2c_address(bus, 18) == 0x2c);
+    const uint8_t vendor[] = {0x8e, 19, 0, 2, 0, 1, 0, 0, 0, 1, 7, 0,
+                              0x80, 0x1a, 0x06, 0, 0x15, 0, 0xaa, 'I', '2', 0, 0x79, 0};
+    assert(crs_i2c_address(vendor, sizeof(vendor)) == 0x15);
     puts("i2chid: ok");
 }

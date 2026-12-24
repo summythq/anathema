@@ -78,23 +78,41 @@ the fixed power button, embedded controller queries, GPIO-signalled ACPI events 
 
 ### Keyboard and pointer
 
-- `AnathemaPS2` publishes a HID keyboard with LEDs and three volume keys, plus a HID mouse. The logged mouse ID
+These three are linked into every collection whose assets carry them (`kc.rs`, step 70; `M27_INPUT=0` leaves them out).
+Each looks into ACPI first and touches no port, pin or register on a PC without its device.
+
+- `AnathemaPS2` publishes a HID keyboard with LEDs and three volume keys, plus a HID mouse. It starts only where ACPI has a
+  PS/2 keyboard or mouse node that is present (`PNP0303`, `PNP030B`, `PNP0F13` and their kin, also as a compatible id:
+  `ATK3001`, `HPQ8001`, `SYN....`), and looks for a mouse only if there is a mouse node. The FADT's 8042 flag says
+  nothing: an ASUS M712UA has it clear, and its keyboard is an i8042 one. Boot-arg `anps2=1` looks at the ports without a
+  node, `anps2=0` keeps the driver away. The logged mouse ID
   identifies basic three-byte packets (0), a wheel (3) or a wheel and two side buttons (4). The driver probes again
-  on wake. Horizontal scrolling and touchpad gestures are unsupported. The driver uses the firmware's
-  `PNP0303`/`PNP0F13` interrupts when available and otherwise polls every 8 ms.
+  on wake. Horizontal scrolling and touchpad gestures are unsupported.
 - `AnathemaI2CHID`: our own DesignWare I2C driver for Intel LPSS (PCI ids in `Info.plist`, Skylake to Meteor
   Lake), Intel LPSS in ACPI mode (`INT33C2`/`INT33C3` on Haswell, `INT3432`/`INT3433` on Broadwell; it opens their
-  clock gate at 0x800) and AMD `AMDI0010`, then HID-over-I2C for each `PNP0C50` child in the ACPI tree. The bus timing
+  clock gate at 0x800; `INT3442` to `INT3447` on Skylake and Kaby Lake, never tried) and AMD `AMDI0010`, then HID-over-I2C
+  for each `PNP0C50` child in the ACPI tree. A controller without such a child is left alone. The bus timing
   comes from the firmware's `SSCN` and `FMCN` where it has them, and the bus runs in standard mode when a device's
   `_CRS` asks for 100 kHz or less (as OpenBSD's `dwiic_acpi` and Linux do). A device with an I/O APIC interrupt in
   `_CRS` is interrupt driven. One with a GPIO interrupt (`GpioInt`) is interrupt driven when a driver has taken its GPIO
   controller (`AnathemaAMDGPIO`), else polled. A PCI controller's ACPI node is found by its `_ADR` below the PCI root:
-  our platform driver publishes no `acpi-path`. Precision touchpads stay in mouse mode.
+  our platform driver publishes no `acpi-path`. Precision touchpads stay in mouse mode. Two faults that Knaphixis found on
+  a real HP with Raptor Lake are handled: the node may lack the property `_ADR` where the tables have it as a method (then
+  it is evaluated; in QEMU the property was there with a method too, so that one is not reproduced), and the PCI function may come out of the firmware in D3, where `enablePCIPowerManagement` does not
+  wake it (then the driver writes D0 to the PMCSR).
 - `AnathemaAMDGPIO`: OpenBSD's `amdgpio(4)` for the GPIO controller of AMD's FCH (`AMDI0030`, `AMD0030`), as an
   `IOInterruptController`: on Ryzen laptops the touchpad's interrupt is a `GpioInt` on it. A client names the
   controller (`InterruptControllerName`) and `{ pin, GpioInt flags }` in its `IOInterruptControllers` and
-  `IOInterruptSpecifiers`, then uses an `IOInterruptEventSource` as with any interrupt. Pins cannot be read or driven
-  yet: nothing needs it.
+  `IOInterruptSpecifiers`, then uses an `IOInterruptEventSource` as with any interrupt. AMD desktops have the controller
+  too: until a client asks for a pin, the driver leaves the pins and the controller's interrupt alone. Pins cannot be read
+  or driven yet: nothing needs it.
+- Interrupts are not trusted (`shared/input_watch.h`). PS/2 and I2C HID also read their device by the clock now and then
+  (every 250 ms until the interrupt has brought data, once a second after that). If that finds data three times with no
+  interrupt between, or 200 interrupts in a row find nothing, the device is polled every 8 ms from then on, and the log says
+  why. IRQ 1's trigger is wrong in the tables of several laptops. `AnathemaACPIPlatform` takes it from the MADT's
+  override when there is one, also when that says edge and active high, else from `_CRS`, as Linux does.
+- What was found is in the registry, also when a driver did not start: `ioreg -l -w0 | grep -E 'Anathema(PS2|I2CHID|AMDGPIO)
+  state'` (ids, interrupt, HID descriptor read or not, polled or interrupt, counts). `dmesg` has usually lost those lines.
 - Both set `HIDDefaultBehavior` on their HID devices: 27's `IOHIDEventDriver` matches that property, and without it
   reports arrive and nothing happens.
 
@@ -185,7 +203,9 @@ the firmware's PEP `_DSM` and every device in D3.
 
 ## Building
 
-`M27_LAPTOP=1` with `70-stick.sh` or `70-stick-portable.sh` adds the four kexts. Off by default.
+Keyboard and touchpad (`AnathemaPS2`, `AnathemaI2CHID`, `AnathemaAMDGPIO`) are in by default where step 70 builds kexts
+from source; `M27_INPUT=0` leaves them out. `M27_LAPTOP=1` with `70-stick.sh` or `70-stick-portable.sh` adds
+`AnathemaPlatform` and `anacpi_events=1`. Off by default.
 
 Host tests:
 

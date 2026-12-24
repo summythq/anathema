@@ -129,6 +129,7 @@ fn kexts_xcp3_starts_are_linked() {
             "com.apple.AppleFSCompression.AppleFSCompressionTypeZlib",
             "com.apple.AppleFSCompression.AppleFSCompressionTypeDataless",
             "com.apple.filesystems.lifs",
+            "com.apple.driver.AppleDiskImages2",
         ]
     );
     for id in &ids {

@@ -200,6 +200,7 @@ pub fn image_tree(t: &Tree, build_time: u64) -> Result<(ATree, u64)> {
                         Data::Path(p) => AData::Path(p.clone()),
                         Data::Slice(p, off, _) => AData::Slice(p.clone(), *off),
                         Data::Bytes(b) => AData::Bytes(b.to_vec()),
+                        Data::Patched(pf) => AData::Patched(pf.clone()),
                     };
                     stamp(&mut i, inode.mtime.unwrap_or(build_time));
                     i
@@ -518,6 +519,7 @@ mod tests {
             AData::Path(p) => std::fs::read(p).unwrap(),
             AData::Slice(p, off) => std::fs::read(p).unwrap()[*off as usize..(*off + ino.size) as usize].to_vec(),
             AData::Bytes(b) => b.clone(),
+            AData::Patched(p) => anathema_rootapply::Data::Patched(p.clone()).read().unwrap(),
             AData::None => vec![],
         }
     }

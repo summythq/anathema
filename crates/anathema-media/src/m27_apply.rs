@@ -8,6 +8,7 @@
 //! default owner is 0:0, so only non-root owners need entries.
 use crate::plist::Value;
 use crate::plist_io::{dict_remove, dict_set, parse_any, write_any};
+use anathema_rootapply::home::{HOME_FOLDERS, HOME_MODE};
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::{Map, Value as J};
 use std::fs;
@@ -478,7 +479,7 @@ pub fn login_user(t: &mut Tree, c: &Creds, cfg: &Cfg, now: f64) -> Result<String
     admin_group(t, &c.user)?;
     let home = format!("Users/{}", c.user);
     t.mkdir(&home)?;
-    t.set(&home, Some(cfg.uid), Some(cfg.gid), Some(0o755));
+    t.set(&home, Some(cfg.uid), Some(cfg.gid), Some(HOME_MODE as u16));
     if cfg.autologin {
         t.say("== autologin ON (test build): the account is logged in without its password");
         t.defaults_write(LOGINWINDOW, "autoLoginUser", Value::Str(c.user.clone()), 0o644)?;
@@ -495,6 +496,22 @@ pub fn login_user(t: &mut Tree, c: &Creds, cfg: &Cfg, now: f64) -> Result<String
     }
     t.say(format!("user {} uid {} uuid {uuid}", c.user, cfg.uid));
     Ok(uuid)
+}
+
+/// A new home's folders and modes: Photos needs Pictures for its library, the modes keep the other accounts out.
+/// Everything below becomes the user's.
+fn new_home(t: &mut Tree, home: &str, uid: u32, gid: u32) -> Result<()> {
+    for f in HOME_FOLDERS {
+        let dp = format!("{home}/{}", f.path);
+        t.mkdir(&dp)?;
+        if f.localized {
+            t.put(&format!("{dp}/.localized"), b"", 0o644)?;
+        }
+        t.set(&dp, None, None, Some(f.mode as u16));
+    }
+    t.chown_tree(home, uid, gid)?;
+    t.set(home, None, None, Some(HOME_MODE as u16));
+    Ok(())
 }
 
 /// fix2: `_PanicOnCrash` out of every LaunchDaemon plist (text edit for XML, so nothing else in the file changes).
@@ -580,7 +597,7 @@ pub fn windowserver_env(t: &mut Tree) -> Result<()> {
 
 const NECP: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>Label</key>\n\t<string>com.anathema.necp</string>\n\t<key>ProgramArguments</key>\n\t<array>\n\t\t<string>/usr/sbin/sysctl</string>\n\t\t<string>-w</string>\n\t\t<string>net.necp.drop_management_level=0</string>\n\t</array>\n\t<key>RunAtLoad</key>\n\t<true/>\n\t<key>KeepAlive</key>\n\t<false/>\n</dict>\n</plist>\n";
 const NETDETECT: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>Label</key>\n\t<string>com.anathema.netdetect</string>\n\t<key>ProgramArguments</key>\n\t<array>\n\t\t<string>/usr/sbin/networksetup</string>\n\t\t<string>-detectnewhardware</string>\n\t</array>\n\t<key>RunAtLoad</key>\n\t<true/>\n\t<key>WatchPaths</key>\n\t<array>\n\t\t<string>/Library/Preferences/SystemConfiguration/NetworkInterfaces.plist</string>\n\t</array>\n</dict>\n</plist>\n";
-const MENUBAR_FF: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>MenuBarQFA</key>\n\t<dict>\n\t\t<key>Enabled</key>\n\t\t<false/>\n\t</dict>\n\t<key>LiveActivitiesQFA</key>\n\t<dict>\n\t\t<key>Enabled</key>\n\t\t<false/>\n\t</dict>\n</dict>\n</plist>\n";
+const FUSEBOARD_FF: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>enable_skybridge</key>\n\t<dict>\n\t\t<key>Enabled</key>\n\t\t<false/>\n\t</dict>\n</dict>\n</plist>\n";
 pub const KSA: &str = "System/Library/CoreServices/KeyboardSetupAssistant.app";
 
 // ------------------------------------------------------------------------------------------------ headless
@@ -704,19 +721,19 @@ pub fn system_fixes(t: &mut Tree, autologin: bool) -> Result<()> {
     t.put("Library/LaunchDaemons/com.anathema.bootfix.plist", BOOTFIX_PLIST.replace("\r\n", "\n").as_bytes(), 0o644)
 }
 
-/// fix273mb, fix273ksa, fix273sa of apply.sh: what keeps the menu bar (apps' menus, clock, Control Center) from drawing.
+/// fix273sb, fix273ksa, fix273sa of apply.sh: what keeps the menu bar (apps' menus, clock, Control Center)
+/// from drawing or lets a slow runningboardd stall WindowServer.
 pub fn menu_bar(t: &mut Tree) -> Result<()> {
-    // With MenuBarQFA on, MenuBarAgent registers with _XRegisterMenuBarAgent and WindowServer drops every app's own
-    // menu bars, but the agent's own bar window never comes on screen here, so the bar stays blank. With both flags
-    // off WindowServer draws the apps' menu bars the classic way and MenuBarAgent is not started.
-    t.say("== fix273mb: legacy menu bar (MenuBar/MenuBarQFA and LiveActivitiesQFA off)");
     for d in ["Library/Preferences/FeatureFlags", "Library/Preferences/FeatureFlags/Domain"] {
         if !t.exists(d) {
             t.mkdir(d)?;
             t.set(d, None, None, Some(0o755)); // root's mkdir -p, not the host umask
         }
     }
-    t.put("Library/Preferences/FeatureFlags/Domain/MenuBar.plist", MENUBAR_FF.as_bytes(), 0o644)?;
+    // 27.3 turns enable_skybridge on, so WindowServer calls FUSBBeginTrackingProcess on its main thread for every new
+    // client, blocking on a synchronous runningboardd lookup (up to 6.8 s stalls on real hardware).
+    t.say("== fix273sb: SkyBridge off (FuseBoard/enable_skybridge)");
+    t.put("Library/Preferences/FeatureFlags/Domain/FuseBoard.plist", FUSEBOARD_FF.as_bytes(), 0o644)?;
     // It opens for any keyboard macOS can't identify (QEMU's, most PC keyboards), takes the front without taking the
     // activation and leaves the session with no active app: no menu bar. Moved aside, keyboards stay ANSI.
     t.say("== fix273ksa: Keyboard Setup Assistant can't start");
@@ -728,13 +745,19 @@ pub fn menu_bar(t: &mut Tree) -> Result<()> {
     // no state). launchd respawns it and ControlCenter's main thread blocks in a synchronous VoiceShortcutClient call
     // while building its main menu, so the clock and Control Center item never appear. Without the job the lookup fails.
     // Off for every account: an entry in disabled.501.plist only helped the first one.
-    // fix273dd's Tahoe stand-ins (identityservicesd, sirittsd, AirPlayUIAgent, modelmanagerd, ...) are not here:
-    // this image has m27aot builds of the 27.3 binaries in their place.
+    // fix273dd's Tahoe stand-ins (identityservicesd, sirittsd, AirPlayUIAgent, ...) are not here: this image has
+    // m27aot builds of the 27.3 binaries in their place. modelmanagerd's m27aot build crashes too: off in apply.
     t.say("== fix273sa: siriactionsd off for every account");
     t.off(&format!("{LA}/com.apple.siriactionsd.plist"))?;
     // the same wait by another way: Control Center, calaccessd, communicationtrustd, CMFSyncAgent, dasd (see guest/apply.sh)
     t.say("== CMFSyncAgent off: Control Center waits for it");
     t.off(&format!("{LA}/com.apple.cmfsyncagent.plist"))?;
+    // it needs Apple's repair frameworks, which no x86 cache has, and called a NULL import at every login
+    t.say("== mobilerepaird off for every account");
+    t.off(&format!("{LA}/com.apple.mobilerepaird.plist"))?;
+    // the same with SPMirrorEntities (Find My): it called a NULL import at every start, and launchd kept starting it
+    t.say("== searchpartyuseragent off for every account");
+    t.off(&format!("{LA}/com.apple.icloud.searchpartyuseragent.plist"))?;
     // A PC's Linux or Windows disks raise "The disk you attached was not readable" at every login, and the alert
     // takes SkyLight's secure cursor assertion (fix273cs). Only that alert goes: eject and repair notices stay.
     t.say("== fix273du: no 'disk not readable' alert");
@@ -889,14 +912,7 @@ pub fn apply(t: &mut Tree, cfg: &Cfg, now: f64) -> Result<()> {
     // GPU and stays white here
     t.put("Library/User Template/Non_localized/Library/Application Support/com.apple.wallpaper/Store/Index.plist", &still, 0o644)?;
     t.say("== fix273t: home ownership, container roots");
-    for d in ["Containers", "Group Containers", "Daemon Containers", "Application Support", "Caches", "Preferences"] {
-        t.mkdir(&format!("{home}/Library/{d}"))?;
-    }
-    t.chown_tree(&home, cfg.uid, cfg.gid)?;
-    t.set(&home, None, None, Some(0o755));
-    for d in ["Containers", "Group Containers", "Daemon Containers"] {
-        t.set(&format!("{home}/Library/{d}"), None, None, Some(0o700));
-    }
+    new_home(t, &home, cfg.uid, cfg.gid)?;
     t.say("== no Apple software updates");
     let su = "Library/Preferences/com.apple.SoftwareUpdate.plist";
     for k in ["AutomaticCheckEnabled", "AutomaticDownload", "AutomaticallyInstallMacOSUpdates", "CriticalUpdateInstall", "ConfigDataInstall"] {
@@ -904,7 +920,9 @@ pub fn apply(t: &mut Tree, cfg: &Cfg, now: f64) -> Result<()> {
     }
     t.defaults_write(su, "CatalogURL", Value::Str("http://127.0.0.1:9/m27-updates-disabled".into()), 0o644)?;
     t.defaults_write("Library/Preferences/com.apple.commerce.plist", "AutoUpdate", Value::Bool(false), 0o644)?;
-    for j in ["com.apple.softwareupdated", "com.apple.mobile.softwareupdated", "com.apple.softwareupdate_firstrun_tasks"] {
+    // modelmanagerd as in guest/apply.sh: its m27aot build segfaults in ModelManagerServices on every start (C4),
+    // launchd respawns it on demand, 20+ crash reports per boot
+    for j in ["com.apple.softwareupdated", "com.apple.mobile.softwareupdated", "com.apple.softwareupdate_firstrun_tasks", "com.apple.modelmanagerd"] {
         t.defaults_write("private/var/db/com.apple.xpc.launchd/disabled.plist", j, Value::Bool(true), 0o644)?;
     }
     t.say("== networking");
@@ -1176,6 +1194,32 @@ mod tests {
         assert_eq!(normalize(a.get("users").unwrap()), normalize(&Value::Array(vec![Value::Str("root".into()), Value::Str("anathema".into())])));
         assert_eq!(normalize(a.get("groupmembers").unwrap()), "[]");
         assert_eq!(t.meta["Users/anathema"]["uid"], 501);
+        assert_eq!(t.mode_of("Users/anathema").unwrap(), 0o750);
+    }
+
+    /// Modes read off a new account on macOS 27.3: other accounts reach Public and nothing else.
+    #[test]
+    fn a_new_home_is_closed_to_others() {
+        let (_tmp, mut t) = user_tree("home");
+        // the steps before it have written into Library already
+        t.put("Users/ada/Library/Preferences/x.plist", b"x", 0o600).unwrap();
+        new_home(&mut t, "Users/ada", 501, 20).unwrap();
+        for (p, mode) in [
+            ("Users/ada", 0o750),
+            ("Users/ada/Library", 0o700),
+            ("Users/ada/Library/Preferences", 0o700),
+            ("Users/ada/Library/Containers", 0o700),
+            ("Users/ada/Library/Application Support", 0o755),
+            ("Users/ada/Documents", 0o700),
+            ("Users/ada/Pictures", 0o700),
+            ("Users/ada/Public", 0o755),
+            ("Users/ada/Public/Drop Box", 0o733),
+            ("Users/ada/Pictures/.localized", 0o644),
+            ("Users/ada/Library/Preferences/x.plist", 0o600),
+        ] {
+            assert_eq!(t.mode_of(p).unwrap(), mode, "{p}");
+            assert_eq!((&t.meta[p]["uid"], &t.meta[p]["gid"]), (&501.into(), &20.into()), "{p}");
+        }
     }
 
     #[test]
@@ -1301,14 +1345,20 @@ mod tests {
         t.put(&cmf, b"x", 0o644).unwrap();
         let siri = format!("{LA}/com.apple.siriactionsd.plist");
         t.put(&siri, b"x", 0o644).unwrap();
+        let repair = format!("{LA}/com.apple.mobilerepaird.plist");
+        t.put(&repair, b"x", 0o644).unwrap();
+        let find_my = format!("{LA}/com.apple.icloud.searchpartyuseragent.plist");
+        t.put(&find_my, b"x", 0o644).unwrap();
         menu_bar(&mut t).unwrap();
         assert!(!t.exists(&cmf) && t.exists(&format!("{cmf}.off")));
-        let (ff, bin) = t.read_plist("Library/Preferences/FeatureFlags/Domain/MenuBar.plist").unwrap();
-        assert!(!bin);
-        for k in ["MenuBarQFA", "LiveActivitiesQFA"] {
-            assert!(matches!(ff.get(k).and_then(|d| d.get("Enabled")), Some(Value::Bool(false))), "{k}");
-        }
-        assert_eq!(t.mode_of("Library/Preferences/FeatureFlags/Domain/MenuBar.plist").unwrap(), 0o644);
+        assert!(!t.exists(&repair) && t.exists(&format!("{repair}.off")));
+        assert!(!t.exists(&find_my) && t.exists(&format!("{find_my}.off")));
+        // MenuBarAgent draws the menu bar: its feature flags stay Apple's
+        assert!(!t.exists("Library/Preferences/FeatureFlags/Domain/MenuBar.plist"));
+        let (sb, sb_bin) = t.read_plist("Library/Preferences/FeatureFlags/Domain/FuseBoard.plist").unwrap();
+        assert!(!sb_bin);
+        assert!(matches!(sb.get("enable_skybridge").and_then(|d| d.get("Enabled")), Some(Value::Bool(false))));
+        assert_eq!(t.mode_of("Library/Preferences/FeatureFlags/Domain/FuseBoard.plist").unwrap(), 0o644);
         assert_eq!(t.mode_of("Library/Preferences/FeatureFlags").unwrap(), 0o755);
         assert!(!t.exists(KSA) && t.exists(&format!("{KSA}.disabled-by-anathema/Contents/MacOS/KeyboardSetupAssistant")));
         assert_eq!(t.meta[&format!("{KSA}.disabled-by-anathema/Contents/MacOS/KeyboardSetupAssistant")]["mode"], 0o755);

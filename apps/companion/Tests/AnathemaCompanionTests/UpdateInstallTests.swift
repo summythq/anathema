@@ -18,13 +18,14 @@ final class Box<T>: @unchecked Sendable {
 
 /// A signed release served from memory.
 final class TestRelease: @unchecked Sendable {
-    let key = Curve25519.Signing.PrivateKey()
+    let key: Curve25519.Signing.PrivateKey
     let version: String
     var served: [String: Data] = [:]
     let hits = Hits()
     var onOpen: (@Sendable (String) async -> Void)?
 
-    init(version: String = "0.2.0", minFrom: String = "0.1.0") {
+    init(version: String = "0.2.0", minFrom: String = "0.1.0", key: Curve25519.Signing.PrivateKey = .init()) {
+        self.key = key
         self.version = version
         let loader = Data(repeating: 1, count: 70_000), kexts = Data((0..<150_000).map { UInt8($0 % 253) })
         func hex(_ d: Data) -> String { SHA256.hash(data: d).map { String(format: "%02x", $0) }.joined() }
@@ -313,7 +314,7 @@ final class InstallFlowTests: XCTestCase {
         let withPrevious = InstallInfo(system: "0.2.0", previous: .init(system: "0.1.0"))
         let r = await rig(install: withPrevious)
         XCTAssertTrue(r.model.canUndo)
-        XCTAssertEqual(r.model.undoVersion, "0.1.0")
+        XCTAssertEqual(r.model.undoVersion, "0.1.0 or 0.1.1")
         await r.model.undoLastUpdate()
         XCTAssertEqual(r.model.install, .rolledBack)
         let files = r.requestFiles()
@@ -461,5 +462,47 @@ final class MockAndDashboardTests: XCTestCase {
         XCTAssertEqual(d["QueueDirectories"] as? [String], ["/Library/Anathema/Updates/requests"])
         XCTAssertEqual(d["RunAtLoad"] as? Bool, true)
         XCTAssertEqual(d["StandardErrorPath"] as? String, "/Library/Logs/Anathema/updater.err")
+    }
+}
+
+/// A release that needs an earlier one first must not hide that earlier one.
+final class InBetweenUpdateTests: XCTestCase {
+    private func offered(installed: String, _ releases: [TestRelease], key: Curve25519.Signing.PrivateKey) async -> String? {
+        let one = releases.map { String($0.feedJSON.dropFirst().dropLast()) }.joined(separator: ",")
+        let revocations = TestRevocations(key: key).transport("[\(one)]")
+        let transport = UpdateTransport { r in
+            let url = r.url!
+            if let release = releases.first(where: { url.path.contains("/system-v\($0.version)/") }) {
+                guard let d = release.served[url.lastPathComponent] else { return (Data(), 404) }
+                return (d, 200)
+            }
+            return try await revocations.get(r)
+        }
+        let checker = UpdateChecker(appVersion: installed, bundle: BundleInfo(installer: installed), transport: transport, cacheFile: nil,
+                                    flavor: .system, key: key.publicKey.rawRepresentation, serials: memorySerials())
+        return await checker.check()?.version
+    }
+
+    func testTheUpdateThatFitsIsOffered() async {
+        let key = Curve25519.Signing.PrivateKey()
+        let two = TestRelease(version: "0.2.0", minFrom: "0.1.0", key: key)
+        let three = TestRelease(version: "0.3.0", minFrom: "0.2.0", key: key)
+        let first = await offered(installed: "0.1.0", [two, three], key: key)
+        XCTAssertEqual(first, "0.2.0")
+        let second = await offered(installed: "0.2.0", [two, three], key: key)
+        XCTAssertEqual(second, "0.3.0")
+        let none = await offered(installed: "0.3.0", [two, three], key: key)
+        XCTAssertNil(none)
+        // nothing in between: the newest, and installing it says what it needs
+        let alone = await offered(installed: "0.1.0", [three], key: key)
+        XCTAssertEqual(alone, "0.3.0")
+    }
+
+    func testAManifestWithoutAGoodSignatureDecidesNothing() async {
+        let key = Curve25519.Signing.PrivateKey()
+        let two = TestRelease(version: "0.2.0", minFrom: "0.1.0", key: key)
+        let forged = TestRelease(version: "0.3.0", minFrom: "0.2.0")
+        let v = await offered(installed: "0.1.0", [two, forged], key: key)
+        XCTAssertEqual(v, "0.3.0", "as before: the check when installing refuses it")
     }
 }

@@ -373,17 +373,35 @@ All rights reserved.
 
 From OpenBSD src, each file with its ISC header and `$OpenBSD$` revision kept:
 
-- `tools/m27/kext/AnathemaRGE/rge.cpp`: ported from `sys/dev/pci/if_rge.c` 1.52 (ISC, Kevin Lo).
-- `tools/m27/kext/AnathemaRGE/if_rgereg.h`: `sys/dev/pci/if_rgereg.h` 1.23 (ISC, Kevin Lo).
+- `tools/m27/kext/AnathemaRGE/rge.cpp`: ported from `sys/dev/pci/if_rge.c` 1.53 (ISC, Kevin Lo).
+- `tools/m27/kext/AnathemaRGE/if_rgereg.h`: `sys/dev/pci/if_rgereg.h` 1.24 (ISC, Kevin Lo).
 - `tools/m27/kext/AnathemaRGE/rge_var.h`: portions of `if_rgereg.h` (ISC, Kevin Lo).
-- `tools/m27/kext/AnathemaRGE/rge_r26.cpp`: the RTL8126-only functions of `sys/dev/pci/if_rge.c` 1.52 (ISC, Kevin Lo).
+- `tools/m27/kext/AnathemaRGE/rge_r26.cpp`: the MAC microcode loader and the RTL8126-only functions of `sys/dev/pci/if_rge.c`
+  1.53 (ISC, Kevin Lo).
 
-`AnathemaRGE.cpp`, `fetch_firmware.py`, `info.c`, `kmod_glue.c`, `build.sh` and `Info.plist` are Anathema's own.
+`AnathemaRGE.cpp`, `fetch_firmware.py`, `info.c`, `kmod_glue.c`, `build.sh`, `Info.plist` and `tests/` are Anathema's own.
 
 Realtek's RTL8125 MAC and PHY microcode is not in this repository. `fetch_firmware.py` downloads OpenBSD's
 `sys/dev/microcode/rge/rgemcode.h` at a pinned revision when the kext is built, checks its SHA-256, and compiles the
-RTL8125 and RTL8126 tables in. Realtek permits redistribution in that form with its notice (`rge-license`), which step 70 copies
-next to the stick as `LICENCE.rge_firmware`.
+RTL8125 and RTL8126 tables in. Realtek permits redistribution in that form with its notice (`rge-license`), which
+`build.sh` puts into the kext (`Contents/Resources/rge-license`; anathema-core links no AnathemaRGE without it), step 70
+copies next to the stick as `LICENCE.rge_firmware`, and every bundle's notices carry below. That notice's list of files does not name the RTL8125BP's yet (OpenBSD added
+the table on 2026-12-16); the header the table comes from carries the same permission for all of them.
+
+```
+Copyright (c) 2011-2013, Realtek Semiconductor Corporation
+
+Permission is hereby granted for the distribution of this firmware
+data in hexadecimal or equivalent format, provided this copyright
+notice is accompanying it.
+
+The following files are under this license:
+
+rge-rtl8125 rge-rtl8125b rge-rtl8125d-1 rge-rtl8125d-2 rge-rtl8126-1
+rge-rtl8126-2 rge-rtl8127
+
+These files are needed by various models of rge(4) devices.
+```
 
 ## FreeBSD alc(4) and atphy(4) (AnathemaALC)
 
@@ -409,6 +427,44 @@ wasmtime repository, https://github.com/bytecodealliance/wasmtime) and their dep
 Cranelift is licensed Apache-2.0 WITH LLVM-exception. An m27aot binary built with the feature must carry the
 Apache-2.0 licence text and the crates' NOTICE files where they have one; the LLVM exception removes the
 attribution requirement for the x86 code it generates.
+
+## Mesa, the Khronos Vulkan loader, headers and tools, LLVM (Vulkan for macOS guests)
+
+`tools/m27/virtio3d/build-vulkan.sh` fetches these at pinned versions (SHA-256 checked) and builds the Vulkan package
+for macOS guests; no source of theirs is in this repository except our patches to Mesa in `tools/m27/virtio3d/mesa/`.
+
+- Mesa 26.3.1 (https://mesa3d.org): the Venus and lavapipe Vulkan drivers and the device-select layer, MIT (Mesa's
+  summary of the licences of its parts is `docs/license.rst`). `mesa/vn_renderer_anathema.c` follows Mesa's
+  `src/virtio/vulkan/vn_renderer_virtgpu.c` (Copyright 2020 Google LLC, MIT) and keeps that notice; the patches
+  `mesa/0001`-`0005` are ours, MIT, applied to Mesa's MIT files.
+- Vulkan-Loader, Vulkan-Tools (vulkaninfo) and Vulkan-Headers 1.4.363 (https://github.com/KhronosGroup), Apache-2.0
+  (the headers Apache-2.0 OR MIT).
+- LLVM 23.1.5 (https://llvm.org), Apache-2.0 WITH LLVM-exception, linked statically into lavapipe.
+
+The package carries their licence texts in `/Library/Anathema/Vulkan/LICENSES`; a copy of the package must keep them.
+Every system anathema-core builds from assets that have the package and the Metal bundle (`tools/m27/metal/assets.sh`)
+installs both, and the GUI installer image carries both in its assets, licence texts included.
+
+## LLVM and SPIRV-Headers in the Metal layer (tools/m27/metal)
+
+`AnathemaMetal.bundle`'s `libanametal.dylib` links LLVM 23.1.5 statically (its bitcode reader and the passes the
+translator uses; Apache-2.0 WITH LLVM-exception, the same LLVM `build-vulkan.sh` builds) and compiles in
+SPIRV-Headers vulkan-sdk-1.4.335.0 (https://github.com/KhronosGroup/SPIRV-Headers, MIT), which `build-macos.sh`
+fetches at that tag and checks against its SHA-256. The bundle carries both licence texts in
+`Contents/Resources/LICENSES`; a copy of it must keep them. The Metal layer's own code is MIT.
+## NVIDIA open GPU kernel modules and GSP firmware (NVClean)
+
+`tools/m27/kext/NVClean` builds NVIDIA's open GPU kernel modules (https://github.com/NVIDIA/open-gpu-kernel-modules,
+tag 620.70.06; dual MIT/GPL-2.0, used under MIT) into its kext. Nothing of them is in this repository: `build.sh` fetches
+the tag at build time.
+
+NVIDIA's GSP firmware (`gsp_tu10x.bin`, `ucodes_tu10x.bin`, `gsp_ga10x.bin`, `ucodes_ga10x.bin`) comes from NVIDIA's
+Linux driver package `NVIDIA-Linux-x86_64-620.70.06.run` under the **NVIDIA Driver License Agreement** (v. February 25,
+2025), which is not an open source licence. Its section 1.1(d) allows distribution only for use with operating system
+kernels distributed under an OSI-approved open source licence, with the binaries unmodified (except uncompressing) and
+the Agreement provided to each recipient. Owner policy for Anathema: **builds we distribute contain no NVIDIA firmware**
+(`NVC_NO_FIRMWARE=1`); the installer fetches it on the user's own machine at install time, pinned by SHA-256, and shows
+NVIDIA's licence, as it does for Apple's files. Local builds for one's own machines may embed it (the default).
 
 ## Graphical installer (tools/m27/gui)
 

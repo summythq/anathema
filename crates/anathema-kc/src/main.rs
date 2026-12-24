@@ -76,6 +76,13 @@ fn parse(args: &[String]) -> Result<(Config, PathBuf)> {
             "codeless" => c.codeless.push(value),
             "prefer-last" => c.prefer_last.push(value),
             "undefer" => c.undefer.push(value),
+            "kpi" => {
+                c.kpi_error = match value.as_str() {
+                    "warn" => false,
+                    "error" => true,
+                    _ => bail!("--kpi wants warn or error, got {value}"),
+                }
+            }
             other => bail!("unknown option --{other}"),
         }
         i += 1;

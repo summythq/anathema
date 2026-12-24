@@ -5,6 +5,7 @@
 //! for its EFI runtime stub and AMFI stand-in.
 
 use crate::bundles::{find_bundles, read_info, rel, Bundle};
+use crate::kpi;
 use crate::macho::{kernel_symbols, x86_64_slice, Macho};
 use crate::plistxml::document;
 use anathema_media::plist::Value;
@@ -47,6 +48,8 @@ pub struct Config {
     pub prefer_last: Vec<String>,
     /// bundle ids whose personalities lose IOMatchDefer
     pub undefer: Vec<String>,
+    /// fail on imports outside the kext's KPI sets and libraries instead of only listing them
+    pub kpi_error: bool,
 }
 
 #[derive(Debug)]
@@ -260,6 +263,23 @@ pub fn link(cfg: &Config) -> Result<Output> {
         exports_by.push((bid.clone(), ex));
         entries.push(Entry { bid: bid.clone(), bundle: bi, exe: Some(Exe { path: ep, m, load: cur, size, img, kmod: 0 }) });
         cur += size;
+    }
+    // what Apple's linker would let a dependent import from each library (see kpi.rs)
+    let mut libs = kpi::Libraries::default();
+    for bid in &order {
+        let b = &bundles[index[bid]].1;
+        let Some(name) = b.info.get("CFBundleExecutable").and_then(Value::as_str).filter(|s| !s.is_empty()) else { continue };
+        if !truthy(b.info.get("OSKernelResource")) {
+            continue;
+        }
+        let Some(p) = [b.path.join("Contents").join("MacOS").join(name), b.path.join(name)].into_iter().filter(|c| c.exists()).last() else { continue };
+        let raw = std::fs::read(&p).with_context(|| format!("reading {}", p.display()))?;
+        if let Some(s) = x86_64_slice(&raw) {
+            libs.sets.insert(bid.clone(), kpi::symbol_set(&Macho::parse(s).with_context(|| format!("parsing {}", p.display()))?)?);
+        }
+    }
+    for (bid, ex) in &exports_by {
+        libs.kexts.insert(bid.clone(), ex.keys().cloned().collect());
     }
     let exports_index: HashMap<&str, usize> = exports_by.iter().enumerate().map(|(i, (k, _))| (k.as_str(), i)).collect();
 
@@ -488,6 +508,19 @@ pub fn link(cfg: &Config) -> Result<Output> {
         }
     }
 
+    let mut non_kpi = Vec::new();
+    for e in &entries {
+        let Some(x) = &e.exe else { continue };
+        // the closure only holds libraries in the collection; com.apple.kernel never is one
+        let mut reach = libs_of(&e.bid);
+        reach.extend(deps_closure(&e.bid));
+        let found = kpi::check(&e.bid, &kpi::imports(&x.m)?, &reach, &libs, &ksyms);
+        non_kpi.extend(found.into_iter().filter(|v| !missing.contains_key(&v.symbol)).map(|v| v.line()));
+    }
+    if cfg.kpi_error && !non_kpi.is_empty() {
+        bail!("{} imports outside the KPI sets and libraries of their kexts (--kpi error):\n{}", non_kpi.len(), non_kpi.join("\n"));
+    }
+
     // assemble block and plist
     let total = cur - cfg.base;
     let mut block = vec![0u8; total as usize];
@@ -617,6 +650,10 @@ pub fn link(cfg: &Config) -> Result<Output> {
         plist.len()
     ));
     report.lines.push(format!("corecrypto start {cc_start:#x} kmod {cc_kmod:#x}"));
+    if !non_kpi.is_empty() {
+        report.lines.push(format!("non-KPI imports ({}), kmutil would refuse them:", non_kpi.len()));
+        report.lines.extend(non_kpi);
+    }
     if !missing.is_empty() {
         report.lines.push(format!("UNRESOLVED symbols ({}):", missing.len()));
         for (name, who) in missing.iter().take(40) {
