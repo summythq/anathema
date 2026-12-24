@@ -9,13 +9,16 @@ lab switches the debug port on for a network boot without rebuilding anything. (
 with a line in anathema/cmdline.txt.)
 
 The three become PE sections (.linux, .initrd, .cmdline) that the firmware loads with the program; the stub
-(tools/m27/gui/stub) finds them in its own memory. No objcopy needed.
+(tools/m27/gui/stub) finds them in its own memory. A fourth, .sums, carries a SHA-256 of every block of the kernel
+and the initramfs: the stub checks them before it starts anything. No objcopy needed.
 """
 import argparse
+import hashlib
 import struct
 import sys
 
-SCN = 0x40000040  # initialized data, readable
+SCN = 0xC0000040  # initialized data, readable and writable (the stub puts a block right that was read wrongly)
+BLOCK = 1 << 20  # stub/src/lib.rs has the same
 
 
 def parse(pe):
@@ -82,6 +85,22 @@ def add(pe, parts):
     return bytes(out)
 
 
+def sums(linux, initrd):
+    """The table the stub checks the two against (stub/src/lib.rs)."""
+    out = bytearray(b"ANXSUMS1" + struct.pack("<II", BLOCK, 0))
+    for data in (linux, initrd):
+        out += struct.pack("<Q", len(data))
+        for i in range(0, len(data), BLOCK):
+            out += hashlib.sha256(data[i:i + BLOCK]).digest()
+    return bytes(out)
+
+
+def build(stub, linux, initrd, cmdline):
+    """A finished program from the bare stub. The command line stays last: it is the one that gets replaced."""
+    parts = [(".linux", linux), (".initrd", initrd), (".sums", sums(linux, initrd)), (".cmdline", cmdline.strip().encode() + b"\0")]
+    return add(strip(stub, {name for name, _ in parts}), parts)
+
+
 def get(pe, name):
     for s in parse(pe)["sections"]:
         if s["name"] == name:
@@ -115,9 +134,10 @@ def main():
     else:
         if not (a.stub and a.kernel and a.initrd):
             ap.error("--stub, --kernel and --initrd, or --in")
-        pe = add(strip(open(a.stub, "rb").read(), {".linux", ".initrd", ".cmdline"}), [(".linux", open(a.kernel, "rb").read()), (".initrd", open(a.initrd, "rb").read()), (".cmdline", a.cmdline.strip().encode() + b"\0")])
+        pe = build(open(a.stub, "rb").read(), open(a.kernel, "rb").read(), open(a.initrd, "rb").read(), a.cmdline)
     open(a.out, "wb").write(pe)
     print(f"{a.out}: {len(pe):,} bytes; command line: {(get(pe, '.cmdline') or b'').split(bytes(1))[0].decode()}")
 
 
-main()
+if __name__ == "__main__":
+    main()

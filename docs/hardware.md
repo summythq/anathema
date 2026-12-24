@@ -5,7 +5,7 @@
 For the installer 0.1.2 (beta 1). Problems and what to try are in [troubleshooting](troubleshooting.md).
 
 - **Processor:** Intel from the 4th to the 10th generation works best. AMD Ryzen is experimental. 12th to 14th generation Intel and low-power Pentium, Celeron and Atom chips most likely stop while macOS starts.
-- **BIOS:** UEFI, Secure Boot off, Resize BAR off.
+- **BIOS:** if Windows on the PC uses BitLocker, save its recovery key first (Windows can ask for it afterwards). Then: UEFI, Secure Boot off, Resize BAR off.
 - **Graphics:** not accelerated on most PCs. The drivers that draw with the graphics card are in development and not in this installer.
 - **Network:** use an Ethernet cable. Built-in Wi-Fi doesn't work yet. Realtek 2.5 Gbit Ethernet (RTL8125) doesn't work in 0.1.2.
 - **Laptops:** built-in keyboards and touchpads don't work yet.

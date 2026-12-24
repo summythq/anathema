@@ -187,7 +187,7 @@ jobs:
           name: bootlog-acpi
           path: addon/assets/AnathemaACPIPlatform.kext
       - run: |
-          cargo build --locked --release -p anathema-xboot --target x86_64-unknown-uefi
+          tools/build-loader.sh --locked
           git -C beta1-source apply "$PWD/tools/m27/r273/beta1/core.patch"
           cp tools/m27/r273/beta1/bootlog.rs beta1-source/crates/anathema-core/src/
           cargo build --locked -p anathema-bootlog

@@ -30,7 +30,7 @@ macro_rules! patch {
 
 /// 27.3 26C62 (cache 2faf0e8b-2109-3e8d-a587-e0885e369d8f): the file offsets gen_cache.py's symbol lookup gives for its
 /// sites, with the same expected bytes (tools/m27/r273/PORT-26C62.md). A new build needs new offsets here.
-const PATCHES: [Patch; 16] = [
+const PATCHES: [Patch; 17] = [
     patch!("", 127225696, [0x80, 0x3d, 0x16], [0x31, 0xc0, 0xc3], "fix40 CoreDisplay UseIOPresentment() -> false"),
     patch!("", 127452752, [0x80, 0xb8, 0x4c, 0x01, 0x00, 0x00, 0x01, 0x74, 0x0a], [0x80, 0xb8, 0x4c, 0x01, 0x00, 0x00, 0x01, 0x90, 0x90], "fix42 MetalDevice assert"),
     patch!("", 96375315, [0xe8, 0xc0, 0x30, 0xfa, 0xff, 0x41, 0x80, 0x7c, 0x24, 0x34, 0x01], [0x0f, 0x1f, 0x44, 0x00, 0x00, 0x41, 0x80, 0x7c, 0x24, 0x34, 0x01], "fix43 SkyLight display-state header decode"),
@@ -50,6 +50,9 @@ const PATCHES: [Patch; 16] = [
     // Every other extension is refused as before. gen_cache.py explains the code.
     patch!("", 268039595, [0xbf, 0x04, 0x00, 0x00, 0x00, 0xe8, 0xa5, 0xfe, 0x10, 0x00, 0x48, 0x89, 0xc7, 0xe8, 0x0d, 0xfe, 0x10, 0x00, 0x49, 0x89, 0xc6, 0x48, 0x89, 0xc7, 0xbe, 0x10, 0x00, 0x00, 0x00, 0xe8, 0x4b, 0xfe, 0x10, 0x00, 0x84, 0xc0, 0x0f, 0x85, 0x67, 0x01, 0x00, 0x00, 0x4c, 0x89, 0xf7, 0xff, 0x15, 0x12, 0x5f, 0x0b, 0x30, 0x31, 0xdb, 0xeb, 0x13], [0xe8, 0x80, 0xa9, 0x69, 0xf3, 0x99, 0xb6, 0x04, 0x97, 0x4c, 0x89, 0xf6, 0xe8, 0x1e, 0xbc, 0x69, 0xf3, 0x91, 0xe3, 0x17, 0x48, 0xb8, 0x2f, 0x53, 0x79, 0x73, 0x74, 0x65, 0x6d, 0x2f, 0x49, 0x39, 0x06, 0x0f, 0x94, 0xc3, 0x41, 0x80, 0x7e, 0x08, 0x56, 0x75, 0x02, 0x31, 0xdb, 0xeb, 0x1b, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90], "fix273pk ExtensionFoundation /System extension without a sandbox container accepted"),
     patch!("", 403782298, [0xbf, 0x04, 0x00, 0x00, 0x00, 0xe8, 0x7c, 0xe5, 0xfd, 0xff, 0x48, 0x89, 0xc7, 0xe8, 0xc2, 0x7a, 0x01, 0x00, 0x49, 0x89, 0xc6, 0x48, 0x89, 0xc7, 0xbe, 0x10, 0x00, 0x00, 0x00, 0xe8, 0xf4, 0x7a, 0x01, 0x00, 0x84, 0xc0, 0x0f, 0x85, 0x6b, 0x01, 0x00, 0x00, 0x4c, 0x89, 0xf7, 0xff, 0x15, 0x23, 0x1a, 0xf4, 0x27, 0x45, 0x31, 0xe4, 0xeb, 0x14], [0xe8, 0x91, 0x64, 0x52, 0xeb, 0x99, 0xb6, 0x04, 0x97, 0x4c, 0x8d, 0xb5, 0xd0, 0xfb, 0xff, 0xff, 0x4c, 0x89, 0xf6, 0xe8, 0x28, 0x77, 0x52, 0xeb, 0x91, 0xe3, 0x18, 0x48, 0xb8, 0x2f, 0x53, 0x79, 0x73, 0x74, 0x65, 0x6d, 0x2f, 0x49, 0x39, 0x06, 0x41, 0x0f, 0x94, 0xc4, 0x41, 0x80, 0x7e, 0x08, 0x56, 0x75, 0x03, 0x45, 0x31, 0xe4, 0xeb, 0x14], "fix273pk PlugInKit /System extension without a sandbox container accepted"),
+    // the processor's own name where AppleSystemInfo's table of Apple's chips says "Unknown": the whole of CopyCPUKind
+    // is replaced by tools/m27/r273/pipeline/cpuname.c. The expected bytes are only the beginning of what it replaces.
+    Patch { file: ".01", at: 381049128, old: &[0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x53, 0x48, 0x83, 0xec, 0x18, 0x41, 0x89, 0xfd, 0x48, 0x8b, 0x05, 0x9d], new: include_bytes!("../../../tools/m27/r273/pipeline/cpuname.26C62.bin"), what: "fix273cn AppleSystemInfo processor name from the processor" },
     patch!("", 144140761, [0x9b, 0x04, 0x00, 0x00, 0x00], [0x1b, 0x48, 0x1b, 0xbc, 0xfa], "unwind273 libdispatch CIE personality -> ___objc_personality_v0"),
 ];
 
@@ -79,13 +82,14 @@ fn cache(src: &crate::inputs::Loc, dst: &Path, rel: &str, patches: &[&Patch]) ->
     fs::set_permissions(dst, perms)?;
     let mut f = OpenOptions::new().read(true).write(true).open(dst)?;
     for p in patches {
-        let mut have = vec![0u8; p.old.len()];
+        // new may be longer than old, which then says how the replaced function begins
+        let mut have = vec![0u8; p.new.len()];
         f.seek(SeekFrom::Start(p.at))?;
         f.read_exact(&mut have)?;
         if have == p.new {
             continue;
         }
-        ensure!(have == p.old, "{rel}+{}: unexpected bytes ({}); this is not the 27.3 {} cache", p.at, p.what, crate::fetch::BUILD);
+        ensure!(have.starts_with(p.old), "{rel}+{}: unexpected bytes ({}); this is not the 27.3 {} cache", p.at, p.what, crate::fetch::BUILD);
         f.seek(SeekFrom::Start(p.at))?;
         f.write_all(p.new)?;
     }
@@ -112,12 +116,12 @@ fn cache_described(src: &crate::inputs::Loc, dst: &Path, rel: &str, patches: &[&
     let f = crate::root::open_readable(&src.path)?;
     let mut p = Patched { base: src.path.clone(), base_off: src.off, base_len, len: base_len, edits: Vec::new() };
     for x in patches {
-        let mut have = vec![0u8; x.old.len()];
+        let mut have = vec![0u8; x.new.len()];
         p.read_at(&f, x.at, &mut have)?;
         if have == x.new {
             continue;
         }
-        ensure!(have == x.old, "{rel}+{}: unexpected bytes ({}); this is not the 27.3 {} cache", x.at, x.what, crate::fetch::BUILD);
+        ensure!(have.starts_with(x.old), "{rel}+{}: unexpected bytes ({}); this is not the 27.3 {} cache", x.at, x.what, crate::fetch::BUILD);
         p.edits.push((x.at, x.new.to_vec()));
     }
     p.edits.sort();
@@ -354,6 +358,29 @@ pub fn keyboard(dir: &Path, id: Option<&str>) -> Result<String> {
     }
 }
 
+/// Keeps the time zone ("Europe/Berlin"), country ("DE") and language ("de") chosen in the installer beside the
+/// account for root-apply, and returns what they add to the stamp of the root step. A value nobody knows is logged and
+/// left out: it is no reason to stop.
+pub fn region(dir: &Path, zone: Option<&str>, country: Option<&str>, language: Option<&str>) -> Result<String> {
+    use anathema_rootapply::region::{is_country, is_language, is_zone};
+    let file = dir.join("region");
+    let known = |what: &str, v: Option<&str>, ok: fn(&str) -> bool| match v {
+        Some(v) if ok(v) => v.to_string(),
+        Some(v) => {
+            ev::log(format!("unknown {what} {v:?}: left out"));
+            String::new()
+        }
+        None => String::new(),
+    };
+    let lines = [known("time zone", zone, is_zone), known("region", country, is_country), known("language", language, is_language)];
+    if lines.iter().all(String::is_empty) {
+        let _ = fs::remove_file(&file);
+        return Ok(String::new());
+    }
+    fs::write(&file, format!("{}\n", lines.join("\n")))?;
+    Ok(format!(" region {}", lines.join(",")))
+}
+
 /// A still picture through the wallpaper image extension: no GPU for aerials (gen_wallpaper_index.py).
 /// And Apple's "Hello" as the screen saver: an image is none, so without a choice of its own the idle screen falls back
 /// to Apple's video, which decodes on the processor for as long as nobody is there. This is what a new account starts
@@ -482,7 +509,7 @@ pub fn make(inputs: &Path, aot_dir: &Path, out: &Path, account: &Path, app: Opti
     let _ = fs::remove_dir_all(out);
     fs::create_dir_all(out)?;
     fs::create_dir_all(out.join("creds"))?;
-    for name in ["user", "fullname", "keyboard", "shd.b64", "kcpassword"] {
+    for name in ["user", "fullname", "keyboard", "region", "shd.b64", "kcpassword"] {
         if account.join(name).exists() {
             fs::copy(account.join(name), out.join("creds").join(name))?;
         }
@@ -628,7 +655,7 @@ mod tests {
         theirs.sort();
         ours.sort();
         assert_eq!(ours, theirs);
-        assert!(PATCHES.iter().all(|p| p.old.len() == p.new.len()));
+        assert!(PATCHES.iter().all(|p| p.old.len() <= p.new.len()));
     }
 
     #[test]
@@ -709,6 +736,12 @@ mod tests {
             // and one has a keyboard layout: it must reach the file the login window reads
             let layout = (!autologin).then_some("de");
             assert_eq!(keyboard(&account, layout).unwrap(), if autologin { "" } else { " keyboard de" });
+            // and a time zone, a region and a language: they must reach the files macOS reads
+            if !autologin {
+                assert_eq!(region(&account, Some("Europe/Berlin"), Some("DE"), Some("de")).unwrap(), " region Europe/Berlin,DE,de");
+            } else {
+                assert_eq!(region(&account, None, None, None).unwrap(), "");
+            }
 
             // `make` copies the account and the two apps, then stops for want of Apple's files; the rest of the
             // payload root-apply reads is made up here
@@ -766,6 +799,21 @@ mod tests {
             assert_eq!(p.get("iterations").unwrap().as_unsigned_integer(), Some(ITERATIONS as u64));
             let salt = p.get("salt").unwrap().as_data().unwrap();
             assert_eq!(p.get("entropy").unwrap().as_data().unwrap(), pbkdf2_sha512(b"correct horse", salt, ITERATIONS, 128));
+
+            let gp = tree.join("Library/Preferences/.GlobalPreferences.plist");
+            let zone = fs::read_link(tree.join("private/etc/localtime")).ok();
+            if autologin {
+                assert!(zone.is_none() && !gp.exists(), "nothing was chosen, nothing is written");
+            } else {
+                assert_eq!(zone.as_deref(), Some(Path::new("/var/db/timezone/zoneinfo/Europe/Berlin")));
+                let gp = Value::from_file(gp).unwrap();
+                let gp = gp.as_dictionary().unwrap();
+                let text = |k: &str| gp.get(k).unwrap().as_string().unwrap().to_string();
+                assert_eq!((text("AppleLocale"), text("Country")), ("de_DE".to_string(), "DE".to_string()));
+                assert_eq!(gp.get("AppleLanguages").unwrap().as_array().unwrap()[0].as_string(), Some("de-DE"));
+                assert_eq!((text("AppleTemperatureUnit"), text("AppleMeasurementUnits")), ("Celsius".to_string(), "Centimeters".to_string()));
+                assert_eq!(gp.get("AppleMetricUnits").unwrap().as_boolean(), Some(true));
+            }
 
             let hi = tree.join("Library/Preferences/com.apple.HIToolbox.plist");
             assert_eq!(hi.exists(), layout.is_some());
@@ -883,6 +931,14 @@ mod tests {
         let wrong = super::Patch { file: "", at: 5000, old: &[0, 0], new: &[1, 2], what: "test" };
         assert!(super::cache(&src, &d.join("wrong"), rel, &[&wrong]).is_err());
         assert!(super::cache_described(&src, &d.join("wrong"), rel, &[&wrong]).is_err());
+        // a patch longer than the bytes it expects (a whole function): refused when they differ, left alone when in place
+        let long = super::Patch { file: "", at: 5000, old: &[111, 118], new: &[9, 8, 7, 6, 5], what: "test" };
+        let other = super::Patch { file: "", at: 5001, old: &[111, 118], new: &[9, 8, 7, 6, 5], what: "test" };
+        super::cache(&src, &d.join("long"), rel, &[&long]).unwrap();
+        assert_eq!(std::fs::read(d.join("long")).unwrap()[4999..5006], [104, 9, 8, 7, 6, 5, 146]);
+        super::cache(&crate::inputs::Loc::whole(d.join("long")), &d.join("again"), rel, &[&long]).unwrap();
+        assert!(super::cache(&src, &d.join("wrong"), rel, &[&other]).is_err());
+        assert!(super::cache_described(&src, &d.join("wrong"), rel, &[&other]).is_err());
         // reads that start and end inside edits and inside the stock bytes
         let f = std::fs::File::open(&stock).unwrap();
         for (at, n) in [(0x2c, 9), (0, 4096), (12000, 1000), (copied.len() as u64 - 77, 77)] {

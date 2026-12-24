@@ -25,6 +25,7 @@
 #
 # What it checks before it ends, and fails on:
 #   - every file of the bundle against BUILD-INFO.txt, before use and again inside the finished initramfs
+#   - the companion app in the bundle has the version of the system this release installs
 #   - no test-runtime marker (the bundle's runtime must have its manifest)
 #   - the debug port: its code is in the installer and stays closed unless a boot parameter (anathema.debug)
 #     opens it; no command line made here has that parameter, the stick's cmdline.txt has only comment lines,
@@ -85,6 +86,10 @@ head_commit=$(git -C "$src" rev-parse HEAD)
 git -C "$src" merge-base --is-ancestor "$cut_from" "$head_commit" || { echo "pack-from-bundle.sh: the bundle was cut from $cut_from, which the checkout ($head_commit) does not contain" >&2; exit 1; }
 [ -z "$(git -C "$src" diff --name-only "$cut_from" "$head_commit" | grep -v -e '^tools/m27/gui/' -e '^tools/release/' -e '^docs/' -e '^.github/workflows/' -e '^crates/anathema-flash/' -e '^installers/')" ] || { echo "pack-from-bundle.sh: the checkout differs from the bundle's commit $cut_from in something the engine is built from" >&2; exit 1; }
 [ -f "$b/assets/rt/rt.manifest" ] || { echo "pack-from-bundle.sh: the bundle's runtime has no manifest (a test runtime)" >&2; exit 1; }
+# Releases reuse bundles, and the app in one is a built program: a new version number in the source does not reach it.
+want=$(sed -n 's/^pub const SYSTEM_VERSION: &str = "\(.*\)";$/\1/p' "$src/crates/anathema-rootapply/src/lib.rs")
+got=$(python3 -c 'import plistlib, sys; print(plistlib.load(open(sys.argv[1], "rb"))["CFBundleShortVersionString"])' "$b/assets/Anathema.app/Contents/Info.plist")
+[ -n "$want" ] && [ "$got" = "$want" ] || { echo "pack-from-bundle.sh: the bundle's Anathema.app is version $got, this release is $want: build the app again (apps/companion/make-app.sh)" >&2; exit 1; }
 echo "Anathema $release, bundle $bundlever, cut from $cut_from: $(wc -l < "$work/build-info.sha256") files match"
 
 say "our programs (static, musl) and the EFI stub, from $head_commit"
@@ -108,6 +113,8 @@ chmod 755 "$stage/ours/opt/anathema/anathema-core" "$stage/ours/opt/anathema/ass
 install -m 755 "$work/target-gui/$t/release/anathema-installer" "$stage/ours/usr/bin/anathema-installer"
 install -m 755 "$work/target-gui/$t/release/anathema-fake-core" "$stage/ours/usr/bin/anathema-fake-core"
 install -D -m 644 "$work/target-menu/x86_64-unknown-uefi/release/anathema-start-menu.efi" "$stage/ours/usr/share/anathema/start-menu.efi"
+# the start-up scripts as this checkout has them: --br-out's base system may have been built from an older one
+cp -a "$img/board/overlay/etc/anathema/." "$stage/ours/etc/anathema/"
 printf '{"release": "%s", "bundle": "%s", "engine_commit": "%s", "engine_contains": "%s"}\n' "$release" "$bundlever" "$(printf '%s' "$cut_from" | cut -c1-12)" \
 	"$cut_branch $(printf '%s' "$cut_from" | cut -c1-8), taken from bundle $bundlever as it is" > "$stage/ours/etc/anathema/versions.json"
 
@@ -139,6 +146,11 @@ for f in $NO_SOURCE; do
 done
 echo "firmware left out (GPL, no source published): $(wc -l < "$dist/firmware-left-out.txt") files (dist/firmware-left-out.txt)"
 
+say "the firmware pack"
+SOURCE_DATE_EPOCH=0 nice -n 15 mksquashfs "$stage/pack" "$dist/wifi.sqfs" -noappend -no-progress -all-root -comp xz -b 1M -processors "$jobs" > /dev/null
+# the start-up reads it off the stick and checks it (board/overlay/etc/anathema/rc)
+sha256sum "$dist/wifi.sqfs" | cut -d' ' -f1 > "$stage/ours/etc/anathema/pack.sha256"
+
 say "the initramfs"
 # Buildroot's base system, without libstdc++'s gdb helper: that file records the folder Buildroot was built in
 python3 - "$out/images/rootfs.cpio" "$work/rootfs.cpio" <<'PY'
@@ -167,8 +179,7 @@ echo "$id" > "$stage/ours/etc/anathema/image-id"
 cat "$work/rootfs.cpio" "$stage/ours.cpio" | nice -n 15 zstd -19 -T"$jobs" -q -f -o "$dist/initramfs.img"
 cp "$out/images/bzImage" "$dist/vmlinuz"
 
-say "the firmware pack, the EFI programs, the USB stick image"
-nice -n 15 mksquashfs "$stage/pack" "$dist/wifi.sqfs" -noappend -no-progress -all-root -comp xz -b 1M -processors "$jobs" > /dev/null
+say "the EFI programs, the USB stick image"
 python3 "$img/mkefi.py" --stub "$work/target-stub/x86_64-unknown-uefi/release/anathema-stub.efi" --kernel "$dist/vmlinuz" \
 	--initrd "$dist/initramfs.img" --cmdline "quiet loglevel=3 vt.global_cursor_default=0 console=tty0 " --out "$dist/anathema-installer.efi"
 python3 "$img/mkefi.py" --in "$dist/anathema-installer.efi" --out "$dist/anathema-installer-safe.efi" \

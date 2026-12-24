@@ -1025,3 +1025,8 @@ System/Applications/Music.app/Contents/MacOS/Music
 sbin/launchd
 System/Cryptexes/App/usr/libexec/PasswordBreachAgent
 System/Cryptexes/App/usr/libexec/com.apple.Safari.History
+# other names of a file listed above (hard links on Apple's volume): translating one name leaves the others arm64 only
+System/Applications/Phone.app/Contents/PlugIns/FaceTimeMacHelper.bundle/Contents/MacOS/FaceTimeMacHelper
+System/Library/CoreServices/MacInCallService.app/Contents/PlugIns/FaceTimeMacHelper.bundle/Contents/MacOS/FaceTimeMacHelper
+System/Applications/Phone.app/Contents/PlugIns/RemotePeoplePicker.appex/Contents/MacOS/RemotePeoplePicker
+usr/sbin/quotaon

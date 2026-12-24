@@ -391,6 +391,8 @@ def install(a, out):
         if asked.get("serial") != "ANATHEMAE2E01":
             raise SystemExit(f"the erase question is not about the target: {asked}")
         d.click("Erase and install")
+        d.wait(test=lambda s: s["ui"]["screen"] == "Region")
+        d.click("Next")
         d.wait(test=lambda s: s["ui"]["screen"] == "Account")
         d.click("Full name"); d.type("Ada Lovelace")
         d.click("Password"); d.type(password)

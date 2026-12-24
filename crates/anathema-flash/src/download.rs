@@ -416,6 +416,8 @@ mod tests {
             ("windows", include_str!("../../../installers/windows/App/Anathema.App.csproj"), format!("<Version>{v}</Version>")),
             ("windows build", include_str!("../../../installers/windows/build.ps1"), format!("[string]$Version = \"{v}\"")),
             ("the installed system (pipeline)", include_str!("../../../tools/m27/r273/pipeline/45-companion.sh"), format!("SYSTEM_VERSION:={system}}}")),
+            // written by apps/companion/generate-xcodeproj.py, which reads SYSTEM_VERSION
+            ("the companion app", include_str!("../../../apps/companion/Anathema.xcodeproj/project.pbxproj"), format!("MARKETING_VERSION = {system};")),
             ("image", include_str!("../../../tools/m27/gui/installer/Cargo.toml"), format!("version = \"{v}\"")),
             ("image loader", include_str!("../../../tools/m27/gui/stub/Cargo.toml"), format!("version = \"{v}\"")),
         ] {

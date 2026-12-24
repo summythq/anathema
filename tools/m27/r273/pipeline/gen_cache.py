@@ -44,6 +44,7 @@ SPD = '/System/Library/PrivateFrameworks/SpotlightDaemon.framework/Versions/A/Sp
 DISPLAY_STATE = '__ZL32get_current_display_system_statev'
 EXF = '/System/Library/Frameworks/ExtensionFoundation.framework/Versions/A/ExtensionFoundation'
 PKIT = '/System/Library/PrivateFrameworks/PlugInKit.framework/Versions/A/PlugInKit'
+ASI = '/System/Library/PrivateFrameworks/AppleSystemInfo.framework/Versions/A/AppleSystemInfo'
 ROI = '__ZN2CA3OGL18prepare_layers_roiERNS0_8RendererEPNS0_5LayerERKNS0_6GstateEPS4_'
 
 # (image, function, offset in it, old hex, new hex, what) -- INSTALLER_INVENTORY.md section 3 / tools/m27/cache273.md
@@ -81,6 +82,12 @@ PATCHES = [
      'bf04000000e87ce5fdff4889c7e8c27a01004989c64889c7be10000000e8f47a010084c00f856b0100004c89f7ff15231af4274531e4eb14',
      'e8916452eb99b604974c8db5d0fbffff4c89f6e8287752eb91e31848b82f53797374656d2f493906410f94c441807e085675034531e4eb14',
      'fix273pk PlugInKit /System extension without a sandbox container accepted'),
+    # AppleSystemInfo names an x86 processor from a table of the chips Apple sold, any other reads "Unknown". The whole
+    # function is replaced by cpuname.c (cpuname.bin, its two calls pointed at 26C62's cache), 547 bytes in the 549 it had.
+    # test_cpuname.py runs those bytes and checks that they are the ones below.
+    (ASI, '_CopyCPUKind', 0x0, '554889e54157415641554154534883ec184189fd488b059d',
+     '5541574156534881ecb80000004c8d7c244849c7073f00000048b86d6163686465702e488dbc249000000048890748b86370752e6272616e4889470848b8645f737472696e674889471048c747180000000031db4c8d7424504c89f64c89fa31c94531c0e8c91c000085c00f95c1498b074883f8400f93c208ca0f8552010000c6440450004889e0410fb60e83f92874424863d385c90f849300000083f9400f848a00000080f977400f94c685db400f95c74020f74080ff017550807c02ff207559410fb6760183fe2f746383fe69745eeb48410fb6560183ca2083fa74740583fa72753641807e0229740741807e032975284c89f141807e010074094c8d710180392975ed4989ceeb1880f920750b85db7417807c02ff2074084863d3ffc3880c1449ffc6e95dffffff31dbebf4ffc34889d04883e801720effcb807c14ff204889c274eeeb0231db4989e6ba204350554c89f789dee8870000008d6bfc85c00f44eb48ba6f636573736f72004c89f789eee86b00000085c0743683c5f64889e748ba2d436f726500000089eee85000000085c0741b4863cd6aff5d4889c84883e801720c807c0cff204889c175f089c585ed7e1a89e8c60404004889e631ffba00010008e88f1a00004889c3eb0231db4889d84881c4b80000005b415e415f5dc34889d14889d048c1e83848c1e2084885c074ed89f26a015e4885c9742031c085d27e19440fbe4417ff48ffca4989c949c1f93848c1e1084539c174dcc389f0c3',
+     'fix273cn AppleSystemInfo processor name from the processor'),
 ]
 
 
@@ -184,13 +191,14 @@ def main():
         with open(dst + '.tmp', 'r+b') as f:
             for off, old, new, what in todo.get(rel, []):
                 f.seek(off)
-                have = f.read(len(old) // 2).hex()
+                # new may be longer than old, which then says how the replaced function begins
+                have = f.read(len(new) // 2).hex()
                 if have == new:
                     # rebuilding from an earlier payload cache (the host may have moved past 26C62): already there
                     print(f'already {rel}+{off} {what}')
                     continue
-                if have != old:
-                    sys.exit(f'{rel}+{off}: expected {old}, found {have} ({what}); not the code this patch was made for')
+                if not have.startswith(old):
+                    sys.exit(f'{rel}+{off}: expected {old}, found {have[:len(old)]} ({what}); not the code this patch was made for')
                 f.seek(off)
                 f.write(bytes.fromhex(new))
                 print(f'patched {rel}+{off} {old}->{new} {what}')

@@ -30,7 +30,13 @@ jobs:
           toolchain: "1.99.1"
           targets: x86_64-unknown-uefi
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-      - run: cargo build --release -p anathema-xboot --target x86_64-unknown-uefi
+      - run: tools/build-loader.sh --locked
+      - name: A second build, from another folder, is the same file
+        run: |
+          set -euo pipefail
+          git clone -q . "$RUNNER_TEMP/again"
+          CARGO_TARGET_DIR="$RUNNER_TEMP/again-target" "$RUNNER_TEMP/again/tools/build-loader.sh" --locked
+          cmp target/x86_64-unknown-uefi/release/anathema-xboot.efi "$RUNNER_TEMP/again-target/x86_64-unknown-uefi/release/anathema-xboot.efi"
       - name: The update helper recognises this loader
         run: ANATHEMA_LOADER_EFI="$PWD/target/x86_64-unknown-uefi/release/anathema-xboot.efi" cargo test --locked -p anathema-xboot --test update_fallback built_loader
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -88,7 +94,7 @@ jobs:
           workspaces: tools/m27/gui
       - run: cargo test --locked --manifest-path tools/m27/gui/Cargo.toml
       - name: Scripts parse
-        run: python3 tools/m27/gui/test_e2e.py && python3 tools/m27/gui/image/test_mkimage.py && python3 -m py_compile tools/m27/gui/e2e.py tools/m27/gui/image/mkefi.py tools/m27/gui/image/mkimage.py tools/m27/gui/image/board/firmware.py && python3 -c "import ast,sys; ast.parse(open('tools/m27/gui/anathema-installer-debug').read())"
+        run: python3 tools/m27/gui/test_e2e.py && python3 tools/m27/gui/image/test_mkimage.py && python3 tools/m27/gui/image/test_mkefi.py && python3 -m py_compile tools/m27/gui/e2e.py tools/m27/gui/image/mkefi.py tools/m27/gui/image/mkimage.py tools/m27/gui/image/board/firmware.py && python3 -c "import ast,sys; ast.parse(open('tools/m27/gui/anathema-installer-debug').read())"
 
   m27aot:
     # m27aot is a workspace of its own (tools/m27/aot): the workspace jobs above never build or test it
@@ -337,6 +343,8 @@ jobs:
           exit "$fail"
       - name: Target KDK preflight
         run: bash tools/m27/r273/pipeline/test-kdk.sh
+      - name: Secure Boot texts name the BitLocker key first
+        run: python3 -B tools/test_secure_boot_texts.py
       - name: Boot log comparison
         run: python3 -B tools/test_boot_compare.py
       - name: Which parts the Mac workflow runs

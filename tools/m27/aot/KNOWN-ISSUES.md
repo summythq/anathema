@@ -102,6 +102,7 @@ pointer to a struct the caller filled in looks the same, and most hits are that.
 
 | What | Where | Test |
 |---|---|---|
+| A String (or other 16 bytes) that a Swift callee loads in one vector move filled only one stack slot in `gen_swiftpk.py`: the second word was copied from the wrong arm64 word. 19 functions in 16 programs (Reminders' window stayed blank) | branch `agent/reminders-phone` | `tests/gen_swiftpk_test.py`, `bridge::tests::swift_pk`, `tests/swift_pk_test.swift` |
 | C++ and Objective-C exceptions ended the process | #119 | `eh_test.mm` |
 | `va_list` for all 119 SDK functions that take one | #119 | `valist_test.c`, `simple_valist_test.c` |
 | by-value structs for mds (`SIOpenIndex`, `SIUserCtxCreate`, `MDPlist*`), TCC, `sandbox_check*` | #119 | `sandbox_check_test.c` |

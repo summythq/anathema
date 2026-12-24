@@ -755,6 +755,9 @@ pub fn menu_bar(t: &mut Tree) -> Result<()> {
     // it needs Apple's repair frameworks, which no x86 cache has, and called a NULL import at every login
     t.say("== mobilerepaird off for every account");
     t.off(&format!("{LA}/com.apple.mobilerepaird.plist"))?;
+    // the same with SPMirrorEntities (Find My): it called a NULL import at every start, and launchd kept starting it
+    t.say("== searchpartyuseragent off for every account");
+    t.off(&format!("{LA}/com.apple.icloud.searchpartyuseragent.plist"))?;
     // A PC's Linux or Windows disks raise "The disk you attached was not readable" at every login, and the alert
     // takes SkyLight's secure cursor assertion (fix273cs). Only that alert goes: eject and repair notices stay.
     t.say("== fix273du: no 'disk not readable' alert");
@@ -917,6 +920,13 @@ pub fn apply(t: &mut Tree, cfg: &Cfg, now: f64) -> Result<()> {
     }
     t.defaults_write(su, "CatalogURL", Value::Str("http://127.0.0.1:9/m27-updates-disabled".into()), 0o644)?;
     t.defaults_write("Library/Preferences/com.apple.commerce.plist", "AutoUpdate", Value::Bool(false), 0o644)?;
+    // as root-apply: the Software Update page says where updates come from (breaks that file's resource seal)
+    let su_text = anathema_rootapply::SOFTWARE_UPDATE_STRINGS;
+    if t.exists(su_text) {
+        if let Some(out) = anathema_rootapply::software_update_strings(&fs::read(t.p(su_text))?)? {
+            t.put(su_text, &out, 0o644)?;
+        }
+    }
     // modelmanagerd as in guest/apply.sh: its m27aot build segfaults in ModelManagerServices on every start (C4),
     // launchd respawns it on demand, 20+ crash reports per boot
     for j in ["com.apple.softwareupdated", "com.apple.mobile.softwareupdated", "com.apple.softwareupdate_firstrun_tasks", "com.apple.modelmanagerd"] {
@@ -1344,9 +1354,12 @@ mod tests {
         t.put(&siri, b"x", 0o644).unwrap();
         let repair = format!("{LA}/com.apple.mobilerepaird.plist");
         t.put(&repair, b"x", 0o644).unwrap();
+        let find_my = format!("{LA}/com.apple.icloud.searchpartyuseragent.plist");
+        t.put(&find_my, b"x", 0o644).unwrap();
         menu_bar(&mut t).unwrap();
         assert!(!t.exists(&cmf) && t.exists(&format!("{cmf}.off")));
         assert!(!t.exists(&repair) && t.exists(&format!("{repair}.off")));
+        assert!(!t.exists(&find_my) && t.exists(&format!("{find_my}.off")));
         // MenuBarAgent draws the menu bar: its feature flags stay Apple's
         assert!(!t.exists("Library/Preferences/FeatureFlags/Domain/MenuBar.plist"));
         let (sb, sb_bin) = t.read_plist("Library/Preferences/FeatureFlags/Domain/FuseBoard.plist").unwrap();

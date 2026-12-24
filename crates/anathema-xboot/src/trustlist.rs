@@ -87,8 +87,10 @@ pub fn stop_message(fault: Fault) -> String {
          There is no whole earlier copy on this disk's EFI partition to go back to.\n\
          After a system update: restart the computer. After {} starts that do not reach macOS the update is undone.\n\
          Otherwise the disk may be failing, or something changed the file. To start macOS again, put a good copy of this \
-         installation's own \\anathema\\xkc.bin back on the EFI partition (from a backup), or start from the install \
-         stick.{on_purpose}",
+         installation's own \\anathema\\xkc.bin back on the EFI partition (from a backup).\n\
+         Get help first: anathema.summyt.net/help\n\
+         Only if nothing else helps, start from the install stick and install again. That erases the drive you choose, with \
+         your files on it.{on_purpose}",
         crate::update::MAX_TRIES
     )
 }

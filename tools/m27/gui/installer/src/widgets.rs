@@ -156,6 +156,20 @@ pub fn link(ui: &mut Ui, label: &str) -> Response {
     link_styled(ui, label, true, true)
 }
 
+/// One line of a list to choose from: 34 px, the chosen one marked.
+pub fn row(ui: &mut Ui, label: &str, selected: bool) -> Response {
+    let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click());
+    register(ui, "row", label, rect, true, r.has_focus());
+    if selected || r.hovered() || r.has_focus() {
+        ui.painter().rect_filled(rect, 0, PALE);
+    }
+    ui.painter().text(pos2(rect.min.x + S12, rect.center().y - 1.0), egui::Align2::LEFT_CENTER, label, font(if selected { Type::SysBodyBold } else { Type::SysBody }), INK);
+    if selected {
+        ui.painter().text(pos2(rect.max.x - S16, rect.center().y - 1.0), egui::Align2::RIGHT_CENTER, "Selected", font(Type::SysLabelBold), INK);
+    }
+    r
+}
+
 /// A line of status text that is painted, not a control: listed for tests and the debug port all the same.
 pub fn status(ui: &Ui, text: &str, rect: Rect) {
     register(ui, "status", text, rect, false, false);

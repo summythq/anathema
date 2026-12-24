@@ -192,6 +192,8 @@ def main():
                     s.send(PASSWORD + "\r")
                     s.expect(r"Repeat password > ")
                     s.send(PASSWORD + "\r")
+                    s.expect(r"Time zone for macOS")
+                    s.send("Europe/Berlin\r")
                     s.expect(r"Size \(Enter for standard\) > ")
                     s.send(os.getenv("MACOS_SIZE", "") + "\r")
                     m = s.expect(r"Type (ERASE \S+ \S+|INSTALL BESIDE \S+ \S+) to begin > ")

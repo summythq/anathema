@@ -84,7 +84,8 @@ Erase warning (M27Installer's wording):
 
 Sizes are decimal (1 GB = 10^9 bytes).
 
-Next steps: boot the PC's firmware setup (Del or F2) and set UEFI boot, Secure Boot off, CSM off. SATA mode: AHCI,
+Next steps: if Windows on the PC uses BitLocker, save its recovery key first (Windows can ask for it afterwards). Then
+boot the PC's firmware setup (Del or F2) and set UEFI boot, Secure Boot off, CSM off. SATA mode: AHCI,
 except Intel RAID mode, which works as it is (if `check` marked a storage item `unsupported`, say to switch to
 AHCI). Open the boot menu (F12 Dell/Lenovo, F11 MSI/ASRock, F8 ASUS, F9 HP) and pick the stick. If it fails: plug
 the stick back into this computer, make the report, and post the zip in #hardware-reports on the Discord.
