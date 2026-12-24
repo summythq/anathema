@@ -6,6 +6,8 @@
 #![allow(dead_code)]
 #[path = "../../../gui/installer/src/bootmove.rs"]
 mod bootmove;
+#[path = "../../../gui/installer/src/bootplan.rs"]
+mod bootplan;
 #[path = "../../../gui/installer/src/efi.rs"]
 mod efi;
 mod gpt {
