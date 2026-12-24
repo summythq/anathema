@@ -36,13 +36,29 @@ if grep -q 'anathema\.boot=fs' /proc/cmdline; then
 		done
 		n=$((n + 1)); sleep 0.25
 	done
-	if [ -f $media/anathema/wifi.sqfs ]; then
+	# The pack is read off the stick here, later than everything else, so it has a sum of its own. A read that comes
+	# wrong is made once more, past the caches. Then the page about the stick takes the installer's place
+	# (run-installer). A stick that was not found at all is not judged here: that may as well be a missing driver.
+	dev=$(awk -v m=$media '$2 == m {print $1; exit}' /proc/mounts)
+	pack_read() {
+		cp $media/anathema/wifi.sqfs /run/anathema/wifi.sqfs || return 1
+		[ ! -f /etc/anathema/pack.sha256 ] || [ "$(sha256sum /run/anathema/wifi.sqfs | cut -d' ' -f1)" = "$(cat /etc/anathema/pack.sha256)" ]
+	}
+	good=
+	if [ -n "$dev" ] && { [ -f /etc/anathema/pack.sha256 ] || [ -f $media/anathema/wifi.sqfs ]; }; then
+		if pack_read; then
+			good=1
+		else
+			say "the firmware pack came off the stick wrong: reading it once more"
+			umount $media && echo 3 > /proc/sys/vm/drop_caches && mount -t vfat -o ro,nodev,nosuid,noexec "$dev" $media && pack_read && good=1
+			[ -n "$good" ] || { say "the firmware pack cannot be read"; : > /run/anathema/stick-unreadable; }
+		fi
 		# into RAM, so the firmware does not hold the stick. A stick with a copy of macOS is still read during the
 		# installation: it stays in until that has been copied
-		if cp $media/anathema/wifi.sqfs /run/anathema/wifi.sqfs && mount -t squashfs -o loop,ro /run/anathema/wifi.sqfs /run/anathema/fw; then
+		if [ -n "$good" ] && mount -t squashfs -o loop,ro /run/anathema/wifi.sqfs /run/anathema/fw; then
 			echo -n /run/anathema/fw/lib/firmware > /sys/module/firmware_class/parameters/path
 			say "firmware pack mounted: $(du -sh /run/anathema/wifi.sqfs | cut -f1) (boot medium: $(cat /run/anathema/boot-disk 2>/dev/null))"
-		else
+		elif [ -n "$good" ]; then
 			say "the firmware pack could not be mounted"
 		fi
 	else

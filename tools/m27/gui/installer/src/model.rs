@@ -805,6 +805,7 @@ pub struct Account {
     pub user: String,
     pub password: String,
     pub keyboard: String,
+    pub region: crate::region::RegionChoice,
 }
 
 // ---- installation ----------------------------------------------------------------------------------------
@@ -966,6 +967,8 @@ pub struct State {
     pub licence: Licence,
     pub disks: Vec<Disk>,
     pub disks_loaded: bool,
+    /// the time zone another system on this PC is set to, as that system names it
+    pub other_zone: Option<String>,
     pub install: Install,
     pub translator: Translator,
     pub versions: Versions,
@@ -979,7 +982,7 @@ pub struct State {
 
 impl Default for State {
     fn default() -> Self {
-        State { start_over: StartOver::Idle, boot_move: BootMove::Idle, other: OtherSystem::Looking, vendor: String::new(), written: vec![], net: NetState::default(), hw: HwCheck::default(), licence: Licence::Idle, disks: vec![], disks_loaded: false, install: Install::default(), translator: Translator::default(), versions: Versions::default(), media: None, log: Log::default(), events: VecDeque::new(), next_event: 0 }
+        State { start_over: StartOver::Idle, boot_move: BootMove::Idle, other: OtherSystem::Looking, vendor: String::new(), written: vec![], net: NetState::default(), hw: HwCheck::default(), licence: Licence::Idle, disks: vec![], disks_loaded: false, other_zone: None, install: Install::default(), translator: Translator::default(), versions: Versions::default(), media: None, log: Log::default(), events: VecDeque::new(), next_event: 0 }
     }
 }
 

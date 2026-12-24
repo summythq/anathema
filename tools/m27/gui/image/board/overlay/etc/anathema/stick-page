@@ -1,0 +1,35 @@
+#!/bin/sh
+# The page for files that cannot be read (the same words as the EFI program's, stub/src/efi.rs). On the screen,
+# with nothing but the shell: the installer may be what is damaged.
+export PATH=/sbin:/usr/sbin:/bin:/usr/bin
+echo "the page about an unreadable stick is shown" >>/run/anathema/boot.log
+echo 1 > /proc/sys/kernel/printk
+command -v chvt >/dev/null && chvt 1
+exec </dev/tty1 >/dev/tty1 2>&1
+# clear, and keep the screen from blanking while somebody reads
+printf '\033[2J\033[H\033[9;0]'
+if grep -q 'anathema\.boot=net' /proc/cmdline; then
+	cat <<'END'
+
+  The installer did not arrive whole over the network.
+
+  1. Restart and try again.
+  2. If that does not help, start the installer from a USB stick.
+END
+else
+	cat <<'END'
+
+  This USB stick could not be read.
+
+  Part of the installer on it is damaged.
+
+  1. Plug the stick into another USB port and try again.
+  2. If that does not help, write the installer to another USB stick.
+END
+fi
+printf '\n  Press Enter to restart.\n'
+# throw away what was typed before the page was there
+while read -r -t 1 _; do :; done
+read -r _
+sync
+reboot -f

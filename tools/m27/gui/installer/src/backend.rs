@@ -253,7 +253,15 @@ fn run(sh: &Arc<Shared>, cmd: Cmd) {
         Cmd::LicenceFetch => guarded(&sh.busy_licence, || licence_fetch(sh)),
         Cmd::Disks => {
             let d = sh.platform.disks();
+            // asked before the lists are shown: once a drive is chosen it may be erased, and the answer with it
+            let zone = sh.platform.other_time_zone(&d);
+            if let Some(z) = &zone {
+                sh.log("info", format!("another system on this PC is set to the time zone {z:?}"));
+            }
             sh.set(|s| {
+                if zone.is_some() {
+                    s.other_zone = zone;
+                }
                 s.disks = d;
                 s.disks_loaded = true;
             });
@@ -1326,6 +1334,11 @@ fn install_steps(run: &Run, disk: &Disk, resume: bool) -> Result<(), String> {
     }
     if !account.keyboard.is_empty() {
         build.extend(["--keyboard".to_string(), account.keyboard.clone()]);
+    }
+    for (flag, value) in [("--timezone", &account.region.zone), ("--region", &account.region.country), ("--language", &account.region.language)] {
+        if !value.is_empty() {
+            build.extend([flag.to_string(), value.clone()]);
+        }
     }
     run.core_patiently(build, Some(&account.password), "unpack").map_err(|()| {
         sh.state.lock().unwrap().install.stages.iter().find(|s| s.state == StageState::Active).map(|s| s.id.to_string()).unwrap_or_else(|| "build".into())

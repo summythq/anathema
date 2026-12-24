@@ -12,3 +12,20 @@ public func pkcall(_ a: Int, _ b: Int, _ c: Int, _ d: Int, _ e: Int, _ f: Int, _
     print("q r", q, r)
     return "\(a) \(b) \(c) \(d) \(e) \(f) \(g) \(h) \(x) \(y) \(z) \(w) \(s) \(q) \(r)"
 }
+
+// A String in x0/x1 and a String? on the stack behind two packed Bools. The callee copies the one on the stack into its
+// first field with a single 16-byte load on x86_64 (movaps), which gen_swiftpk.py once counted as 8 bytes: the second
+// word then came from the wrong arm64 stack word.
+public struct PKRow {
+    public let name: String?
+    public let title: String
+    public let x: Bool, y: Bool, z: Bool
+    public init(_ title: String, _ a: Int, _ b: Int, _ c: Int, _ d: Int, _ e: Int, _ f: Int,
+                _ x: Bool, _ y: Bool, _ name: String?, _ z: Bool) {
+        self.name = name
+        self.title = title
+        self.x = x
+        self.y = y
+        self.z = z
+    }
+}

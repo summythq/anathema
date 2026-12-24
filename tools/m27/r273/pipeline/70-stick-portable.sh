@@ -467,7 +467,7 @@ if [ -n "$LOADER" ]; then
   cp "$LOADER" "$S/BOOTX64.EFI"
 else
   log "anathema-xboot loader"
-  (cd "$REPO" && CARGO_TARGET_DIR="$S/target" cargo build --release --locked --target x86_64-unknown-uefi -p anathema-xboot) >"$S/loader_build.log" 2>&1 \
+  CARGO_TARGET_DIR="$S/target" "$REPO/tools/build-loader.sh" --locked >"$S/loader_build.log" 2>&1 \
     || { tail -20 "$S/loader_build.log" >&2; die "loader build failed (log: $S/loader_build.log)"; }
   cp "$S/target/x86_64-unknown-uefi/release/anathema-xboot.efi" "$S/BOOTX64.EFI"
 fi

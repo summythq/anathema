@@ -16,6 +16,7 @@ pub enum Screen {
     ThisPc,
     Licence,
     Disk,
+    Region,
     Account,
     Install,
     Done,
@@ -23,12 +24,13 @@ pub enum Screen {
 
 impl Screen {
     /// The names in the sidebar and the title bar.
-    pub const STEPS: [(Screen, &'static str); 8] = [
+    pub const STEPS: [(Screen, &'static str); 9] = [
         (Screen::Welcome, "Welcome"),
         (Screen::Network, "Network"),
         (Screen::ThisPc, "Check this PC"),
         (Screen::Licence, "License"),
         (Screen::Disk, "Choose a drive"),
+        (Screen::Region, "Region"),
         (Screen::Account, "Account"),
         (Screen::Install, "Install"),
         (Screen::Done, "Done"),
@@ -46,6 +48,8 @@ pub const CONFIRM_FIELD: &str = "Type “delete” to go on";
 pub enum Dialog {
     None,
     Keyboard,
+    /// the time zone, region or language list
+    Pick(Pick),
     Limits,
     About,
     Disagree,
@@ -67,6 +71,13 @@ pub enum Dialog {
     Size,
     Stop,
     Power,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Pick {
+    Zone,
+    Country,
+    Language,
 }
 
 /// What a control in the footer does.
@@ -157,6 +168,7 @@ pub struct Snap {
     pub start_over: StartOver,
     pub boot_move: BootMove,
     pub other: OtherSystem,
+    pub other_zone: Option<String>,
     pub vendor: String,
     pub written: Vec<DriveKey>,
     pub media: Option<std::path::PathBuf>,
@@ -196,6 +208,13 @@ pub struct App {
     // welcome
     pub(crate) kb_filter: String,
     pub(crate) kb_test: String,
+    // region: what was chosen by hand; anything not chosen follows the guess
+    pub zone_chosen: Option<&'static str>,
+    pub country_chosen: Option<&'static str>,
+    pub language_chosen: Option<&'static str>,
+    pub(crate) pick_filter: String,
+    /// the row the arrow keys are on, once they were used
+    pub(crate) pick_at: Option<usize>,
     // network
     pub(crate) net_view: NetView,
     pub(crate) net_change: bool,
@@ -276,6 +295,11 @@ impl App {
             last_widgets: vec![],
             kb_filter: String::new(),
             kb_test: String::new(),
+            zone_chosen: None,
+            country_chosen: None,
+            language_chosen: None,
+            pick_filter: String::new(),
+            pick_at: None,
             net_view: NetView::Main,
             net_change: false,
             manual: Ipv4 { mask: "255.255.255.0".into(), ..Ipv4::default() },
@@ -352,7 +376,8 @@ impl App {
             Screen::Network => self.go(self.after_network(Screen::ThisPc)),
             Screen::ThisPc => self.go(Screen::Licence),
             Screen::Licence => self.go(Screen::Disk),
-            Screen::Disk => self.go(Screen::Account),
+            Screen::Disk => self.go(Screen::Region),
+            Screen::Region => self.go(Screen::Account),
             Screen::Account => self.go(Screen::Install),
             Screen::Install => self.go(Screen::Done),
             Screen::Done => {}
@@ -373,6 +398,7 @@ impl App {
                 return;
             }
             Screen::Disk => Screen::Licence,
+            Screen::Account => Screen::Region,
             _ => return,
         };
         self.net_waiting = false;
@@ -929,6 +955,7 @@ impl App {
             Dialog::None => {}
             Dialog::Keyboard => self.keyboard_dialog(ctx, escape),
             Dialog::Room(d) => self.room_dialog(ctx, escape, &d),
+            Dialog::Pick(what) => self.pick_dialog(ctx, what, escape),
             Dialog::Limits => {
                 let mut close = escape;
                 let limits = self.snap.hw.limitations.clone();
@@ -1085,7 +1112,7 @@ impl App {
                     let macos = self.chosen_layout().map(|l| l.macos);
                     self.backend.send(Cmd::InstallStart { disk: *disk, licence_sha256: sha, macos, place: Place::Whole });
                     self.dialog = Dialog::None;
-                    self.go(Screen::Account);
+                    self.go(Screen::Region);
                 } else if close {
                     self.dialog = Dialog::None;
                 }
@@ -1153,7 +1180,7 @@ impl App {
                     let macos = layout.map(|l| l.macos);
                     self.backend.send(Cmd::InstallStart { disk: *disk, licence_sha256: sha, macos, place: Place::Beside(region) });
                     self.dialog = Dialog::None;
-                    self.go(Screen::Account);
+                    self.go(Screen::Region);
                 } else if close {
                     self.dialog = Dialog::None;
                 }
@@ -1437,7 +1464,7 @@ impl App {
             self.focus_request = Some(match self.dialog {
                 Dialog::Disagree => "Read it again",
                 Dialog::Stop => "Keep installing",
-                Dialog::Keyboard => "Search",
+                Dialog::Keyboard | Dialog::Pick(_) => "Search",
                 Dialog::Limits | Dialog::About | Dialog::Room(_) => "Close",
                 Dialog::Size => "Done",
                 Dialog::StartOver(_) if self.start_over_asked => "Close",
@@ -1508,7 +1535,7 @@ pub fn bullet(ui: &mut Ui, s: &str) {
 }
 
 pub fn snapshot(b: &Backend) -> Snap {
-    b.state(|s| Snap { net: s.net.clone(), hw: s.hw.clone(), licence: s.licence.clone(), disks: s.disks.clone(), disks_loaded: s.disks_loaded, install: s.install.clone(), versions: s.versions.clone(), translator: s.translator.clone(), start_over: s.start_over.clone(), boot_move: s.boot_move.clone(), other: s.other.clone(), vendor: s.vendor.clone(), written: s.written.clone(), media: s.media.clone() })
+    b.state(|s| Snap { net: s.net.clone(), hw: s.hw.clone(), licence: s.licence.clone(), disks: s.disks.clone(), disks_loaded: s.disks_loaded, install: s.install.clone(), versions: s.versions.clone(), translator: s.translator.clone(), start_over: s.start_over.clone(), boot_move: s.boot_move.clone(), other: s.other.clone(), other_zone: s.other_zone.clone(), vendor: s.vendor.clone(), written: s.written.clone(), media: s.media.clone() })
 }
 
 /// The first letter as a capital, for a phrase that starts a line.

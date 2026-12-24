@@ -2,6 +2,7 @@
 //! macOS root tree as an unprivileged user and records the ownership a root run would have produced in a manifest.
 
 mod pl;
+pub mod region;
 pub mod tree;
 
 use anyhow::{bail, Context, Result};
@@ -217,6 +218,11 @@ pub fn apply(t: Tree, payload: &Path, dslocal: Option<&Path>, move_cache: bool, 
     let real = fs::read_to_string(payload.join("creds/fullname")).unwrap_or_default().trim().to_string();
     // optional: the keyboard layout chosen in the installer ("de")
     let keyboard = fs::read_to_string(payload.join("creds/keyboard")).unwrap_or_default().trim().to_string();
+    // optional: time zone, country and language chosen in the installer, a line each (region.rs)
+    let region = fs::read_to_string(payload.join("creds/region")).unwrap_or_default();
+    let mut lines = region.lines().map(str::trim).chain(std::iter::repeat(""));
+    let (z, c, l) = (lines.next().unwrap_or(""), lines.next().unwrap_or(""), lines.next().unwrap_or(""));
+    let region = region::choice(z, c, l);
     let mut a = Applier {
         t,
         pay: payload.to_path_buf(),
@@ -224,6 +230,7 @@ pub fn apply(t: Tree, payload: &Path, dslocal: Option<&Path>, move_cache: bool, 
         u,
         real,
         keyboard,
+        region,
         n: "/private/var/db/dslocal/nodes/Default".to_string(),
         ld: "/System/Library/LaunchDaemons".to_string(),
         la: "/System/Library/LaunchAgents".to_string(),
@@ -242,6 +249,7 @@ struct Applier {
     u: String,
     real: String,
     keyboard: String,
+    region: region::Choice,
     uh: String,
     n: String,
     ld: String,
@@ -701,6 +709,21 @@ impl Applier {
             self.defaults(hi, "AppleSelectedInputSources", list)?;
             self.t.chmod(&format!("{hi}.plist"), 0o644);
             self.t.chown(&format!("{hi}.plist"), 0, 0);
+        }
+
+        // Setup Assistant never asks, so without this macOS has the installer image's zone and U.S. formats
+        if let Some(zone) = self.region.zone.clone() {
+            say(&format!("== time zone: {zone}"));
+            self.t.symlink("/private/etc/localtime", &format!("/var/db/timezone/zoneinfo/{zone}"))?;
+        }
+        if let Some((language, country)) = self.region.locale.clone() {
+            say(&format!("== language and region: {}", region::locale(&language, &country)));
+            let gp = "/Library/Preferences/.GlobalPreferences";
+            for (key, value) in region::preferences(&language, &country) {
+                self.defaults(gp, key, value)?;
+            }
+            self.t.chmod(&format!("{gp}.plist"), 0o644);
+            self.t.chown(&format!("{gp}.plist"), 0, 0);
         }
 
         say("== fix93/fix273f/fix273g: UserAccountUpdater plugins that never return");

@@ -201,6 +201,11 @@ pub trait Platform: Send + Sync {
         None
     }
 
+    /// The time zone another system on one of these drives is set to, as it names it. Only looks, changes nothing.
+    fn other_time_zone(&self, _disks: &[Disk]) -> Option<String> {
+        None
+    }
+
     /// Another system that will still be there after installing to `disk` at `place`, found by its loader file.
     fn other_system(&self, _disk: &Disk, _place: &Place) -> OtherSystem {
         OtherSystem::None

@@ -1,0 +1,39 @@
+# the languages macOS 27 is in: the tag it keeps in AppleLanguages (without the region), the name shown, the locale's language
+ar	Arabic	ar
+bg	Bulgarian	bg
+ca	Catalan (català)	ca
+zh-Hans	Chinese, Simplified	zh
+zh-Hant	Chinese, Traditional	zh
+hr	Croatian (hrvatski)	hr
+cs	Czech (čeština)	cs
+da	Danish (dansk)	da
+nl	Dutch (Nederlands)	nl
+en	English	en
+fi	Finnish (suomi)	fi
+fr	French (français)	fr
+de	German (Deutsch)	de
+el	Greek	el
+he	Hebrew	he
+hi	Hindi	hi
+hu	Hungarian (magyar)	hu
+id	Indonesian	id
+it	Italian (italiano)	it
+ja	Japanese	ja
+kk	Kazakh	kk
+ko	Korean	ko
+lt	Lithuanian (lietuvių)	lt
+ms	Malay	ms
+nb	Norwegian (norsk)	nb
+pl	Polish (polski)	pl
+pt-BR	Portuguese, Brazil (português)	pt
+pt-PT	Portuguese, Portugal (português)	pt
+ro	Romanian (română)	ro
+ru	Russian	ru
+sk	Slovak (slovenčina)	sk
+sl	Slovenian (slovenščina)	sl
+es	Spanish (español)	es
+sv	Swedish (svenska)	sv
+th	Thai	th
+tr	Turkish (Türkçe)	tr
+uk	Ukrainian	uk
+vi	Vietnamese	vi
