@@ -8,7 +8,7 @@
 # without a card, where the processor stands in for it.
 #
 # The middle part compares ways to bring a frame to the screen, all in this one start (pipectl.c). It asks you to drag a window by hand twice, 10 seconds each,
-# and which time was better. At the end the switches are as the boot line says. MIT licence.
+# and which time was better. One press of return starts both, after 20 seconds in which the mouse can take the keyboard's place (a PC with two USB ports). At the end the switches are as the boot line says. MIT licence.
 D=$(cd "$(dirname "$0")" && pwd); [ "$(id -u)" = 0 ] || { echo "This needs sudo:  sudo sh $0"; exit 1; }
 GPU=${DESKTOP_GPU:-NVIDIA}; U=${SUDO_USER:-}; { [ -n "$U" ] && [ "$U" != root ]; } || U=$(stat -f %Su /dev/console)
 I=$(id -u "$U") && [ "$I" != 0 ] || { echo "nobody is logged in on the screen"; exit 1; }
@@ -27,6 +27,7 @@ arg() { sysctl -n kern.bootargs | tr ' ' '\n' | sed -n "s/^$1=//p" | tail -1; } 
 onoff() { case "${1:-$2}" in 0) echo off;; *) echo on;; esac; }
 cpu() { ps -o time= -p "$(pgrep -x WindowServer | head -1)" 2>/dev/null | awk -F: '{ s = 0; for (i = 1; i <= NF; i++) s = s * 60 + $i; print s }'; }
 as_the_line_says() { "$T/pipectl" hold "$(onoff "$(arg nvc_pipehold)" 1)" queue "$(onoff "$(arg nvc_pipequeue)" 0)" boost "$(arg nvc_boost | grep '^[012]$' || echo 0)" > /dev/null 2>&1; }
+count() { n=$1; while [ $n -gt 0 ]; do printf '\rDragging, %s, starts in %2d s ' "$2" $n; sleep 1; n=$((n - 1)); done; echo; }
 no=0; STOP=; X0=$(xids); W0=$(ws)
 step() { # LIMIT NAME COMMAND...: its output is in $T/out
 	max=$1; n=$2; shift 2; [ -z "$STOP" ] || { tell "not run  $n"; return 1; }
@@ -59,15 +60,19 @@ if [ -z "$STOP" ]; then
 		tell "      the same window, 8 seconds each way. Longest gaps and all numbers: in the file"
 		for way in "off off 0 as before" "on off 0 WindowServer goes on while the card draws" "on on 0 and the copies on their own engine" "on on 2 and the highest clocks" "on off 2 the highest clocks, copies as before" "off off 0 as before, again"; do
 			[ -z "$STOP" ] || break; h=${way%% *}; w=${way#* }; q=${w%% *}; w=${w#* }; b=${w%% *}; w=${w#* }
-			"$T/pipectl" hold "$h" queue "$q" boost "$b" >> "$R" 2>&1; sleep 1; c0=$(cpu); "$T/pipectl" measure on >> "$R" 2>&1
-			step 40 "$w" as "$T/deskmove" move 8; f=$(said deskmove | sed 's/^deskmove move: \([0-9.]*\).*/\1/')
+			"$T/pipectl" hold "$h" queue "$q" boost "$b" >> "$R" 2>&1; sleep 1; c0=$(cpu)
+			( sleep 2.5; "$T/pipectl" measure on ) >> "$R" 2>&1 & mp=$!       # deskmove shows its window and holds it still for 1.5 s: those two gaps are not the desktop's
+			step 40 "$w" as "$T/deskmove" move 8; wait $mp; f=$(said deskmove | sed 's/^deskmove move: \([0-9.]*\).*/\1/')
 			"$T/pipectl" measure off > "$T/m" 2>&1; cat "$T/m" >> "$R"; save "  WindowServer's processor time: $(echo "$(cpu) $c0" | awk '{ printf "%.2f", $1 - $2 }') s"; sync
 			long=$(sed -n 's/^ *\([0-9]*\) us at .*most of it \([^:]*\):.*/\1 \2/p' "$T/m" | head -1); tell "--    $(printf '%-46s' "$w") ${f:-?} a second, longest gap ${long:-?}" ; done
 		as_the_line_says
 		if [ -t 0 ] && [ -z "$STOP" ]; then
-			echo; echo "Now by hand: take this window by its title bar and drag it around FAST, for 10 seconds, twice."
-			for k in 1 2; do [ $k = 1 ] && h=off || h=on; "$T/pipectl" hold $h > /dev/null 2>&1; printf "Ready for number $k? Press return, then drag. "; read -r x; sleep 1; "$T/pipectl" measure on > /dev/null; echo "Drag now ..."; sleep 10
+			echo; echo "Now by hand: after return there are 20 seconds, to put the mouse in the keyboard's place if you must. Then take this window by its title bar and"
+			echo "drag it around FAST for 10 seconds, let go, and once more for 10 seconds. The stick stays where it is."
+			printf "Ready? Press return. "; read -r x; count 20 "the first time"
+			for k in 1 2; do [ $k = 1 ] && h=off || { h=on; count 5 "the second time"; }; "$T/pipectl" hold $h > /dev/null 2>&1; "$T/pipectl" measure on > /dev/null; printf '\a'; echo "DRAG NOW ($k of 2) ..."; sleep 10
 				save "-- dragged by hand, number $k (hold $h)"; "$T/pipectl" measure off > "$T/m" 2>&1; cat "$T/m" >> "$R"; sync; printf '\a'; echo "Stop."; done
+			echo "That was all by hand: the keyboard can go back."
 			printf "Which one was smoother, 1, 2, or the same (s)? "; read -r x; save "smoother by hand: $x (1: as before, 2: WindowServer goes on while the card draws)"
 			tell "      by hand: noted"; as_the_line_says; fi
 		[ -n "$STOP" ] || { ( sleep 3; sample WindowServer 3 -mayDie -file "$T/sample" > "$T/said" 2>&1 ) & sp=$!; step 30 "a look into WindowServer" as "$T/deskmove" move 6; wait $sp; if [ -s "$T/sample" ]; then head -c 400000 "$T/sample" > "$O/windowserver-$S.txt"; else tell "--    macOS gives no look into WindowServer: $(tail -1 "$T/said" | cut -c1-120)"; fi; }

@@ -5,19 +5,19 @@ NVIDIA's own open kernel modules (620.70.06) and GSP firmware under a macOS OS l
 
 m1guelkx started it on a GTX 1650. Anyone may continue on this branch.
 
-## Start here (23 December 2026)
+## Start here (24 December 2026)
 
 | Branch | What | State |
 |---|---|---|
 | merged into `main` as `a02c4feb` (PR #464) | Metal for single programs, with the results | passed on the GTX 1650 |
-| `agent/nvclean-turing-desktop`, with `main` of 23 December (`c0938898`) merged in, PR #474 | hardware cursor, vertical blank, interrupt guard; desktop drawn by the card | **all of it passed on the GTX 1650, the desktop drawn by the card included** (23 December, build `bdb574dc781c`, [docs/DESKTOP-TU116.md](docs/DESKTOP-TU116.md)). Open: moving windows stay near 55 frames a second and sometimes jump |
+| `agent/nvclean-turing-desktop`, with `main` of 24 December (`6ee4424a`) merged in, PR #474 | hardware cursor, vertical blank, interrupt guard; desktop drawn by the card | **all of it passed on the GTX 1650, the desktop drawn by the card included** (24 December, build `96e1b1663713`, [docs/DESKTOP-TU116.md](docs/DESKTOP-TU116.md)): a moving window at 76 frames a second. Now for macOS 26C62: [docs/26C62.md](docs/26C62.md) |
 | `agent/partition-install`, PR #400 | installing into a partition | not part of the driver; its own guide is `docs/partition-install.md` |
 
 Next steps, in this order:
 
-1. Read what the next boots say about the pace of moving windows ([docs/FRAME-TIMES.md](docs/FRAME-TIMES.md)): `desktop-….txt` of `card/desktop/t` compares the ways in one start.
+1. macOS 26C62 ([docs/26C62.md](docs/26C62.md)): what is new there has run in host tests and QEMU only.
 2. **Do not boot a desktop collection older than `bdb574dc781c`.** `6b929466` is missing in them: IOKit's own lock around a connection's calls made a thread that maps a buffer wait for one asleep in `SYNC_WAIT`, and the program hung for good.
-3. Build `96e1b1663713` waits for two boots: `xkc-nohid-one-….bin`, one collection for the plain and the card's desktop. Its changes for the pace have run in host tests and QEMU only. `nvc_pipequeue=1` and `nvc_boost` stay off until the card has shown that they help.
+3. More speed for moving windows has to come from WindowServer's own work, about 10 ms of processor time for a frame ([docs/FRAME-TIMES.md](docs/FRAME-TIMES.md)). `nvc_pipequeue=1` and `nvc_boost` did not help on the card and stay off.
 4. Not tried on the card's desktop: `nvc_vbl=0`, `nvc_60hz=1`, sleep, long use.
 5. **Mind the pair of loader and AnathemaAMFI.** `main` as of 23 December (`084301ec`, the trust cache) is merged here, in the source only: the files staged that night were linked before it, with the older
    AnathemaAMFI. The new loader refuses such a collection. The loader on the test PC's stick is older, too, so they fit together. Whoever renews the one has to link and renew the other in the same step.
@@ -40,6 +40,7 @@ Next steps, in this order:
 | `60f97b309ce9`, the cursor collection | `agent/nvclean-turing-desktop` | desktop on the normal line with **the hardware cursor**: smooth, also while a window is dragged, 23 December ([docs/CURSOR.md](docs/CURSOR.md)) |
 | `cc6a23a24767`, the normal-line collection | `206f588`, `agent/nvclean-turing-desktop` | desktop, three boots, 23 December: the vertical blank comes from the card, 11672 short jobs a second without a wrong one, 86464 interrupt calls and no storm ([docs/VBLANK.md](docs/VBLANK.md)); with `card/m` windows stay visible while they are dragged; with `card/w` the pointer is smooth without the hardware cursor, too |
 | `bdb574dc781c`, both collections | `8171c37a`, `agent/nvclean-turing-desktop` | **the desktop drawn by the card, Liquid Glass included**, 23 December: two boots on the normal line, then three lines with `nvc_pipe=1` (copy by the processor, by the card, with flips), every test passed, no Xid ([docs/DESKTOP-TU116.md](docs/DESKTOP-TU116.md)) |
+| `96e1b1663713`, one collection for both desktops | `agent/nvclean-turing-desktop` | two boots, 24 December, both passed: a moving window at 76.2 frames a second on the card's desktop (54.5 before), no jumps seen, no Xid; the plain desktop with 67,904 short jobs, none wrong ([docs/FRAME-TIMES.md](docs/FRAME-TIMES.md)) |
 | `0d8fa2cccc49` | `8f003cdb`, PR #334 | all four boots of [docs/TU116-SMOKE.md](docs/TU116-SMOKE.md): GSP only with 0 of 4 words wrong in the BAR1 test, and the display at 15.2 and 15.4 s, the last one after 45 s without power |
 
 **On the GTX 1650, by the driver's own tests, each with its data checked, one boot each:** a channel, a semaphore, copies, a compute program; then a 3D clear, copies in blocks,

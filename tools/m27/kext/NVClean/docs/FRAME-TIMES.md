@@ -63,7 +63,26 @@ most of the time in every way, it is WindowServer's own work on the processor: t
 
 ## Tested
 
-**Real card: nothing of this.** The numbers under "The question" are from build `bdb574dc781c`, before any of the changes.
+**Real card (GTX 1650, 1920x1080 at 143.981 Hz, 26C5056a, build `96e1b1663713`, 24 December):** one boot on the card line, the test command passed, no Xid, no frame given up. A window moved by a program had 76.2 frames a second (54.5 with
+`bdb574dc781c`), a scrolling text 62.4, and m1guelkx saw no jumps. The same window six times in that one start:
+
+| Way | Frames a second | A gap, µs: before drawing + drawing until handed over + waiting for the drawing + for the flip + copying | Refreshes apart: 1 / 2 / 3 / more |
+|---|---|---|---|
+| as before (`hold off`) | 70.0 | 4717 + 7920 + 6 + 0 + 702 | 102 / 516 / 42 / 3 |
+| **`hold on`, the default** | **75.7** | 5322 + 4516 + 1464 + 461 + 679 | 162 / 525 / 17 / 2 |
+| and the copy engine's own queue | 77.3 | 5384 + 4565 + 1416 + 329 + 549 | |
+| and the highest clocks | 75.8 | 6598 + 4777 + 561 + 36 + 363 | |
+| highest clocks, without the queue | 73.1 | 6882 + 4792 + 550 + 344 + 311 | |
+| as before, once more | 68.7 | 4723 + 8713 + 6 + 0 + 757 | |
+
+So `hold` stays the default. The queue and the clocks change less than two runs of the same way differ by, and `nvc_pipequeue` and `nvc_boost` stay off. In every way "before drawing" and "drawing until handed over" are the most of a gap.
+Both are WindowServer's own work on the processor, one after the other: about 10 ms for a frame, and a refresh is 6.9 ms. That is why most frames are two refreshes apart, and neither the copy nor the card's clock can change it.
+
+**The single long gaps were the test's own.** 57, 43, 112 and 172 ms, "before drawing", all at 1.83 to 1.90 s: `deskmove` shows its window, holds it still for 1.5 s and then starts to move it, and the pause ended there. The other one, 32 to 46 ms at
+about 0.4 s, is the window appearing. While the window moved, the longest gap with `hold on` was 21.7 ms, three refreshes. In the run with the highest clocks there were two real ones, 53 and 79 ms at 5.1 s, with 26 ms of copying in each: one more
+reason to leave `nvc_boost` alone. The test now starts to measure when the window moves.
+
+The drag by hand in that boot says nothing: the mouse had to be plugged in during the ten seconds. There are 20 seconds for it now.
 
 **Host:** `tools/clientcheck` (frames held, given up, shown again; marks from others than WindowServer; the copy engine of its own, also refused), `pipecheck` (marks and switches while pipes come and go, drawings over a second), `tools/blankcheck.cpp`,
 with the address and undefined-behaviour sanitizers.

@@ -188,6 +188,9 @@ was not found and it never came again. It now tries each file three times.
 
 ### Build `96e1b1663713`: one collection, update
 
+**Real card, 24 December, two boots with the same file, both passed.** Card line: `RESULT PASS`, 76.2 frames a second for a moving window (54.5 before), 62.4 scrolling, a Metal window 71.5, a small one 142.9, without sync 199.9; 65,958 short jobs, none
+wrong; no Xid, no interrupt storm, no frame given up, no shader WindowServer had to wait 100 ms for. Plain line: the normal desktop, 0 errors, 67,904 short jobs, none wrong, the blank from the card. Where the time goes: [FRAME-TIMES.md](FRAME-TIMES.md).
+
 QEMU, 26C5056a, 24 December. Same disk as the user's: installed by the package of `bdb574dc781c` and confirmed. One collection for all of it.
 
 | Case | Seen |
