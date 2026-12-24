@@ -366,16 +366,15 @@ say "== fix273sa: siriactionsd off for every account"
 # anyway. The job file is moved instead of disabled in disabled.501.plist, which covers the first account only:
 # ControlCenter asks at each account's first login, so every further account had no clock.
 off $LA/com.apple.siriactionsd.plist
-# fix273dd: Tahoe stand-ins that call Swift/ObjC API 27.3 removed (weak imports bound to NULL, removed selectors) and
-# crash-loop from login on. None can work here anyway: they need an Apple Account, push or iCloud (Messages, FaceTime,
-# Find My), or only follow up on software updates, which are blocked. Off for every account, like siriactionsd, clients
-# get a failed lookup instead.
+# fix273dd: these were macOS 26 stand-ins that crash-looped from login on. The binaries are m27aot builds of 27.3 now, and
+# they stay off until each has been seen running calmly here. identityservicesd and imagent have: without them Messages
+# and FaceTime can't sign in, so they are on again. Off for every account, like siriactionsd, clients get a failed lookup.
 # sirittsd (Siri voices; none are installed, and say doesn't use it) misses 17 Swift imports and 14 XPC handlers.
 # AirPlayUIAgent too: its only missing import (FigVirtualDisplayServerCGVDStart) has no same-signature 27.3 twin we
 # could vouch for, and the AirPlay receiver is off.
 # mobilerepaird checks Apple parts (battery, display, lid sensor through AppleAuthCP) and needs CoreRepairCore and
 # CoreRepairKit, which no x86 cache has: their imports are weak and bound to NULL, and it called one (pc 0) at every login.
-for j in com.apple.identityservicesd com.apple.imagent com.apple.findmy.findmylocateagent \
+for j in com.apple.findmy.findmylocateagent \
 	com.apple.icloud.searchpartyuseragent com.apple.SoftwareUpdateNotificationManager com.apple.AirPlayUIAgent \
 	com.apple.sirittsd com.apple.mobilerepaird; do
 	off $LA/$j.plist
