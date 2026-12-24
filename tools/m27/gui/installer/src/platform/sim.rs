@@ -65,6 +65,8 @@ pub struct Scenario {
     pub room: bool,
     /// the second drive holds an unfinished installation of ours, and a blank USB drive is plugged in
     pub unfinished: bool,
+    /// what the list of drivers answers: "match", "broken", "slow", or nothing in it
+    pub drivers: String,
     /// the second drive is the one a power cut leaves: a Debian, then our three half-made partitions. "full": nothing
     /// is free. "room": the drive is larger and has free space behind them. "twice": two half-made installations
     pub cut: Option<String>,
@@ -90,7 +92,7 @@ pub struct Scenario {
 
 impl Default for Scenario {
     fn default() -> Self {
-        Scenario { boot_entry: String::new(), other: false, several: false, odd: false, net: SimNet::Wired, no_disks: false, speed: 60.0, fail: None, prepare: String::new(), battery: false, weak_pc: false, new_cpu: false, leak: false, side_by_side: false, hot: false, no_pack: false, slow_scan: false, room: false, unfinished: false, cut: None, damaged: false, blank_usb: false, unrecognised: false, no_stick: false, slow_join: false, media: false, zone: None, twins: false, rebar: false, laptop: false }
+        Scenario { boot_entry: String::new(), other: false, several: false, odd: false, net: SimNet::Wired, no_disks: false, speed: 60.0, fail: None, prepare: String::new(), battery: false, weak_pc: false, new_cpu: false, leak: false, side_by_side: false, hot: false, no_pack: false, slow_scan: false, room: false, unfinished: false, drivers: String::new(), cut: None, damaged: false, blank_usb: false, unrecognised: false, no_stick: false, slow_join: false, media: false, zone: None, twins: false, rebar: false, laptop: false }
     }
 }
 
@@ -135,6 +137,7 @@ impl Scenario {
                 "nopack" => sc.no_pack = true,
                 "room" => sc.room = true,
                 "unfinished" => sc.unfinished = true,
+                "drivers" => sc.drivers = v.to_string(),
                 "cut" => sc.cut = Some(v.to_string()),
                 "damaged" => sc.damaged = true,
                 "unrecognised" => sc.unrecognised = true,
@@ -558,6 +561,7 @@ impl Platform for Sim {
         if let Some(f) = &self.sc.fail {
             env.push(("FAKE_CORE_FAIL".into(), f.clone()));
         }
+        env.push(("FAKE_CORE_DRIVERS".into(), self.sc.drivers.clone()));
         if self.sc.weak_pc {
             env.push(("FAKE_CORE_PC".into(), "weak".into()));
         }

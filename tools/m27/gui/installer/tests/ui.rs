@@ -1871,3 +1871,62 @@ fn the_warning_is_on_the_screen_at_1280_by_800() {
     let button = st.widget("Start over…").expect("on the screen");
     assert!(button.y + button.h < 800.0, "{} {}", button.y, button.h);
 }
+
+/// "Check this PC", with what the list of drivers answers, and the words on it.
+fn check_page(scenario: &str) -> Stage {
+    let mut st = tall_stage(scenario);
+    st.wait("the network", |s| s.net.ready()).unwrap();
+    assert!(st.click("Begin"));
+    st.wait("the hardware check", |s| s.hw.done).unwrap();
+    st.settle();
+    assert_eq!(st.app.screen, Screen::ThisPc);
+    st
+}
+
+const MADE: &str = "Somebody made a driver for this. You can try it in Anathema after installing:";
+
+#[test]
+fn a_driver_somebody_made_is_named_where_anathema_has_none() {
+    let mut st = check_page("drivers=match");
+    st.wait("the list", |s| s.drivers.as_ref().is_some_and(|d| !d.is_empty())).unwrap();
+    st.settle();
+    let said = st.painted.join("\n").replace('\n', " ");
+    assert!(said.contains(&format!("Plan on an Ethernet cable. {MADE} OpenIntel Wireless, an approved driver.")), "{said}");
+    // only where there is no driver: USB works in part and keeps its own words
+    assert!(!said.contains("Lynx Point"), "{said}");
+    // a test driver is not named: the sound card's row keeps its own words
+    assert!(!said.contains("Lynx Point Sound"), "{said}");
+    assert!(said.contains("No sound in macOS on this PC for now."), "{said}");
+}
+
+#[test]
+fn without_a_match_without_a_list_or_with_a_broken_one_the_page_is_as_before() {
+    for scenario in ["", "drivers=other", "drivers=broken"] {
+        let mut st = check_page(scenario);
+        for _ in 0..10 {
+            st.settle();
+        }
+        let said = st.painted.join("\n");
+        assert!(!said.contains("Somebody made"), "{scenario}: {said}");
+        assert!(said.contains("Plan on an Ethernet cable."), "{scenario}: {said}");
+        assert!(st.widget("Next").is_some_and(|w| w.enabled), "{scenario}");
+    }
+}
+
+#[test]
+fn a_slow_list_holds_up_nothing() {
+    let began = std::time::Instant::now();
+    let mut st = check_page("drivers=slow");
+    assert!(st.click("Next"));
+    assert_eq!(st.app.screen, Screen::Licence);
+    assert!(began.elapsed() < std::time::Duration::from_secs(30), "{:?}", began.elapsed());
+}
+
+#[test]
+fn without_a_network_the_list_is_not_asked_for() {
+    let mut st = stage("net=none,media,drivers=match");
+    for _ in 0..20 {
+        st.settle();
+    }
+    assert!(st.app.backend.state(|s| s.drivers.is_none()));
+}

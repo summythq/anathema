@@ -273,6 +273,15 @@ pub struct CheckItem {
     pub detail: String,
 }
 
+/// A driver somebody made for a part of this PC, from the list of drivers people send in.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct FoundDriver {
+    /// "pci:8086:08b1"
+    pub hardware: String,
+    pub name: String,
+    pub level: String,
+}
+
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct HwCheck {
     pub running: bool,
@@ -1072,6 +1081,8 @@ pub struct State {
     /// could write, and goes out again only when it is known that nothing was written. Every sentence about whether a
     /// drive was erased asks this list.
     pub written: Vec<DriveKey>,
+    /// None until the list of drivers is asked for; empty while it is on its way, and when there is nothing in it
+    pub drivers: Option<Vec<FoundDriver>>,
     /// "Change which system starts first" was used: Some(true) when it was done, Some(false) when it stopped with a
     /// problem and may have changed a part
     pub boot_changed: Option<bool>,
@@ -1095,7 +1106,7 @@ pub struct State {
 
 impl Default for State {
     fn default() -> Self {
-        State { start_over: StartOver::Idle, boot_move: BootMove::Idle, other: OtherSystem::Looking, vendor: String::new(), written: vec![], boot_changed: None, net: NetState::default(), hw: HwCheck::default(), licence: Licence::Idle, disks: vec![], disks_loaded: false, other_zone: None, install: Install::default(), translator: Translator::default(), versions: Versions::default(), media: None, log: Log::default(), events: VecDeque::new(), next_event: 0 }
+        State { start_over: StartOver::Idle, boot_move: BootMove::Idle, other: OtherSystem::Looking, vendor: String::new(), written: vec![], drivers: None, boot_changed: None, net: NetState::default(), hw: HwCheck::default(), licence: Licence::Idle, disks: vec![], disks_loaded: false, other_zone: None, install: Install::default(), translator: Translator::default(), versions: Versions::default(), media: None, log: Log::default(), events: VecDeque::new(), next_event: 0 }
     }
 }
 

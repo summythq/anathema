@@ -29,6 +29,10 @@ Progress events: `step` (id, title), `progress` (done, total, unit), `log` (leve
 2. **Check this PC.** Run `check` and show the results grouped by device. An `unsupported` CPU or a missing UEFI
    blocks the flow. Everything else is a warning the user can continue past. If the stick is built on a
    different machine than the target, say so and allow skipping the check.
+   Once the network is up, `driver-list` fetches the list of drivers people made (summythq/anathema-drivers) and
+   prints a `driver` event (`hardware`, `name`, `level`) for each part of this PC it has one for. It reads only, sends
+   nothing about the PC, and installs nothing. A part with no driver in Anathema then names the one from the list.
+   Without a list the page is unchanged.
 3. **License.** Show Apple's license text from `fetch` and make the user type or press "Agree". There is no default.
 4. **Download and build.** Show one progress view over `fetch` and `build`, with a disk-space check first
    (about 40 GB free). Cancelling is safe, and resuming works later.
