@@ -332,6 +332,14 @@ pub fn run(dir: &str, sz: &str, only: Option<&str>) -> Result<usize, String> {
         st.app.password2 = "analytical".into();
         st.wait("the download to show", |s| s.install.stages.get(1).is_some_and(|d| d.total > 0 && d.done > d.total / 4))
     })?;
+    shot("22b-account-other-keys", "speed=4", &|st| {
+        start_install(st, false)?;
+        st.app.screen = Screen::Account;
+        st.app.layout_id = "de".into();
+        st.app.password = "a<b>c^".into();
+        st.app.password2 = "a<b>c^".into();
+        st.wait("the download to show", |s| s.install.stages.get(1).is_some_and(|d| d.total > 0 && d.done > d.total / 4))
+    })?;
     shot("23-account-errors", "speed=4", &|st| {
         start_install(st, false)?;
         st.app.screen = Screen::Account;
@@ -357,6 +365,13 @@ pub fn run(dir: &str, sz: &str, only: Option<&str>) -> Result<usize, String> {
         start_install(st, true)?;
         st.app.screen = Screen::Install;
         st.wait("the cooling", |s| s.install.cooling.active() && s.install.stages.get(1).is_some_and(|d| d.done > 0))
+    })?;
+    shot("25c-install-no-internet", "speed=30", &|st| {
+        start_install(st, true)?;
+        st.app.screen = Screen::Install;
+        st.wait("the download", |s| s.install.stages.get(1).is_some_and(|d| d.total > 0 && d.done > d.total / 3))?;
+        st.sim.set_internet(false);
+        st.wait("the wait", |s| s.install.stages.get(1).is_some_and(|d| d.note == crate::backend::NO_NET))
     })?;
     shot("26-install-details", "speed=30", &|st| {
         start_install(st, true)?;
@@ -439,6 +454,32 @@ pub fn run(dir: &str, sz: &str, only: Option<&str>) -> Result<usize, String> {
         Ok(())
     })?;
     shot("20h-disk-usb", "blankusb", &|st| pick(st, "sde").map(|_| ()))?;
+    // which system starts first: before installing, after it, and changed later
+    shot("31-which-system", "other", &|st| {
+        let d = pick(st, "nvme0n1")?;
+        st.settle();
+        st.app.dialog = Dialog::Which(Box::new(d));
+        Ok(())
+    })?;
+    shot("31b-erase-with-other", "other", &|st| {
+        let d = pick(st, "nvme0n1")?;
+        st.settle();
+        st.app.dialog = Dialog::Erase(Box::new(d));
+        Ok(())
+    })?;
+    shot("32-change-start", "other", &|st| {
+        let d = pick(st, "nvme0n1")?;
+        st.app.backend.send(Cmd::BootPlan(d.clone()));
+        st.wait("the plan", |s| matches!(s.boot_move, crate::model::BootMove::Plan(_)))?;
+        st.app.dialog = Dialog::PutFirst(Box::new(d));
+        Ok(())
+    })?;
+    shot("33-done-other", "speed=400,other", &|st| {
+        start_install(st, true)?;
+        st.app.screen = Screen::Install;
+        st.wait("the hardware check", |s| s.hw.done)?;
+        st.wait("the end", |s| s.install.phase == Phase::Done)
+    })?;
     shot("30b-done-beside", "speed=400,room", &|st| {
         let d = pick(st, "nvme0n1")?;
         let sha = st.app.agreed_sha256.clone().unwrap();

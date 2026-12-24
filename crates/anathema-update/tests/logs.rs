@@ -27,6 +27,7 @@ impl Rig {
         fs::write(dir.join(name), br#"{"action":"export-logs"}"#).unwrap();
         let mut u = Updater::new(self.env.root(), key().verifying_key(), &self.esp);
         u.owner_ok = &|_| true;
+        u.serials = &|| vec!["S4EVNF0M812345".into()];
         u.process_queue()
     }
     fn out(&self) -> PathBuf {
@@ -79,9 +80,63 @@ fn a_missing_log_is_left_out_and_an_old_folder_or_link_is_replaced() {
 }
 
 #[test]
-fn only_the_end_of_a_very_long_log_is_kept() {
-    let long: Vec<u8> = (0..(3 << 20)).map(|i| (i % 251) as u8).collect();
+fn only_the_end_of_a_very_long_log_is_kept_from_a_whole_line_on() {
+    let mut long = Vec::new();
+    for i in 0..200_000 {
+        long.extend(format!("line number {i:08} of the log\n").into_bytes());
+    }
     let r = Rig::new(&[("anathema/boot.log", &long)]);
     r.ask("4-d.json");
-    assert_eq!(fs::read(r.out().join("boot.log")).unwrap(), long[long.len() - (2 << 20)..]);
+    let got = fs::read_to_string(r.out().join("boot.log")).unwrap();
+    assert!(got.len() <= 2 << 20 && got.len() > (2 << 20) - 100);
+    assert!(got.starts_with("line number ") && got.ends_with("00199999 of the log\n"));
+}
+
+/// The made-up lines the app's tests use, with their names, addresses and serial numbers.
+fn private() -> Value {
+    serde_json::from_str(include_str!("fixtures/private.json")).unwrap()
+}
+
+#[test]
+fn nothing_private_is_ever_written_where_another_account_than_root_can_read_it() {
+    let p = private();
+    let lines = p["lines"].as_str().unwrap().as_bytes();
+    let r = Rig::new(&[("anathema/boot.log", lines), ("anathema-install-log/installer.log", lines)]);
+    // the names as this PC records them
+    let root = r.env.root();
+    fs::create_dir_all(root.join("Users/jdoe")).unwrap();
+    let account = root.join("private/var/db/dslocal/nodes/Default/users");
+    fs::create_dir_all(&account).unwrap();
+    let plist = |v: &str| format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict>{v}</dict></plist>");
+    fs::write(account.join("jdoe.plist"), plist("<key>name</key><array><string>jdoe</string></array><key>realname</key><array><string>Jane Quimby Doe</string></array>")).unwrap();
+    let prefs = root.join("Library/Preferences/SystemConfiguration");
+    fs::create_dir_all(&prefs).unwrap();
+    fs::write(prefs.join("preferences.plist"), plist("<key>System</key><dict><key>System</key><dict><key>ComputerName</key><string>Jane\u{2019}s Mac Pro</string></dict><key>Network</key><dict><key>HostNames</key><dict><key>LocalHostName</key><string>Janes-Mac-Pro</string></dict></dict></dict>")).unwrap();
+    assert_eq!(r.ask("5-e.json")[0], Outcome::Done);
+    for name in ["boot.log", "installer.log"] {
+        let got = fs::read_to_string(r.out().join(name)).unwrap().to_lowercase();
+        for secret in p["secrets"].as_array().unwrap() {
+            let secret = secret.as_str().unwrap();
+            assert!(!got.contains(&secret.to_lowercase()), "{secret} is still in {name}:\n{got}");
+        }
+    }
+}
+
+#[test]
+fn what_developers_need_stays() {
+    for line in private()["keep"].as_array().unwrap() {
+        let line = line.as_str().unwrap();
+        let who = anathema_update::clean::Known {
+            users: vec!["anathema".into(), "al".into()],
+            computers: vec!["mac".into()],
+            serials: Vec::new(),
+        };
+        assert_eq!(anathema_update::clean::Cleaner::new(&who).unwrap().clean(line), line);
+    }
+}
+
+#[test]
+fn serial_numbers_are_found_in_the_registry_listing() {
+    let listing = "    |   \"IOPlatformSerialNumber\" = \"C02ZX9ABCDEF\"\n  | \"Serial Number\" = \"  S4EVNF0M812345  \"\n  | \"model\" = \"Disk\"\n";
+    assert_eq!(anathema_update::clean::ioreg_serials(listing), ["C02ZX9ABCDEF", "S4EVNF0M812345"]);
 }

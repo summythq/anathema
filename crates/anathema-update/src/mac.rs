@@ -51,6 +51,25 @@ pub fn chosen_boot_uuid() -> Result<String, String> {
 pub struct MacDisks;
 
 impl DiskSource for MacDisks {
+    fn settle(&self, path: &str) -> std::io::Result<()> {
+        use std::os::fd::AsRawFd;
+        /// sys/disk.h, _IO('d', 22): the drive keeps writes in its own cache
+        const DKIOCSYNCHRONIZECACHE: libc::c_ulong = 0x2000_6416;
+        let f = std::fs::OpenOptions::new().read(true).write(true).open(path)?;
+        // /dev/diskN goes through the kernel's buffers, whoever wrote: without this they go out later, in any order, and
+        // the drive is told to keep what it has not got yet
+        // SAFETY: an open descriptor
+        if unsafe { libc::fsync(f.as_raw_fd()) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        // SAFETY: an open descriptor, and a request without an argument
+        if unsafe { libc::ioctl(f.as_raw_fd(), DKIOCSYNCHRONIZECACHE) } == 0 {
+            return Ok(());
+        }
+        let e = std::io::Error::last_os_error();
+        // a drive without a cache
+        if matches!(e.raw_os_error(), Some(libc::ENOTTY | libc::ENOTSUP)) { Ok(()) } else { Err(e) }
+    }
     fn whole_disks(&self) -> Vec<String> {
         (0..32).map(|n| format!("/dev/disk{n}")).filter(|p| std::path::Path::new(p).exists()).collect()
     }

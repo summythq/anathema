@@ -16,6 +16,8 @@ mod importcheck;
 mod inputs;
 mod direct;
 mod kc;
+mod media;
+mod media_manifest;
 mod payload;
 mod report;
 mod root;
@@ -30,9 +32,13 @@ use std::path::PathBuf;
 const USAGE: &str = "usage: anathema-core <command>
   check
   disks
-  fetch --accept-license [--license-sha256 HEX] [--cache DIR] [--full] [--lazy]
-  build --cache DIR --out DIR --password-stdin [--assets DIR] [--source PKG|URL] [--aot all|minimal|none] [--aot-backend cranelift|c] [--aot-glue clang|cranelift] [--aot-from DIR] [--jobs N] [--size BYTES] [--user NAME] [--full-name TEXT] [--test-autologin] [--allow-dev-rt] [--installed] [--keep-store] [--aot-during-extract] [--target PARTITION [--target-reserve BYTES] [--store target]] [--gpu]
+  fetch --accept-license [--license-sha256 HEX] [--cache DIR] [--full] [--lazy] [--media PATH]
+  build --cache DIR --out DIR --password-stdin [--assets DIR] [--source PKG|URL] [--aot all|minimal|none] [--aot-backend cranelift|c] [--aot-glue clang|cranelift] [--aot-from DIR] [--jobs N] [--size BYTES] [--user NAME] [--full-name TEXT] [--keyboard LAYOUT] [--test-autologin] [--allow-dev-rt] [--installed] [--keep-store] [--aot-during-extract] [--target PARTITION [--target-reserve BYTES] [--store target]] [--gpu]
   write-stick --disk image:PATH --confirm image:PATH --out DIR
+  collection --out DIR --installed-xkc XKC [--cache DIR] [--assets DIR]    only the kernel collection, as DIR/xkc-try.bin: an
+                          installed system whose loader finds it in \\anathema starts with it once, then goes back to its own.
+                          XKC is that system's anathema/xkc.bin: its list of system programs is taken over,
+                          and a driver set that lacks one of its kexts is refused (--made FILE: only check FILE)
   report [--out DIR] [--esp MOUNTPOINT] [--zip FILE]
   licenses                the third party notices (ship them as LICENSES/THIRD_PARTY.txt with this program)
 write-stick makes an image file; anathema-flash puts one on a USB drive";
@@ -66,6 +72,9 @@ impl std::error::Error for Fail {}
 pub fn fail<T>(code: &'static str, text: impl Into<String>, hint: impl Into<String>) -> Result<T> {
     Err(Fail { code, text: text.into(), hint: hint.into() }.into())
 }
+
+/// The options that take no value.
+const FLAGS: [&str; 16] = ["accept-license", "allow-fixed", "password-stdin", "test-autologin", "allow-dev-rt", "no-compress", "deterministic", "keep", "carry-meta", "test-vm", "installed", "full", "lazy", "keep-store", "aot-during-extract", "gpu"];
 
 pub struct Args {
     opts: HashMap<String, String>,
@@ -125,7 +134,7 @@ pub fn default_cache() -> PathBuf {
 
 fn run(argv: &[String]) -> Result<i32> {
     let Some(cmd) = argv.first() else { bail!("{USAGE}") };
-    let a = Args::parse(&argv[1..], &["accept-license", "allow-fixed", "password-stdin", "test-autologin", "allow-dev-rt", "no-compress", "deterministic", "keep", "carry-meta", "test-vm", "installed", "full", "lazy", "keep-store", "aot-during-extract", "gpu"])?;
+    let a = Args::parse(&argv[1..], &FLAGS)?;
     match cmd.as_str() {
         "check" => check::run()?,
         "disks" => disks::run()?,
@@ -133,6 +142,9 @@ fn run(argv: &[String]) -> Result<i32> {
         "build" => build::run(&a)?,
         "write-stick" => stick::run(&a)?,
         "report" => report::run(&a)?,
+        "collection" => kc::try_once(&a)?,
+        // maintainers: writes crates/anathema-mediapack/data/macos.txt
+        "media-manifest" => media_manifest::run(&a)?,
         // development: the volume from the entry lists against the host tree (compare.rs)
         "compare-direct" => compare::run(&a)?,
         _ => bail!("{USAGE}"),
@@ -158,6 +170,7 @@ pub fn run_cli(argv: &[String]) -> i32 {
             match e.downcast_ref::<Fail>() {
                 Some(f) => ev::error(f.code, &f.text, &f.hint),
                 None if out_of_room(&e) => ev::error("space", &format!("the build folder is full: {e:#}"), "make room there and run the same command again: finished steps are kept"),
+                None if anathema_media::http::is_network(&e) => ev::error("fetch", &format!("{e:#}"), "check the network connection and try again; what was downloaded is kept"),
                 None => ev::error("failed", &format!("{e:#}"), ""),
             }
             1
@@ -356,6 +369,8 @@ mod notices_tests {
     fn the_shipped_notices_carry_the_licence_texts() {
         let n = super::third_party_notices();
         assert!(n.contains("Intel Corp") && n.contains("Redistributions in binary form"));
+        // the microcode inside AnathemaRGE.kext
+        assert!(n.contains("Realtek Semiconductor Corporation") && n.contains("provided this copyright\nnotice is accompanying it"));
         assert!(n.contains("## The Rust standard library") && n.contains("The Rust Project Developers"));
         assert!(n.contains("## Rust crates compiled into") && n.contains("- sha2 ") && n.contains("Apache License"));
     }

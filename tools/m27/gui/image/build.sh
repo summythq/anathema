@@ -96,6 +96,8 @@ else
 	exit 1
 fi
 [ ! -d "$stage/bundle/LICENSES" ] || cp -a "$stage/bundle/LICENSES" "$stage/ours/opt/anathema/"
+# this checkout's programs, the installer too; a bundle can carry an older list
+install -D -m 644 "$repo/THIRD_PARTY_CRATES.txt" "$stage/ours/opt/anathema/LICENSES/THIRD_PARTY_CRATES.txt"
 install -m 755 "$work/target-aot/$t/release/m27aot" "$assets/m27aot"
 if [ -n "$libcxx" ]; then export M27AOT_LIBCXX_INC=$libcxx; fi
 "$work/target-aot/release/m27aot" --build-rt "$assets/rt" --sdkfree
@@ -146,6 +148,11 @@ nice -n 15 mksquashfs "$stage/pack" "$dist/wifi.sqfs" -noappend -no-progress -al
 
 say "the EFI program"
 (cd "$repo/tools/m27/gui/stub" && CARGO_TARGET_DIR=$work/target-stub nice -n 15 cargo build -j"$jobs" --release --target x86_64-unknown-uefi)
+# (as in chooser/README.md: the same source gives the same file, so the one that ships can be compared with the one tested)
+(cd "$repo/tools/m27/gui/chooser" && RUSTFLAGS="-Clink-arg=/Brepro -Clink-arg=/DEBUG:NONE --remap-path-prefix=$repo=/anathema --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo --remap-path-prefix=${RUSTUP_HOME:-$HOME/.rustup}=/rustup" \
+	CARGO_TARGET_DIR=$work/target-menu nice -n 15 cargo build -j"$jobs" --release --locked --target x86_64-unknown-uefi)
+# the start menu the installer puts on the boot partition beside another system
+install -D -m 644 "$work/target-menu/x86_64-unknown-uefi/release/anathema-start-menu.efi" "$stage/ours/usr/share/anathema/start-menu.efi"
 base_cmdline="quiet loglevel=3 vt.global_cursor_default=0 console=tty0 $cmdline"
 python3 "$here/mkefi.py" --stub "$work/target-stub/x86_64-unknown-uefi/release/anathema-stub.efi" --kernel "$dist/vmlinuz" \
 	--initrd "$dist/initramfs.img" --cmdline "$base_cmdline" --out "$dist/anathema-installer.efi"

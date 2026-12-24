@@ -8,7 +8,7 @@ struct ThisMacView: View {
     var body: some View {
         Scrolling {
             VStack(alignment: .leading, spacing: 12) {
-                Text("Anathema \(model.info.install?.system ?? model.appVersion), \(model.info.header)").voice(23)
+                Text("Anathema \(model.info.install.map { InstallInfo.shown($0.system) } ?? model.appVersion), \(model.info.header)").voice(23)
                     .accessibilityAddTraits(.isHeader)
                 VStack(alignment: .leading, spacing: 4) {
                     ForEach(Array(model.info.versionRows().enumerated()), id: \.offset) { _, row in versionLine(row.title, row.value) }

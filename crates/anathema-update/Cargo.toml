@@ -14,10 +14,16 @@ name = "anathema-update-helper"
 path = "src/main.rs"
 
 [dependencies]
+# what a new home looks like, for the one-time repair of an existing home
+anathema-rootapply = { path = "../anathema-rootapply" }
 # the loader's own rules for which file on the boot partition is ours
 anathema-xboot = { path = "../anathema-xboot" }
+# files change by one sector, so that no power cut loses one
+anathema-fat = { path = "../anathema-fat" }
 base64 = "0.22"
 ed25519-dalek = "2"
+# the rules of the app's cleaner need look ahead and look behind
+fancy-regex = "0.11"
 fatfs = "0.3"
 plist = "1"
 serde = { version = "1", features = ["derive"] }

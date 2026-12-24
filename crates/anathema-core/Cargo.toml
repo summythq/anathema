@@ -17,6 +17,7 @@ path = "src/main.rs"
 [dependencies]
 anathema-kc = { path = "../anathema-kc" }
 anathema-media = { path = "../anathema-media" }
+anathema-mediapack = { path = "../anathema-mediapack" }
 anathema-rootapply = { path = "../anathema-rootapply" }
 anathema-setup = { path = "../anathema-setup", default-features = false }
 anyhow = "1"

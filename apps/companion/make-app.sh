@@ -1,7 +1,7 @@
 #!/bin/bash
 # Builds Anathema.app, the companion that ships on every Anathema install: a real macOS 27 app, arm64 only,
 # built with Xcode from Anathema.xcodeproj, ad hoc signed.
-#   VERSION=1.2.3   the app's version (default 0.1.0)
+#   VERSION=1.2.3   the app's version (default: the system's, SYSTEM_VERSION in anathema-rootapply)
 #   SCRATCH=DIR     Xcode derived data folder (default: .build)
 #   OUT=DIR         where Anathema.app goes (default: build)
 #   STAGE=DIR       optional folder with core.version, assets.version, loader.version (one line each) for bundle.json
@@ -28,7 +28,8 @@ fi
 SCRATCH="${SCRATCH:-.build}"
 OUT="${OUT:-build}"
 STAGE="${STAGE:-stage}"
-VERSION="${VERSION:-0.1.0}"
+VERSION="${VERSION:-$(sed -n 's/^pub const SYSTEM_VERSION: &str = "\(.*\)";$/\1/p' ../../crates/anathema-rootapply/src/lib.rs)}"
+[ -n "$VERSION" ] || { echo "no SYSTEM_VERSION in anathema-rootapply" >&2; exit 1; }
 
 xcodebuild -project Anathema.xcodeproj -scheme Anathema -configuration Release \
   -destination 'generic/platform=macOS' ARCHS=arm64 ONLY_ACTIVE_ARCH=NO \

@@ -1,7 +1,8 @@
 //! `export-logs`: hands the start log and the install log, which live on the boot partition, to the account that
-//! asked. Only the helper can read that partition. The app cleans personal values out before anything is shown or
-//! saved, so the copies here are the raw logs: they belong to the asking account alone and the app removes them.
+//! asked. Only the helper can read that partition. Personal values are cut out (`clean.rs`) before anything is written
+//! where another account than root can read it. The copies belong to the asking account and the app removes them.
 
+use crate::clean::{known, Cleaner};
 use crate::updater::{open_fs, Outcome, Updater};
 use serde_json::json;
 use std::fs;
@@ -63,6 +64,9 @@ impl Updater<'_> {
     fn read_logs(&self) -> Result<Vec<(&'static str, Vec<u8>)>, String> {
         let fs = open_fs(self.esp)?;
         let root = fs.root_dir();
+        let mut who = known(self.paths.root());
+        who.serials = (self.serials)();
+        let cleaner = Cleaner::new(&who)?;
         let mut out = Vec::new();
         for (from, name) in LOGS {
             let mut file = match root.open_file(from) {
@@ -71,10 +75,17 @@ impl Updater<'_> {
                 Err(e) => return Err(format!("{from}: {e}")),
             };
             let size = file.seek(SeekFrom::End(0)).map_err(|e| format!("{from}: {e}"))?;
-            file.seek(SeekFrom::Start(size.saturating_sub(MAX))).map_err(|e| format!("{from}: {e}"))?;
+            let start = size.saturating_sub(MAX);
+            file.seek(SeekFrom::Start(start)).map_err(|e| format!("{from}: {e}"))?;
             let mut data = Vec::new();
             (&mut file).take(MAX).read_to_end(&mut data).map_err(|e| format!("{from}: {e}"))?;
-            out.push((name, data));
+            // a cut can fall between a label and its value, which the rules would then miss: start at a whole line
+            if start > 0 {
+                let whole = data.iter().position(|&b| b == b'\n').map_or(data.len(), |i| i + 1);
+                data.drain(..whole);
+            }
+            let text = cleaner.clean(&String::from_utf8_lossy(&data));
+            out.push((name, text.into_bytes()));
         }
         Ok(out)
     }

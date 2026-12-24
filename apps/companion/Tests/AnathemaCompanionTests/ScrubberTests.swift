@@ -81,6 +81,22 @@ final class ScrubberTests: XCTestCase {
         XCTAssertEqual(me.clean("Al failed, also al"), "[name] failed, also al")
     }
 
+    /// The root helper cleans the logs first, with the same rules in Rust. Its tests read these lines too.
+    func testTheLinesTheHelpersTestsUse() throws {
+        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("../../../../crates/anathema-update/tests/fixtures/private.json").standardized
+        let o = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+        let known = try XCTUnwrap(o["known"] as? [String: [String]])
+        let me = Scrubber(users: known["users"] ?? [], computers: known["computers"] ?? [], serials: ["S4EVNF0M812345"])
+        let out = me.clean(try XCTUnwrap(o["lines"] as? String))
+        for s in try XCTUnwrap(o["secrets"] as? [String]) {
+            XCTAssertNil(out.range(of: s, options: .caseInsensitive), "\(s) is still in:\n\(out)")
+        }
+        for line in try XCTUnwrap(o["keep"] as? [String]) {
+            XCTAssertEqual(Scrubber(users: ["anathema", "al"], computers: ["mac"]).clean(line), line)
+        }
+    }
+
     func testCrashFileNamesLoseTheComputerName() {
         let me = Scrubber()
         XCTAssertEqual(me.cleanName("Kernel_2026-12-09-224012_Janes-Mac-Pro.panic"), "Kernel_2026-12-09-224012.panic")

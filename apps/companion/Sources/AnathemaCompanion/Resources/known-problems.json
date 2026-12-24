@@ -3,20 +3,44 @@
     "id": "boot",
     "title": "Your PC starts Anathema instead of Windows",
     "text": [
-      "Your other system is still there. Open the boot menu while the PC starts, usually with F12, F11, F9, F8 or Esc. Choose Windows Boot Manager or your other system's drive. Then put it first in the BIOS boot order.",
+      "Your other system is still there. To start it now, open the boot menu while the PC starts and choose Windows Boot Manager or your other system's drive. To keep it that way, put it first in the BIOS boot order.",
+      "The boot menu key depends on who made the PC or board. HP: Esc, then F9. Dell, Lenovo, Gigabyte and Acer: F12. MSI and ASRock: F11. ASUS: F8, or Esc on laptops. Intel: F10.",
       "If it isn't listed, don't erase or reinstall anything. Ask us on Discord.",
       "Installed with 0.1.0 or 0.1.1? Make a new USB drive with the 0.1.2 app and start your PC from it. At \"Choose a drive\", click \"Change which system starts first\" at the drive with macOS. This erases nothing."
     ],
-    "action": {"kind": "link", "label": "Open Discord", "target": "https://discord.gg/ZSQxYC8RT7"}
+    "action": {
+      "kind": "link",
+      "label": "Open Discord",
+      "target": "https://discord.gg/ZSQxYC8RT7"
+    }
+  },
+  {
+    "id": "nomacos",
+    "title": "Your PC starts Windows, not macOS",
+    "text": [
+      "That is what happens unless you chose macOS first. Restart and press your PC's boot menu key as it starts. Choose \"Anathema\".",
+      "Choose \"macOS\" before the five seconds are over. If you don't, the PC goes on to your other system. Pressing any key stops the countdown.",
+      "The boot menu key depends on who made the PC or board. HP: Esc, then F9. Dell, Lenovo, Gigabyte and Acer: F12. MSI and ASRock: F11. ASUS: F8, or Esc on laptops. Intel: F10.",
+      "Is \"Anathema\" not listed? Use \"boot from file\" in the BIOS and pick \\EFI\\Anathema\\BOOTX64.EFI on the \"Anathema EFI\" partition."
+    ]
   },
   {
     "id": "start",
     "title": "macOS stops or restarts while it starts",
     "text": [
-      "If it stays on a line with \"PCI configuration\" or \"kdp_core\" for more than 3 minutes, turn Resize BAR off in the BIOS. It is also called Re-Size BAR or Smart Access Memory. If that isn't enough, turn off Above 4G Decoding too.",
-      "If the PC restarts while macOS starts, unplug all screens except one and try again.",
-      "The first start can sit for about 2 minutes after a line with \"kdp_core\". That is normal. Don't turn the PC off.",
-      "Still stuck? Send us a photo of the screen with the names of your board and graphics card."
+      "The first start can sit still for about 2 minutes after a line with \"kdp_core\". That is normal. Don't turn the PC off.",
+      "Still on a line with \"PCI configuration\" or \"kdp_core\" after 3 minutes? Turn Resize BAR off in the BIOS. It is also called Re-Size BAR or Smart Access Memory. If that isn't enough, turn off Above 4G Decoding too.",
+      "If the PC restarts while macOS starts, unplug all screens except one. Then try once more. We have seen one crash on a real PC where the next start was fine.",
+      "PCs with 12th to 14th generation Intel processors, or with low-power Pentium, Celeron and Atom ones, most likely stop while macOS starts.",
+      "Still stuck? Send us a photo of the screen with the names of your board and graphics card. A phone video helps if the text goes by fast."
+    ]
+  },
+  {
+    "id": "input",
+    "title": "The keyboard or mouse does nothing",
+    "text": [
+      "Keyboards and touchpads built into laptops don't work in macOS yet. Plug in a USB keyboard and mouse.",
+      "Only have a USB mouse? macOS has an on-screen keyboard, called the Accessibility Keyboard. Nobody has confirmed yet that it works here. If you try it, tell us."
     ]
   },
   {
@@ -26,12 +50,18 @@
       "Your password is right. System Settings can't check it yet. The login window and Terminal accept it.",
       "To set the time zone, choose yours here and open Terminal. The command is copied for you. Paste it with Command V, press Return and type your password. Nothing shows while you type it. It may also print an error line, which you can ignore."
     ],
-    "action": {"kind": "timezone", "label": "Open Terminal", "target": ""}
+    "action": {
+      "kind": "timezone",
+      "label": "Open Terminal",
+      "target": ""
+    }
   },
   {
     "id": "menubar",
     "title": "The menu bar is missing",
-    "text": ["Click any app in the Dock and it comes back."]
+    "text": [
+      "Click any app in the Dock and it comes back."
+    ]
   },
   {
     "id": "desktop",
@@ -48,7 +78,11 @@
       "macOS locks after 20 minutes without use. Press Return or click to bring the login window back. It hides again after about 30 seconds.",
       "On a PC without a graphics driver, keep the black screen saver. With another one the screen may not come back."
     ],
-    "action": {"kind": "settings", "label": "Open Screen Saver settings", "target": "x-apple.systempreferences:com.apple.ScreenSaver-Settings.extension"}
+    "action": {
+      "kind": "settings",
+      "label": "Open Screen Saver settings",
+      "target": "x-apple.systempreferences:com.apple.ScreenSaver-Settings.extension"
+    }
   },
   {
     "id": "safari",
@@ -60,24 +94,39 @@
   },
   {
     "id": "hardware",
-    "title": "No sound, Wi-Fi, laptop keyboard or touchpad",
+    "title": "No sound, Wi-Fi or wired network",
     "text": [
-      "Built-in Wi-Fi, laptop keyboards and touchpads don't work yet. Sound has been confirmed on two PCs so far.",
-      "Use an Ethernet cable and a USB keyboard and mouse. Save your work before you unplug a USB keyboard or mouse. On one PC that ended the session."
+      "Built-in Wi-Fi doesn't work in macOS yet. Use an Ethernet cable.",
+      "No network with a cable either? Realtek's 2.5 Gbit Ethernet chips (RTL8125) don't work in this version. A driver already works on one real PC and comes in a later version.",
+      "Sound has been confirmed on two PCs so far.",
+      "Save your work before you unplug a USB keyboard or mouse. On one PC that ended the session."
     ],
-    "action": {"kind": "page", "label": "See what works here", "target": "what-works"}
+    "action": {
+      "kind": "page",
+      "label": "See what works here",
+      "target": "what-works"
+    }
   },
   {
     "id": "graphics",
     "title": "Animations are slow or only one screen works",
-    "text": ["Most graphics cards are not accelerated yet, so animations are slow and games don't work well. Only one screen works on PCs without a graphics driver for macOS."],
-    "action": {"kind": "page", "label": "See what works here", "target": "what-works"}
+    "text": [
+      "Most graphics cards are not accelerated yet, so animations are slow and games don't work well. Only one screen works on PCs without a graphics driver for macOS."
+    ],
+    "action": {
+      "kind": "page",
+      "label": "See what works here",
+      "target": "what-works"
+    }
   },
   {
     "id": "apps",
     "title": "Apps don't install or close right away",
     "text": [
-      "Disk images (.dmg files) don't open yet, and opening a .zip file with a double click fails. So most apps from the internet can't be installed the usual way. The App Store doesn't install apps either.",
+      "Disk images (.dmg files) don't open yet, and there's no way round it. So most apps from the internet can't be installed the usual way. The App Store doesn't install apps either.",
+      "A .zip file doesn't open with a double click. Open Terminal and type this, with your file's name in place of name:",
+      "ditto -xk ~/Downloads/name.zip ~/Downloads/name",
+      "The files land in a new folder in Downloads.",
       "Screenshots don't work yet. Some of Apple's apps close as soon as you open them, for example Weather, Books, Clock and Shortcuts."
     ]
   },

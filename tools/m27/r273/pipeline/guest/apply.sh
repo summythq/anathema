@@ -140,6 +140,11 @@ P=$MP/Library/Preferences/com.apple.CoreDisplay
 /usr/bin/defaults write $P useIOP -bool NO; /usr/bin/defaults write $P useIOP_onIG -bool NO
 /bin/chmod 644 $P.plist; /usr/sbin/chown root:wheel $P.plist
 
+say "== no screen saver at the login window (nothing to lock there; in a session it is the only idle lock and stays on)"
+P=$MP/Library/Preferences/com.apple.screensaver
+/usr/bin/defaults write $P loginWindowIdleTime -int 0
+/bin/chmod 644 $P.plist; /usr/sbin/chown root:wheel $P.plist
+
 say "== fix56: no .AppleSetupDone, no /System/Installation (WindowServer lets windows order in before login)"
 /bin/rmdir $MP/System/Installation 2>/dev/null && say "removed System/Installation"
 [ -e $MP/var/db/.AppleSetupDone ] && /bin/rm -f $MP/var/db/.AppleSetupDone && say "removed .AppleSetupDone"
@@ -210,11 +215,18 @@ S="$MP/Library/User Template/Non_localized/Library/Application Support/com.apple
 /bin/mkdir -p "$S" && /bin/cp $W/Index.plist "$S/Index.plist" && /bin/chmod 644 "$S/Index.plist" && /usr/sbin/chown -R root:wheel "${S%/Store}"
 
 say "== fix273t: the home belongs to the user; container roots exist (containermanagerd EACCES otherwise)"
-/usr/sbin/chown -R 501:20 $UH
-for d in Containers "Group Containers" "Daemon Containers" "Application Support" Caches Preferences; do
-	/bin/mkdir -p "$UH/Library/$d"; /usr/sbin/chown 501:20 "$UH/Library/$d"
+# the folders macOS copies from its user template into a new home: the login makes Desktop, Documents and Downloads itself, but
+# not the others, and without Pictures Photos has no place for its library ("cannot find the System Photo Library"). The modes
+# are a new home's on macOS (crates/anathema-rootapply/src/home.rs has the list): they keep the other accounts out
+for d in Desktop Documents Downloads Library Movies Music Pictures Public "Public/Drop Box" \
+	Library/Compositions Library/Favorites "Library/Input Methods"; do
+	/bin/mkdir -p "$UH/$d"; : > "$UH/$d/.localized"; /bin/chmod 700 "$UH/$d"
 done
-/bin/chmod 755 $UH; /bin/chmod 700 $UH/Library/Containers "$UH/Library/Group Containers" "$UH/Library/Daemon Containers"
+for d in Containers "Group Containers" "Daemon Containers" "Application Support" Caches Preferences; do
+	/bin/mkdir -p "$UH/Library/$d"; /bin/chmod 700 "$UH/Library/$d"
+done
+/usr/sbin/chown -R 501:20 $UH
+/bin/chmod 750 $UH; /bin/chmod 755 "$UH/Public" "$UH/Library/Application Support"; /bin/chmod 733 "$UH/Public/Drop Box"
 
 say "== no Apple software updates (arm64e payloads would overwrite the recompiled system; anathema ships its own)"
 SU=$MP/Library/Preferences/com.apple.SoftwareUpdate

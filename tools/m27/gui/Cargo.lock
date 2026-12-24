@@ -33,8 +33,9 @@ dependencies = [
 
 [[package]]
 name = "anathema-installer"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
+ "anathema-mediapack",
  "drm",
  "egui",
  "egui_software_backend",
@@ -45,6 +46,13 @@ dependencies = [
  "sha2",
  "softbuffer",
  "winit",
+]
+
+[[package]]
+name = "anathema-mediapack"
+version = "0.1.0"
+dependencies = [
+ "sha2",
 ]
 
 [[package]]

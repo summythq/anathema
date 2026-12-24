@@ -21,7 +21,11 @@ enum Links {
 /// The text of the dashboard, for issues and for hardware.txt.
 enum Summary {
     static func hardware(info: SystemInfo, appVersion: String, rows: [CheckRow]) -> String {
-        var lines = ["Anathema \(appVersion), \(info.header)",
+        // the installed system, not the app: they are different things with their own versions
+        let system = info.install.map { InstallInfo.shown($0.system) } ?? "version not known"
+        let build = info.install?.build.flatMap { $0.isEmpty ? nil : $0 } ?? "not known"
+        var lines = ["Anathema \(system), \(info.header)",
+                     "App \(appVersion), build \(build)",
                      "Loader \(info.loader), drivers \(info.drivers), core files \(info.core)", ""]
         for r in rows {
             let note = r.detail.isEmpty ? "" : " (\(r.detail))"

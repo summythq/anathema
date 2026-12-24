@@ -84,6 +84,7 @@ version = "0.1.0"
 dependencies = [
  "anathema-kc",
  "anathema-media",
+ "anathema-mediapack",
  "anathema-rootapply",
  "anathema-setup",
  "anathema-xboot",
@@ -101,9 +102,14 @@ dependencies = [
 ]
 
 [[package]]
-name = "anathema-flash"
+name = "anathema-fat"
 version = "0.1.0"
+
+[[package]]
+name = "anathema-flash"
+version = "0.1.2"
 dependencies = [
+ "anathema-mediapack",
  "base64 0.22.1",
  "crossterm",
  "ed25519-dalek",
@@ -153,6 +159,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "anathema-mediapack"
+version = "0.1.0"
+dependencies = [
+ "sha2 0.10.9",
+]
+
+[[package]]
 name = "anathema-rootapply"
 version = "0.1.0"
 dependencies = [
@@ -192,10 +205,13 @@ dependencies = [
 name = "anathema-update"
 version = "0.1.0"
 dependencies = [
+ "anathema-fat",
+ "anathema-rootapply",
  "anathema-xboot",
  "base64 0.22.1",
  "core-foundation",
  "ed25519-dalek",
+ "fancy-regex",
  "fatfs",
  "libc",
  "plist",
@@ -210,6 +226,7 @@ dependencies = [
 name = "anathema-xboot"
 version = "0.1.0"
 dependencies = [
+ "anathema-fat",
  "anathema-media",
  "crc32fast",
  "uefi",

@@ -20,7 +20,11 @@ public sealed class Problem
     public string Hint { get; init; } = "";
     public string Details { get; init; } = "";
     public bool Declined { get; init; }
+    public bool Wrote { get; init; }
 }
+
+/// <summary>What <c>macos-info</c> said the copy of macOS needs, in bytes: its download and the smallest drive.</summary>
+public sealed record MacOsInfo(long Download, long Drive);
 
 /// <summary>
 /// The flow: Welcome, Getting the installer, Choose a USB drive, Confirm the erase, Writing, Done.
@@ -40,6 +44,9 @@ public sealed class Controller : IDisposable
     private int _refreshing;
     private string _imagePath = "";
     private string _imageSha = "";
+    private string _macPath = "";
+    private bool _askedMacOs;
+    private long _stepFrom = -1;
     private readonly List<string> _notes = new();
 
     /// <param name="runner">Null when the helper program is missing.</param>
@@ -73,6 +80,15 @@ public sealed class Controller : IDisposable
     public bool Cancelling { get; private set; }
     public bool Checking { get; private set; }
 
+    /// <summary>Null when the copy of macOS is not offered (also by a helper too old to know it).</summary>
+    public MacOsInfo? MacOs { get; private set; }
+    public bool WantsMacOs { get; private set; }
+    /// <summary>The chosen drive, while its copy downloads or after that failed. The screen stays ChooseDrive.</summary>
+    public Drive? CopyingFor { get; private set; }
+    public bool IsCopying => CopyingFor is not null && Problem is null;
+    /// <summary>The write stopped after the installer itself was written and checked.</summary>
+    public bool CopyWriteFailed { get; private set; }
+
     public IReadOnlyList<string> Notes
     {
         get
@@ -85,7 +101,7 @@ public sealed class Controller : IDisposable
     }
 
     public int ProgressPercent => Format.Percent(ProgressDone, ProgressTotal);
-    public string ProgressLine => Format.ProgressLine(ProgressDone, ProgressTotal, _stepClock.Elapsed);
+    public string ProgressLine => Format.ProgressLine(ProgressDone, ProgressTotal, _stepClock.Elapsed, Math.Max(0, _stepFrom));
 
     /// <summary>The window must not close: the drive is half written.</summary>
     public bool IsWriting => Screen == Screen.Writing && Problem is null;
@@ -100,6 +116,7 @@ public sealed class Controller : IDisposable
         StepTitle = "";
         ProgressDone = 0;
         ProgressTotal = 0;
+        _stepFrom = -1;
         _stepClock.Restart();
         lock (_gate)
         {
@@ -113,12 +130,25 @@ public sealed class Controller : IDisposable
         {
             case "step":
                 StepId = e.Id;
-                StepTitle = e.Title;
+                // the steps of the macOS copy have the app's own titles
+                StepTitle = e.Id switch
+                {
+                    "macos" => "Downloading macOS",
+                    "write-macos" => "Copying macOS to the drive",
+                    "readback-macos" => "Checking the copy",
+                    "table" => "Finishing the drive",
+                    _ => e.Title,
+                };
                 ProgressDone = 0;
                 ProgressTotal = 0;
+                _stepFrom = -1;
                 _stepClock.Restart();
                 break;
             case "progress":
+                if (_stepFrom < 0)
+                {
+                    _stepFrom = e.Done;
+                }
                 ProgressDone = e.Done;
                 ProgressTotal = e.Total;
                 break;
@@ -163,6 +193,7 @@ public sealed class Controller : IDisposable
         ResetProgress();
         _imagePath = "";
         _imageSha = "";
+        _macPath = "";
         var cts = new CancellationTokenSource();
         _cts = cts;
         Raise();
@@ -207,13 +238,14 @@ public sealed class Controller : IDisposable
             DriveListLoaded = false;
             Drives = Array.Empty<Drive>();
             Alike = Array.Empty<Drive>();
+            await AskMacOsAsync().ConfigureAwait(false);
             Screen = Screen.ChooseDrive;
             Raise();
             StartTimer();
             await RefreshDrivesAsync().ConfigureAwait(false);
             return;
         }
-        Problem = r.Success ? FromResult(r, "The installer did not arrive.") : FromResult(r, null);
+        Problem = r.Success ? FromResult(r, "The installer didn’t download completely. Nothing was written.") : FromResult(r, null);
         Raise();
     }
 
@@ -233,6 +265,141 @@ public sealed class Controller : IDisposable
         catch (ObjectDisposedException)
         {
         }
+    }
+
+    // The copy of macOS
+
+    /// <summary>Asked once, without network. A helper that does not know the command fails: not offered.</summary>
+    private async Task AskMacOsAsync()
+    {
+        if (_askedMacOs || _runner is null)
+        {
+            return;
+        }
+        _askedMacOs = true;
+        FlashEvent? info = null;
+        var r = await _runner.RunAsync(
+            new[] { "macos-info", "--json" },
+            e => { if (e.Kind == "macos") { info = e; } },
+            CancellationToken.None).ConfigureAwait(false);
+        MacOs = r.Success && info is { Available: true } ? new MacOsInfo(info.Download, info.DriveBytes) : null;
+    }
+
+    public void SetWantsMacOs(bool on)
+    {
+        if (Screen != Screen.ChooseDrive || CopyingFor is not null)
+        {
+            return;
+        }
+        WantsMacOs = on && MacOs is not null;
+        Raise();
+    }
+
+    /// <summary>The copy is wanted and this drive cannot hold it.</summary>
+    public bool TooSmall(Drive drive) => WantsMacOs && MacOs is { } m && drive.Size < m.Drive;
+
+    /// <summary>A drive was chosen: on to Confirm, downloading the copy first when it is wanted and not here yet.</summary>
+    public async Task ChooseAsync(Drive drive)
+    {
+        if (WantsMacOs && _macPath.Length == 0)
+        {
+            await FetchCopyAsync(drive).ConfigureAwait(false);
+            return;
+        }
+        Select(drive);
+    }
+
+    /// <summary>Also "Try again": the helper carries on with the download by itself.</summary>
+    private async Task FetchCopyAsync(Drive drive)
+    {
+        if (_runner is null || Screen != Screen.ChooseDrive || !drive.Ok || TooSmall(drive) || _cts is not null)
+        {
+            return;
+        }
+        StopTimer();
+        CopyingFor = drive;
+        Problem = null;
+        Cancelling = false;
+        Notice = "";
+        ResetProgress();
+        var cts = new CancellationTokenSource();
+        _cts = cts;
+        Raise();
+
+        var macPath = "";
+        FlashResult r;
+        try
+        {
+            r = await _runner.RunAsync(
+                new[] { "fetch", "--json", "--cache", _cacheDir, "--macos" },
+                e =>
+                {
+                    if (e.Kind == "fetched" && e.Path.Length > 0 && e.Sha256.Length > 0)
+                    {
+                        _imagePath = e.Path;
+                        _imageSha = e.Sha256;
+                    }
+                    else if (e.Kind == "macos-fetched")
+                    {
+                        macPath = e.Path;
+                    }
+                    OnProgressEvent(e);
+                },
+                cts.Token).ConfigureAwait(false);
+        }
+        finally
+        {
+            cts.Dispose();
+            _cts = null;
+        }
+
+        if (r.Cancelled)
+        {
+            LeaveCopy();
+            return;
+        }
+        if (r.Success && macPath.Length > 0)
+        {
+            _macPath = macPath;
+            CopyingFor = null;
+            Select(drive);
+            return;
+        }
+        Problem = FromResult(r, r.Success ? "macOS didn’t download completely. Nothing was written." : null);
+        Raise();
+    }
+
+    /// <summary>Stops the download (it resumes next time), or puts away its failure: back to the drives.</summary>
+    public void CancelCopy()
+    {
+        if (CopyingFor is null)
+        {
+            return;
+        }
+        if (_cts is null)
+        {
+            LeaveCopy();
+            return;
+        }
+        Cancelling = true;
+        Raise();
+        try
+        {
+            _cts?.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+    }
+
+    private void LeaveCopy()
+    {
+        CopyingFor = null;
+        Problem = null;
+        Cancelling = false;
+        Raise();
+        StartTimer();
+        _ = RefreshDrivesAsync();
     }
 
     // Choose a USB drive
@@ -290,7 +457,7 @@ public sealed class Controller : IDisposable
                 Drives = drives;
                 Alike = alike;
                 DriveListLoaded = true;
-                if (Notice == "Could not look for drives. Try Look again.")
+                if (Notice == "Couldn’t look for drives. Nothing was written. Choose Look again.")
                 {
                     Notice = "";
                     changed = true;
@@ -303,7 +470,7 @@ public sealed class Controller : IDisposable
             else
             {
                 DriveListLoaded = true;
-                Notice = "Could not look for drives. Try Look again.";
+                Notice = "Couldn’t look for drives. Nothing was written. Choose Look again.";
                 Raise();
             }
         }
@@ -319,7 +486,8 @@ public sealed class Controller : IDisposable
 
     public void Select(Drive drive)
     {
-        if (Screen != Screen.ChooseDrive || !drive.Ok)
+        if (Screen != Screen.ChooseDrive || !drive.Ok || CopyingFor is not null || TooSmall(drive) ||
+            (WantsMacOs && _macPath.Length == 0))
         {
             return;
         }
@@ -388,7 +556,7 @@ public sealed class Controller : IDisposable
 
         if (!look.Success)
         {
-            Notice = "Could not check the drive. Try again.";
+            Notice = "Couldn’t check the drive. Nothing was written. Pick it again.";
             Selected = null;
             Typed = "";
             Screen = Screen.ChooseDrive;
@@ -416,6 +584,7 @@ public sealed class Controller : IDisposable
 
         Problem = null;
         NextSteps = Array.Empty<string>();
+        CopyWriteFailed = false;
         Screen = Screen.Writing;
         ResetProgress();
         Raise();
@@ -431,6 +600,11 @@ public sealed class Controller : IDisposable
             "--identity", picked.Identity,
             "--confirm", picked.Confirm,
         };
+        if (WantsMacOs)
+        {
+            args.Add("--macos");
+            args.Add(_macPath);
+        }
         var r = await _runner.WriteAsync(args, OnProgressEvent).ConfigureAwait(false);
 
         if (r.Success && r.SawDone)
@@ -443,9 +617,19 @@ public sealed class Controller : IDisposable
             Raise();
             return;
         }
+        // the installer is already good then: the helper says so, and nothing here may say otherwise
+        // `macos` only: after `macos-table` the drive is not a good installer
+        CopyWriteFailed = !r.Declined && r.LastError?.Code == "macos";
+        if (r.LastError?.Code == "macos-pack")
+        {
+            _macPath = "";
+        }
         Problem = r.Declined
             ? new Problem { Message = ElevatedWriter.DeclinedText, Declined = true }
-            : FromResult(r, r.Success ? "The drive was not confirmed as written." : null);
+            : FromResult(r, r.Success ? "The drive was not confirmed as written." : null, Notes,
+                // it ended without saying why: the drive was cleared when the write step was announced
+                StepId is "write" or "readback" or "write-macos" or "readback-macos" or "table" ? "The drive is incomplete and will not start a PC. Your other drives were not touched. Unplug it, plug it back in and write it again. If it keeps happening, copy the details and ask in the Anathema Discord." : "Nothing was written to any drive. Try again. If it keeps happening, copy the details and ask in the Anathema Discord.",
+                (Selected is { } d ? ", " + d.Model + " " + d.Size + " bytes" : "") + (StepId.Length > 0 ? ", step: " + StepId : ""));
         Raise();
     }
 
@@ -462,6 +646,11 @@ public sealed class Controller : IDisposable
             await BeginAsync().ConfigureAwait(false);
             return;
         }
+        if (Screen == Screen.ChooseDrive && CopyingFor is { } drive)
+        {
+            await FetchCopyAsync(drive).ConfigureAwait(false);
+            return;
+        }
         if (Screen == Screen.Writing)
         {
             Problem = null;
@@ -473,7 +662,7 @@ public sealed class Controller : IDisposable
             }
             Selected = null;
             Typed = "";
-            Notice = "If writing had started, the drive may be incomplete. Unplug it, plug it back in and pick it again.";
+            Notice = CopyWriteFailed || !p.Wrote ? "" : "The drive is incomplete and will not start a PC. Unplug it, plug it back in and pick it again.";
             Screen = Screen.ChooseDrive;
             Raise();
             StartTimer();
@@ -483,25 +672,44 @@ public sealed class Controller : IDisposable
 
     public static readonly IReadOnlyList<string> FallbackSteps = new[]
     {
-        "Restart the PC and open the firmware setup (Del or F2). Set UEFI boot, Secure Boot off and CSM off.",
-        "Open the boot menu (F12 on Dell and Lenovo, F11 on MSI and ASRock, F8 on ASUS, F9 on HP) and pick the USB drive.",
+        "If the PC you want to put Anathema on has Windows, save its BitLocker recovery key first: Windows can ask for it later.",
+        "Turn Secure Boot off in that PC's setup screen (BIOS), then restart the PC with the USB drive plugged in.",
+        "Open the boot menu while it starts (usually F12, F11, F10, Esc or Del) and choose the USB drive.",
+        "Follow the steps on screen. The installer sets up macOS on that PC.",
     };
 
-    private static Problem FromResult(FlashResult r, string? fallbackMessage)
+    /// <param name="notes">What the helper logged, such as where the read back differed: part of what a person sends.</param>
+    private static Problem FromResult(FlashResult r, string? fallbackMessage, IReadOnlyList<string>? notes = null, string? stopped = null, string what = "")
     {
         var details = new StringBuilder();
+        // what a person sends starts with what it ran on
+        var version = typeof(Controller).Assembly.GetName().Version?.ToString(3) ?? "";
+        details.AppendLine("Anathema " + version + ", " + Environment.OSVersion.VersionString + what);
+        foreach (var note in notes ?? Array.Empty<string>())
+        {
+            details.AppendLine(note);
+        }
         string message;
         string hint;
+        var wrote = false;
         if (r.StartError is not null)
         {
+            // these are the app's own words about why the helper did not start
             message = r.StartError;
-            hint = "Download the installer again.";
+            hint = r.StartError.Contains("missing", StringComparison.Ordinal) ? "Download the installer again."
+                : r.StartError.Contains("name has characters", StringComparison.Ordinal) ? "Rename the drive in File Explorer, then pick it again."
+                : "Restart Windows and try again.";
         }
         else if (r.LastError is { } e)
         {
-            message = e.Text.Length > 0 ? e.Text : "Something went wrong.";
+            message = e.Text.Length > 0 ? e.Text : "Anathema stopped before it finished.";
             hint = e.Hint;
+            wrote = e.Wrote;
             details.AppendLine("Code: " + e.Code);
+            if (e.Details.Length > 0)
+            {
+                details.AppendLine(e.Details);
+            }
             details.AppendLine(e.Text);
             if (e.Hint.Length > 0)
             {
@@ -510,15 +718,15 @@ public sealed class Controller : IDisposable
         }
         else
         {
-            message = fallbackMessage ?? "It stopped before it finished.";
-            hint = "Try again. It picks up where it stopped.";
+            message = fallbackMessage ?? "Anathema stopped before it finished.";
+            hint = stopped ?? "Try again. It picks up where it stopped.";
         }
         details.AppendLine("Exit code: " + r.ExitCode);
         if (r.StderrTail.Length > 0)
         {
             details.AppendLine(r.StderrTail);
         }
-        return new Problem { Message = message, Hint = hint, Details = details.ToString().TrimEnd() };
+        return new Problem { Message = message, Hint = hint, Wrote = wrote, Details = details.ToString().TrimEnd() };
     }
 
     public void Dispose()

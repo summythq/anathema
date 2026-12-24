@@ -37,7 +37,8 @@ if grep -q 'anathema\.boot=fs' /proc/cmdline; then
 		n=$((n + 1)); sleep 0.25
 	done
 	if [ -f $media/anathema/wifi.sqfs ]; then
-		# into RAM, so the stick is not held and may be pulled
+		# into RAM, so the firmware does not hold the stick. A stick with a copy of macOS is still read during the
+		# installation: it stays in until that has been copied
 		if cp $media/anathema/wifi.sqfs /run/anathema/wifi.sqfs && mount -t squashfs -o loop,ro /run/anathema/wifi.sqfs /run/anathema/fw; then
 			echo -n /run/anathema/fw/lib/firmware > /sys/module/firmware_class/parameters/path
 			say "firmware pack mounted: $(du -sh /run/anathema/wifi.sqfs | cut -f1) (boot medium: $(cat /run/anathema/boot-disk 2>/dev/null))"

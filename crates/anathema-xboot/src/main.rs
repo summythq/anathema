@@ -22,7 +22,7 @@ mod uefi_app {
     use alloc::vec::Vec;
     use anathema_xboot::acpi::{
         append_table_to_xsdt, build_amd_cpu_ssdt, save_firmware_tables, saved_table_name, scan_aml_for_cpus,
-        tables_to_add, update_rsdp_xsdt, xsdt_block_len, xsdt_with_tables, TableDir,
+        tables_to_add, update_rsdp_xsdt, xsdt_block_len, xsdt_entries, xsdt_with_tables, TableDir,
     };
     use anathema_xboot::boot_data::{
         align_up, build_fake_system_table, finalize_boot_args_mmap, gop_framebuffer_base, init_boot_args, pages,
@@ -38,6 +38,7 @@ mod uefi_app {
     use anathema_xboot::tco;
     use anathema_xboot::trustlist;
     use anathema_xboot::twin;
+    use anathema_xboot::pci64;
     use anathema_xboot::rebar::{self, Config as _};
     use anathema_xboot::xhci;
     use anathema_xboot::macho::{
@@ -150,7 +151,11 @@ mod uefi_app {
         out
     }
 
+    // empty when the firmware gave no address
     unsafe fn acpi_table(at: u64) -> &'static [u8] {
+        if at == 0 {
+            return &[];
+        }
         let len = core::ptr::read_unaligned((at + 4) as *const u32) as usize;
         core::slice::from_raw_parts(at as *const u8, len.min(0x40_0000))
     }
@@ -173,10 +178,7 @@ mod uefi_app {
                 return None;
             }
             let xsdt = acpi_table(core::ptr::read_unaligned((rsdp + 24) as *const u64));
-            xsdt.get(36..)?
-                .chunks_exact(8)
-                .map(|e| acpi_table(u64::from_le_bytes(e.try_into().unwrap())))
-                .find(|t| &t[..4] == sig)
+            xsdt_entries(xsdt).map(|at| acpi_table(at)).find(|t| t.starts_with(sig))
         }
     }
 
@@ -201,14 +203,7 @@ mod uefi_app {
                 return Vec::new();
             }
             let xsdt = acpi_table(core::ptr::read_unaligned((rsdp + 24) as *const u64));
-            xsdt.get(36..)
-                .unwrap_or(&[])
-                .chunks_exact(8)
-                .map(|e| u64::from_le_bytes(e.try_into().unwrap()))
-                .filter(|&a| a != 0)
-                .map(|a| acpi_table(a))
-                .filter(|t| t.len() >= 36)
-                .collect()
+            xsdt_entries(xsdt).map(|at| acpi_table(at)).filter(|t| t.len() >= 36).collect()
         }
     }
 
@@ -370,13 +365,12 @@ mod uefi_app {
             let xsdt = acpi_table(core::ptr::read_unaligned((rsdp + 24) as *const u64));
             let mut has_processor = false;
             let mut threads = 0usize;
-            for e in xsdt[36..].chunks_exact(8) {
-                let at = u64::from_le_bytes(e.try_into().unwrap());
+            for at in xsdt_entries(xsdt) {
                 let t = acpi_table(at);
                 let mut aml: &[u8] = &[];
-                if &t[..4] == b"SSDT" {
+                if t.starts_with(b"SSDT") {
                     aml = t;
-                } else if &t[..4] == b"FACP" && t.len() >= 148 {
+                } else if t.starts_with(b"FACP") && t.len() >= 148 {
                     let x = u64::from_le_bytes(t[140..148].try_into().unwrap());
                     let d = if x != 0 {
                         x
@@ -494,6 +488,35 @@ mod uefi_app {
         fn remove(&mut self, name: &str) -> Result<(), String> {
             self.fs.remove_file(self.file(name)?).map_err(|e| alloc::format!("{}", e))
         }
+    }
+
+    /// The machine's config space for pci64.rs
+    struct EcamPci {
+        ecam: u64,
+        first: u8,
+    }
+
+    impl pci64::Pci for EcamPci {
+        fn read32(&mut self, (b, d, f): pci64::Bdf, off: u16) -> u32 {
+            unsafe { rebar::Ecam::new(xhci::cfg_addr(self.ecam, self.first, b, d, f)) }.read32(off)
+        }
+        fn size(&mut self, (b, d, f): pci64::Bdf, off: u16) -> u64 {
+            // the console draws through such a BAR: no timer callback may run while its decode is off
+            let _tpl = unsafe { boot::raise_tpl(boot::Tpl::HIGH_LEVEL) };
+            pci64::size_bar(&mut unsafe { rebar::Ecam::new(xhci::cfg_addr(self.ecam, self.first, b, d, f)) }, off)
+        }
+    }
+
+    /// End of the RAM below 4 GiB, and what the memory map has besides RAM and devices
+    fn memory_below_4g() -> (u64, Vec<pci64::Range>) {
+        let Ok(mm) = boot::memory_map(MemoryType::LOADER_DATA) else { return (0, Vec::new()) };
+        let end = |e: &uefi::mem::memory_map::MemoryDescriptor| e.phys_start + e.page_count * 4096;
+        let ram = |e: &uefi::mem::memory_map::MemoryDescriptor| {
+            matches!(e.ty, MemoryType::CONVENTIONAL | MemoryType::BOOT_SERVICES_DATA | MemoryType::LOADER_DATA)
+        };
+        let ram_end = mm.entries().filter(|&e| ram(e)).map(end).filter(|&e| e <= 1 << 32).max().unwrap_or(0);
+        let other = mm.entries().filter(|&e| !ram(e) && !matches!(e.ty, MemoryType::MMIO | MemoryType::MMIO_PORT_SPACE));
+        (ram_end, other.filter(|&e| e.page_count > 0).map(|e| (e.phys_start, end(e) - 1)).collect())
     }
 
     // \anathema\firmware-acpi\variables.txt: the numbers the tables keep in reserved memory. returns a line for the log
@@ -820,15 +843,15 @@ mod uefi_app {
         blog.extend_from_slice(b"copies: stopped before macOS\n");
         let _ = fs.write(cstr16!("\\anathema\\boot.log"), &blog);
         // an update waiting to be confirmed counts this start only if it goes on
-        let recount = |fs: &mut FileSystem, less: u32| {
-            let anathema_xboot::update::Outcome::Counted(n) = update else { return };
-            let path = cstr16!("\\anathema\\update-pending");
-            let new = fs.read(path).ok().and_then(|raw| anathema_xboot::update::recount(&raw, n.saturating_sub(less)));
-            if let Some(new) = new {
-                let _ = fs.write(path, new.as_bytes());
-            }
+        let recount = |less: u32| {
+            use anathema_xboot::update::{recount, Esp, Outcome, PENDING};
+            let Outcome::Counted(n) = update else { return };
+            with_volume(|v| {
+                let new = v.read(PENDING).and_then(|raw| recount(&raw, n.saturating_sub(less)));
+                new.is_some_and(|new| v.write(PENDING, new.as_bytes()))
+            });
         };
-        recount(fs, 1);
+        recount(1);
         let text = twin::screen(&places);
         if console_there() {
             let _ = uefi::system::with_stdout(|o| o.clear());
@@ -846,7 +869,7 @@ mod uefi_app {
             }
             boot::stall(core::time::Duration::from_millis(50));
         }
-        recount(fs, 0);
+        recount(0);
         let _ = writeln!(note, "copies: going on, C was pressed");
         note
     }
@@ -1131,11 +1154,11 @@ mod uefi_app {
             let xsdt = acpi_table(core::ptr::read_unaligned((rsdp + 24) as *const u64));
             let mut aml = Vec::new();
             let mut dsdt = false;
-            for e in xsdt.get(36..)?.chunks_exact(8) {
-                let t = acpi_table(u64::from_le_bytes(e.try_into().unwrap()));
-                if &t[..4] == b"SSDT" {
+            for at in xsdt_entries(xsdt) {
+                let t = acpi_table(at);
+                if t.starts_with(b"SSDT") {
                     aml.push(t);
-                } else if &t[..4] == b"FACP" && t.len() >= 44 {
+                } else if t.starts_with(b"FACP") && t.len() >= 44 {
                     let x = t.get(140..148).map_or(0, |b| u64::from_le_bytes(b.try_into().unwrap()));
                     let d = if x != 0 { x } else { u32::from_le_bytes(t[40..44].try_into().unwrap()) as u64 };
                     if d != 0 {
@@ -1789,6 +1812,39 @@ mod uefi_app {
     // the boot volume for anathema_xboot::update. raw protocol calls, because FileSystem has no real rename.
     struct Volume(Directory);
 
+    struct BootDisk(boot::ScopedProtocol<uefi::proto::media::block::BlockIO>);
+
+    impl BootDisk {
+        fn open() -> Option<BootDisk> {
+            let device = protocol::<uefi::proto::loaded_image::LoadedImage>(boot::image_handle())?.device()?;
+            let mut io = protocol::<uefi::proto::media::block::BlockIO>(device)?;
+            // what the firmware wrote stays before what is written here
+            (io.media().block_size() == 512 && !io.media().is_read_only() && io.flush_blocks().is_ok()).then_some(BootDisk(io))
+        }
+        fn buffer(&self, len: usize) -> Result<uefi::mem::AlignedBuffer, String> {
+            uefi::mem::AlignedBuffer::from_size_align(len, self.0.media().io_align().max(1) as usize).map_err(|_| "no memory".into())
+        }
+    }
+
+    impl anathema_fat::Disk for BootDisk {
+        fn read(&mut self, at: u64, into: &mut [u8]) -> Result<(), String> {
+            let mut buf = self.buffer(into.len())?;
+            let data = unsafe { core::slice::from_raw_parts_mut(buf.ptr_mut().cast::<u8>(), into.len()) };
+            data.fill(0);
+            let id = self.0.media().media_id();
+            self.0.read_blocks(id, at / 512, data).map_err(|e| alloc::format!("{}", e.status()))?;
+            into.copy_from_slice(data);
+            Ok(())
+        }
+        fn write(&mut self, at: u64, from: &[u8]) -> Result<(), String> {
+            let mut buf = self.buffer(from.len())?;
+            let data = unsafe { core::slice::from_raw_parts_mut(buf.ptr_mut().cast::<u8>(), from.len()) };
+            data.copy_from_slice(from);
+            let id = self.0.media().media_id();
+            self.0.write_blocks(id, at / 512, data).and_then(|_| self.0.flush_blocks()).map_err(|e| alloc::format!("{}", e.status()))
+        }
+    }
+
     impl Volume {
         fn open(&mut self, path: &str, mode: FileMode) -> uefi::Result<FileHandle> {
             let name = uefi::CString16::try_from(path.replace('/', "\\").as_str()).map_err(|_| Status::INVALID_PARAMETER)?;
@@ -1820,6 +1876,13 @@ mod uefi_app {
             }
         }
         fn write(&mut self, path: &str, data: &[u8]) -> bool {
+            // the same length goes over the old contents, so that a cut leaves the one or the other: the count of starts
+            if !data.is_empty() && self.read(path).is_some_and(|old| old.len() == data.len()) {
+                let Some(mut file) = self.open(path, FileMode::ReadWrite).ok().and_then(FileHandle::into_regular_file) else {
+                    return false;
+                };
+                return file.write(data).is_ok() && file.flush().is_ok();
+            }
             // there is no truncate: delete, then create
             if self.exists(path) != Some(false) && !self.remove(path) {
                 return false;
@@ -1851,6 +1914,9 @@ mod uefi_app {
                 return false;
             };
             file.set_info(info).is_ok() && file.flush().is_ok()
+        }
+        fn disk(&mut self) -> Option<alloc::boxed::Box<dyn anathema_fat::Disk + '_>> {
+            Some(alloc::boxed::Box::new(BootDisk::open()?))
         }
     }
 
@@ -1902,9 +1968,25 @@ mod uefi_app {
         com1(&note);
         if done == Outcome::RolledBack {
             boot::stall(core::time::Duration::from_secs(5));
-            uefi::runtime::reset(uefi::runtime::ResetType::COLD, Status::SUCCESS, None);
+            let mut why = String::new();
+            if take_back(&mut why) {
+                uefi::runtime::reset(uefi::runtime::ResetType::COLD, Status::SUCCESS, None);
+            }
+            print!("{}", why);
+            com1(&why);
         }
         fail_for(&trustlist::stop_message(fault), 60)
+    }
+
+    fn take_back(why: &mut String) -> bool {
+        with_volume(|v| anathema_xboot::update::take_back(v, why))
+    }
+
+    // run() has the volume open and lets nobody else have it
+    fn with_volume(f: impl FnOnce(&mut Volume) -> bool) -> bool {
+        let device = protocol::<uefi::proto::loaded_image::LoadedImage>(boot::image_handle()).and_then(|i| i.device());
+        let Some(mut fs) = device.and_then(protocol::<uefi::proto::media::fs::SimpleFileSystem>) else { return false };
+        fs.open_volume().is_ok_and(|root| f(&mut Volume(root)))
     }
 
     pub(super) fn run() -> Status {
@@ -1932,6 +2014,11 @@ mod uefi_app {
         println!("previous kernel log: {} bytes", prev_log.len());
 
         let mut update_note = String::new();
+        if with_volume(|v| anathema_xboot::update::mend(v, &mut update_note)) {
+            print!("{}", update_note);
+            com1(&update_note);
+            uefi::runtime::reset(uefi::runtime::ResetType::COLD, Status::SUCCESS, None);
+        }
         let update = check_update(&mut update_note);
         let fs_proto = match boot::get_image_file_system(boot::image_handle()) {
             Ok(p) => p,
@@ -1939,7 +2026,8 @@ mod uefi_app {
         };
         let mut fs = FileSystem::new(fs_proto);
         // Stay on the filesystem that loaded us. The UEFI filesystem writer flushes
-        // each checkpoint. Never switch to a raw disk or write after ExitBootServices.
+        // each checkpoint. Never switch to a raw disk (but for the last
+        // writes before a reset, see take_back and mend) or write after ExitBootServices.
         let paths = [
             cstr16!("\\anathema\\early0.log"),
             cstr16!("\\anathema\\early1.log"),
@@ -1979,7 +2067,12 @@ mod uefi_app {
         }
         if update == anathema_xboot::update::Outcome::RolledBack {
             boot::stall(core::time::Duration::from_micros(2_000_000));
-            uefi::runtime::reset(uefi::runtime::ResetType::COLD, Status::SUCCESS, None);
+            let mut why = String::new();
+            if take_back(&mut why) {
+                uefi::runtime::reset(uefi::runtime::ResetType::COLD, Status::SUCCESS, None);
+            }
+            print!("{}", why);
+            com1(&why);
         }
         // switch the machine off: macos cannot (its shutdown ends in the _halt_all_cpus reset hook, no acpi s5).
         // a) \anathema\xpoweroff: deleted first, so a failed delete never turns into a power-off on every start;
@@ -2108,6 +2201,24 @@ mod uefi_app {
         let (args, fwcfg_note) = fwcfg::with_scanout_arg(&args, &fwcfg_probe);
         println!("{}", fwcfg_note);
         let args = anathema_xboot::update::with_started_arg(&args, started_from());
+        // a graphics card that the firmware put above 4 GiB and that has no room below: macOS may leave it there
+        let mut pci64_note = String::from("pci64: no MCFG, not checked");
+        let mut too_large_card = false;
+        let args = match acpi_find(b"MCFG").and_then(xhci::mcfg_segment0) {
+            Some((ecam, first, last)) => {
+                let survey = pci64::survey(&mut EcamPci { ecam, first }, first, last);
+                too_large_card = !survey.too_large.is_empty();
+                let (ram_end, reserved) = memory_below_4g();
+                let ecam = (ecam, ecam + ((last - first) as u64 + 1 << 20) - 1);
+                let (args, note) = pci64::with_places_above_4g(&args, &survey, ram_end, &reserved, ecam);
+                pci64_note = note;
+                for (at, bar, base, size) in survey.too_large {
+                    pci64_note += &alloc::format!("\npci64: {:02x}:{:02x}.{} BAR{} at {:#x} stays {} MiB", at.0, at.1, at.2, bar, base, size >> 20);
+                }
+                args
+            }
+            None => args,
+        };
         let want_csr_internal = args.split_whitespace().any(|a| a == "anxcsrint=1");
         // \anathema\xwatchdog: panic this many seconds after the kernel starts, for runs that stall without one
         // \anathema\xwatchdog-try: the same, but only on a test boot, so an unattended test that hangs still ends in a
@@ -2214,13 +2325,14 @@ mod uefi_app {
                 return unusable_list(fault, trial_kc);
             }
         }
+        let mut kext_note = String::new();
         if want_amd_patch {
             // iopcifamily probeBusGated: never turn on pcie 10-bit tags, amd_vanilla needs this on b550/x570
             let hits = patch_pci_10bit_tags(&mut kext_blob);
             if hits == 1 {
-                println!("amd: pci 10-bit tags disabled");
+                kext_note.push_str("amd: pci 10-bit tags disabled\n");
             } else {
-                println!("amd: pci 10-bit tag site found {} times, not patched", hits);
+                let _ = writeln!(kext_note, "amd: pci 10-bit tag site found {} times, not patched", hits);
             }
         }
         // xhcis with a single interrupt vector only signal interrupter 0, where apple's driver expects transfer
@@ -2229,21 +2341,22 @@ mod uefi_app {
         if let Some((ecam, first, last)) = acpi_find(b"MCFG").and_then(xhci::mcfg_segment0) {
             for (b, d, f, cfg) in unsafe { xhci::functions(ecam, first, last) } {
                 let n = xhci::msi_vectors(cfg);
-                println!("xhci {:02x}:{:02x}.{}: {} msi vector(s)", b, d, f, n);
+                let _ = writeln!(kext_note, "xhci {:02x}:{:02x}.{}: {} msi vector(s)", b, d, f, n);
                 vectors.push(n);
             }
         }
         if vectors.contains(&1) && !xhci::intx_wanted(&vectors) {
-            println!("xhci: another xhci has more msi vectors, AppleUSBXHCIPCI keeps msi");
+            kext_note.push_str("xhci: another xhci has more msi vectors, AppleUSBXHCIPCI keeps msi\n");
         }
         if xhci::intx_wanted(&vectors) {
             let hits = patch_xhci_intx(&mut kext_blob);
             if hits == 1 {
-                println!("xhci: single msi vector, AppleUSBXHCIPCI takes intx");
+                kext_note.push_str("xhci: single msi vector, AppleUSBXHCIPCI takes intx\n");
             } else {
-                println!("xhci: single msi vector, but the AppleUSBXHCIPCI sites matched {} times, not patched", hits);
+                let _ = writeln!(kext_note, "xhci: single msi vector, but the AppleUSBXHCIPCI sites matched {} times, not patched: usb will take seconds per transfer", hits);
             }
         }
+        print!("{}", kext_note);
         let xkc = parse_xkc_header(&kext_blob);
         checkpoint!("kext collection: {} bytes; header recognized: {}", kext_blob.len(), xkc.is_some());
         let have_kext = xkc.is_some();
@@ -2950,6 +3063,7 @@ mod uefi_app {
                 hw.push_str("  every page is mapped writable\n");
             }
         }
+        hw.push_str(&kext_note);
         hw.push_str(&sleep_note);
         hw.push_str(&s3_note);
         if let Ok(mm) = boot::memory_map(MemoryType::LOADER_DATA) {
@@ -3006,9 +3120,9 @@ mod uefi_app {
             println!("usb handoff: no MCFG, skipped");
             hw.push_str("usb handoff: no MCFG, skipped\n");
         }
-        // NVIDIA BAR1 over 256 MiB (resizable BAR on): macOS's PCI configurator cannot place a BAR over 1 GiB, so
-        // BAR1 is shrunk to 256 MiB at the same address (rebar.rs). Last thing before the hand-over: the firmware's
-        // boot screen is up and stays where it is. anxrebar=0 leaves BAR1 as the firmware set it.
+        // display cards with a BAR over 256 MiB (resizable BAR on): macOS's PCI configurator takes none over 1 GiB and
+        // places all below 4 GiB, so it is shrunk to 256 MiB at the same address (rebar.rs). Last thing before the
+        // hand-over: the firmware's boot screen is up and stays where it is. anxrebar=0 leaves the BARs as they are.
         {
             let mut note = |s: &str| {
                 println!("{}", s);
@@ -3017,30 +3131,43 @@ mod uefi_app {
                 hw.push_str(s);
                 hw.push('\n');
             };
+            note(&pci64_note);
             if args.split_whitespace().any(|a| a == "anxrebar=0") {
-                note("rebar: off (anxrebar=0), NVIDIA BAR1 left as the firmware set it");
+                note("rebar: off (anxrebar=0), display cards left as the firmware set them");
             } else if let Some((ecam, first, last)) = acpi_find(b"MCFG").and_then(xhci::mcfg_segment0) {
-                let cards = unsafe { rebar::nvidia_displays(ecam, first, last) };
+                let cards = unsafe { rebar::displays(ecam, first, last) };
                 if cards.is_empty() {
-                    note("rebar: no NVIDIA display card");
+                    note("rebar: no display card");
                 }
                 for (b, d, f, at) in cards {
                     let mut c = unsafe { rebar::Ecam::new(at) };
                     let id = c.read32(0);
-                    // no timer callback may touch the card (the console draws through BAR1) while its decode is off;
-                    // nothing in shrink_bar1 allocates or calls the firmware
-                    let outcome = {
-                        let _tpl = unsafe { boot::raise_tpl(boot::Tpl::HIGH_LEVEL) };
-                        rebar::shrink_bar1(&mut c, gop_fb)
+                    let name = alloc::format!("rebar {:02x}:{:02x}.{} {:04x}:{:04x}", b, d, f, id & 0xffff, id >> 16);
+                    let Some(entries) = rebar::entries(&mut c) else {
+                        note(&alloc::format!("{}: no resizable BAR capability, left alone", name));
+                        continue;
                     };
-                    note(&alloc::format!(
-                        "rebar {:02x}:{:02x}.{} {:04x}:{:04x}: {}",
-                        b, d, f, id & 0xffff, id >> 16, rebar::describe(&outcome)
-                    ));
+                    for e in entries {
+                        // no timer callback may touch the card (the console draws through this BAR) while its decode
+                        // is off; nothing in shrink allocates or calls the firmware
+                        let outcome = {
+                            let _tpl = unsafe { boot::raise_tpl(boot::Tpl::HIGH_LEVEL) };
+                            rebar::shrink(&mut c, e, gop_fb)
+                        };
+                        note(&alloc::format!("{}: {}", name, rebar::describe(e.bar, &outcome)));
+                        too_large_card |= outcome.too_large();
+                    }
                 }
             } else {
-                note("rebar: no MCFG, NVIDIA BAR1 not checked");
+                note("rebar: no MCFG, display cards not checked");
             }
+        }
+        // nothing to be done here, so at least say it while the screen still works
+        if too_large_card {
+            println!("\nThe graphics card has a memory window (BAR) over 1 GiB, which macOS cannot use.");
+            println!("The picture will probably stand still in a moment. Turn Resize BAR (Smart Access Memory) off");
+            println!("in the PC's firmware setup, then start again.\n");
+            com1("rebar: a card's bar stays over 1 GiB, macOS will lose the picture\n");
         }
         // opt-in hardware watchdog: a hung boot resets the machine, and so does a good one after the set time
         match fs.read(cstr16!("\\anathema\\watchdog")) {
@@ -3083,7 +3210,8 @@ mod uefi_app {
         }
         checkpoint!("USB handoff stage complete; leaving boot services next");
         drop(early);
-        println!("leaving boot services (pausing 4 s)");
+        let pause = if too_large_card { 20 } else { 4 };
+        println!("leaving boot services (pausing {} s)", pause);
         if !args.split_whitespace().any(|arg| arg == "-v") {
             if let Ok(mask) = fs.read(cstr16!("\\anathema\\xlogo.raw")) {
                 if show_boot_graphic(&mask) {
@@ -3094,7 +3222,7 @@ mod uefi_app {
                 }
             }
         }
-        boot::stall(core::time::Duration::from_micros(4_000_000));
+        boot::stall(core::time::Duration::from_secs(pause));
         com1("anathema-xboot: exiting boot services\n");
 
         // nothing may allocate after exit_boot_services

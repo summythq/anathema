@@ -80,6 +80,17 @@ entry.pfield:focus-within { outline: 2px solid #D7191F; outline-offset: 3px; }
 entry.pfield selection { background-color: #111111; color: #FFFFFF; }
 
 
+/* tick (5.4): 22 square, 12 to the label */
+checkbutton.tick { border-spacing: 12px; padding: 0; outline: none; }
+checkbutton.tick check {
+  min-width: 18px; min-height: 18px; margin: 0; padding: 0;
+  background-color: #FFFFFF; background-image: none; color: #111111;
+  border: 2px solid #111111; border-radius: 0; box-shadow: none;
+}
+checkbutton.tick:focus-visible { outline: 2px solid #D7191F; outline-offset: 3px; }
+label.macnote link, label.macnote link:visited { color: #3A3A3C; }
+label.macnote link:focus-visible { outline: 2px solid #D7191F; }
+
 /* notices (5.3) */
 .notice { padding-left: 12px; border-left: 4px solid #111111; }
 .notice-warn { border-left-color: #D7191F; }

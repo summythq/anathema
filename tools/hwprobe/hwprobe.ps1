@@ -16,7 +16,7 @@ $ErrorActionPreference = "SilentlyContinue"
 function One([object]$v) {
     if ($null -eq $v) { return "" }
     $s = ([string]$v) -replace '[\x00-\x1f\x7f]', ' '
-    $s = $s.Trim()
+    $s = ($s -creplace '8S[0-9A-Z]{18,}', '(part code)').Trim()    # Lenovo's "8S" part code holds a serial number
     if ($s.Length -gt 80) { $s = $s.Substring(0, 80) }
     return $s
 }

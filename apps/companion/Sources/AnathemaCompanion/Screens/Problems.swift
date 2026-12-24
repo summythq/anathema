@@ -18,7 +18,7 @@ struct ProblemsView: View {
                     SysButton(title: "Read the FAQ online") { NSWorkspace.shared.open(Links.faq) }
                 }
                 ForEach(model.problems) { p in ProblemRow(problem: p) }
-                Text("Not here? Make a hardware report and tell us.").voice(18, color: Theme.ink2).padding(.top, 14)
+                Text("Not here? Make a hardware report and ask in #hardware-support on Discord. Add a photo of the screen, but none that shows serial numbers.").voice(18, color: Theme.ink2).fixedSize(horizontal: false, vertical: true).padding(.top, 14)
                 SysButton(title: "Go to Report") { model.section = .report }.padding(.top, 6)
             }
             .frame(maxWidth: .infinity, alignment: .leading)

@@ -22,7 +22,7 @@ public enum Licenses {
         // THIRD_PARTY.md opens with the same words as the heading above it.
         var notices = trim(thirdParty)
         if notices.hasPrefix("# Third-party code\n") { notices = trim(String(notices.drop { $0 != "\n" })) }
-        return [("Anathema", trim(anathema)), ("Third-party code", notices), ("Fonts", fonts.map(trim).joined(separator: "\n\n"))]
+        return [("Anathema", trim(anathema)), ("Third-party code", Texts.rustLicenses + "\n\n" + notices), ("Fonts", fonts.map(trim).joined(separator: "\n\n"))]
             .map { "\($0.0)\n\n\($0.1)\n" }
             .joined(separator: "\n\n")
     }

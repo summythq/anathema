@@ -8,11 +8,13 @@ running installer recognises its own stick), anathema/cmdline.txt (kernel argume
 LICENSES/ (the firmware licences). Needs mtools; no root, no loop device.
 """
 import argparse
+import hashlib
 import os
 import struct
 import subprocess
 import sys
 import tempfile
+import uuid
 import zlib
 
 MIB = 1 << 20
@@ -21,6 +23,12 @@ MIB = 1 << 20
 def guid(s):
     h = bytes.fromhex(s.replace("-", ""))
     return h[3::-1] + h[5:3:-1] + h[7:5:-1] + h[8:]
+
+
+def ids(image_id):
+    """The disk's and the partition's GUID: from the image id, so the same build gives the same image, but never the same
+    one twice, because Windows takes a disk offline ("Collision") when its GUID is also its partition's."""
+    return [uuid.UUID(bytes=hashlib.sha256(f"{what} {image_id}".encode()).digest()[:16], version=4).bytes_le for what in ("disk", "partition")]
 
 
 def gpt(sectors, first, last, disk_id, part_id):
@@ -54,9 +62,8 @@ def main():
     total = part + 2 * MIB
     sectors = total // 512
     first, last = 2048, 2048 + part // 512 - 1
-    # ids from the image id, so the same build gives the same image
-    seed = (a.id.encode() * 8)[:32]
-    front, back = gpt(sectors, first, last, seed[:16], seed[16:])
+    disk_id, part_id = ids(a.id)
+    front, back = gpt(sectors, first, last, disk_id, part_id)
     with open(a.out, "wb") as f:
         f.truncate(total)
         f.write(front)
@@ -64,7 +71,7 @@ def main():
         f.write(back)
     fat = f"{a.out}@@{first * 512}"
     run = lambda *c: subprocess.run(c, check=True, env={**os.environ, "MTOOLS_SKIP_CHECK": "1"})
-    run("mformat", "-i", fat, "-F", "-T", str(part // 512), "-h", "255", "-s", "63", "-v", "ANATHEMA", "-N", seed[:4].hex(), "::")
+    run("mformat", "-i", fat, "-F", "-T", str(part // 512), "-h", "255", "-s", "63", "-v", "ANATHEMA", "-N", disk_id[:4].hex(), "::")
     run("mmd", "-i", fat, "::EFI", "::EFI/BOOT", "::anathema")
     run("mcopy", "-i", fat, a.efi, "::EFI/BOOT/BOOTX64.EFI")
     if a.pack:
@@ -82,4 +89,5 @@ def main():
     print(f"{a.out}: {total / MIB:.0f} MiB")
 
 
-main()
+if __name__ == "__main__":
+    main()

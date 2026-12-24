@@ -10,7 +10,7 @@ final class HardwareReportTests: XCTestCase {
 
     func testTheReportHasWhatDevelopersAskFor() {
         let text = HardwareReport.text(mock(), scrubber: Scrubber())
-        for expected in ["Anathema: 1.0.0", "macOS: 27.3 (27D5105a)", "Board: Dell Inc. 0PC5F7", "Processor: Intel(R) Core(TM) i5-4570",
+        for expected in ["Anathema: 1.0.0", "App: 1.0.0, build a1b2c3d", "macOS: 27.3 (27D5105a)", "Board: Dell Inc. 0PC5F7", "Processor: Intel(R) Core(TM) i5-4570",
                          "Resize BAR: Looks off (256 MB memory window)", "PCI 1002:67df, subsystem 1028:05a4, class 030000",
                          "driver: net.summyt.anathema.em (AnathemaEM)", "Wi-Fi", "PCI 14c3:7961", "driver: none", "codec 1028:05a4",
                          "USB 0a12:0001", "1: 2560 x 1440, 60 Hz", "Kernel_2026-12-21-090113.panic"] {
@@ -50,6 +50,13 @@ final class HardwareReportTests: XCTestCase {
         XCTAssertFalse(String(describing: node).contains("1234ABCD5678"))
         XCTAssertFalse(String(describing: node).contains("S4EVNF0M812345"))
         XCTAssertFalse(RegNode.keys.contains { $0.lowercased().contains("serial") })
+    }
+
+    func testTheReportNamesAnInstallThatSaysZeroOneZeroAsItIs() {
+        var info = MockSystemInfo().read()
+        info.install?.system = "0.1.0"
+        let text = HardwareReport.text(MockHardwareProbe().snapshot(info: info, appVersion: "0.2.0"), scrubber: Scrubber())
+        XCTAssertTrue(text.contains("Anathema: 0.1.0 or 0.1.1\nApp: 0.2.0, build a1b2c3d\n"), text)
     }
 
     func testResizeBAR() {

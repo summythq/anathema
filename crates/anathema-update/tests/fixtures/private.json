@@ -1,0 +1,55 @@
+{
+ "known": {
+  "users": [
+   "jdoe",
+   "Jane Quimby Doe"
+  ],
+  "computers": [
+   "Janes-Mac-Pro",
+   "Jane's Mac Pro"
+  ]
+ },
+ "lines": "user jdoe logged in on Janes-Mac-Pro (Jane's Mac Pro) as Jane Quimby Doe\nopen /Users/jdoe/Documents/Tax Returns/2026.pdf failed\nopen \"/Users/maryk/Desktop/x\" and /home/kowalski/.config\npath \\/Users\\/jdoe\\/Library\\/Logs\nsaved ~/Documents/Tax Returns/a.txt\nmounted /Volumes/Backup of Bob\nIOPlatformSerialNumber = \"C02ZX9ABCDEF\"\nSerial Number: WD-WCC4E1234567\nusb 1-1: SerialNumber: 1234ABCD5678\ndisk S4EVNF0M812345 is /dev/disk/by-id/wwn-0x5002538e40a1b2c3\n  12.3 Installer info  wifi: joining \"Doe Family 5G\"\n  13.0 Installer warn  wifi: \"OtherNet\" did not answer in time.\n  14.0 Kernel    info  wlan0: connected to 'Cafe Guest'\nSSID=OtherNet\n  \"SSID_STR\" : \"OtherNet\",\nen0 a4:83:e7:12:9b:0c and A4-83-E7-12-9B-0C, enxa483e7129b0c, IOMACAddress <a483e7129b0c>\naddress 192.168.1.42, router 10.0.0.7.\nv6 fe80::1c2a:9ff:fe33:4455%en0 and 2001:0db8:85a3:0000:0000:8a2e:0370:7334\nmail bob@example.com\nboot-uuid=5f0c1e2d-1111-2222-3333-944455556666\n\"crashReporterKey\":\"4f9a2c7d8e1b3a5c4f9a2c7d8e1b3a5c4f9a2c7d\"\nfull name: Mary Kowalski\nhost kowalski-pc.local\nserial=C02MADEUP123\nboard-serial=C02123456789ABCDE\nrom=abcdefabcdef\nMLB C02123456789ABCDE\n4D1EDE05-38C7-4A6A-9CC6-4BCCA8B38C14:ROM = <a1b2c3d4e5f6>",
+ "secrets": [
+  "jdoe",
+  "Jane",
+  "Quimby",
+  "Janes-Mac-Pro",
+  "C02ZX9ABCDEF",
+  "S4EVNF0M812345",
+  "Doe Family",
+  "OtherNet",
+  "Cafe Guest",
+  "a4:83:e7:12:9b:0c",
+  "A4-83-E7-12-9B-0C",
+  "a483e7129b0c",
+  "192.168.1.42",
+  "10.0.0.7",
+  "fe80::1c2a:9ff:fe33:4455",
+  "2001:0db8:85a3:0000:0000:8a2e:0370:7334",
+  "/Users/",
+  "/home/",
+  "Tax Returns",
+  "Backup of Bob",
+  "bob@example.com",
+  "5f0c1e2d-1111-2222-3333-944455556666",
+  "WD-WCC4E1234567",
+  "1234ABCD5678",
+  "5002538e40a1b2c3",
+  "maryk",
+  "Kowalski",
+  "4f9a2c7d8e1b3a5c",
+  "C02MADEUP123",
+  "C02123456789ABCDE",
+  "abcdefabcdef",
+  "a1b2c3d4e5f6"
+ ],
+ "keep": [
+  "Anathema 1.2.0, macOS 27.3 (26C62), loader 1.2.0",
+  "8086:153a (subsystem 1028:05a4), class 020000",
+  "2026-12-23 12:34:56.789 +0100 started",
+  "panic: IOService::start(IOPCIDevice*) + 0x1a2, IOFB::add(AbCd::de)",
+  "address 0xffffff8000200000 serial=3 -v anfb=1",
+  "pci 0000:01:00.0: ROM [mem 0xfc000000-0xfc07ffff pref], Boot ROM: disabled"
+ ]
+}

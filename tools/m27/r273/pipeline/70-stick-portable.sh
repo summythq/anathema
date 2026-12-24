@@ -122,7 +122,7 @@ KEXT_HOW="a Mac-built one, or M27_KEXT_LINUX=1 to build it here (needs tools/m27
 # kext_build NAME: build kext/NAME in a copy (the repo stays clean) and put NAME.kext in $S/ext_ana
 kext_build() {
   local src=$S/${1}_src
-  rm -rf "$src"; cp -R "$M27T/kext/$1" "$src"
+  rm -rf "$src"; cp -R "$M27T/kext/$1" "$src"; cp -R "$M27T/kext/shared" "$S/"     # some include ../shared/
   if [ "$KEXT_BUILD" = native ]; then (cd "$src" && bash ./build.sh) >"$S/${1}_build.log" 2>&1
   else SDK=$KEXT_SDK bash "$M27T/kext/portable/build.sh" "$src" >"$S/${1}_build.log" 2>&1; fi ||
     { grep -m10 -E 'error|anathema-kextld' "$S/${1}_build.log" >&2; die "$1 build failed (log: $S/${1}_build.log)"; }
@@ -166,6 +166,7 @@ python3 -I "$P/gen_ahci_override.py" "$S/ext_ovr/AppleAHCIPort.kext" "$KDK273/Ex
 
 # ---- 3. AnathemaAccel: the prebuilt kext goes into $S/ext_ana (checked: Info.plist, a Mach-O kext binary, our bundle id)
 log "AnathemaAccel ($ACCEL_SRC)"
+rm -rf "$S/shared"; cp -R "$M27T/kext/shared" "$S/shared"   # the kext copies next to it include ../shared/*.h
 rm -rf "$S/accel_src" "$S/ext_ana"; mkdir -p "$S/ext_ana"
 if [ "$ACCEL_SRC" = BUILD ]; then
   kext_build AnathemaAccel
@@ -266,15 +267,18 @@ if [ "${M27_NET_RE:-0}" = 1 ]; then
   log "AnathemaRE ($KEXT_BUILD build)"; kext_build AnathemaRE
   NET_ROOTS="$NET_ROOTS net.summyt.anathema.re"
 fi
-# M27_NET_RGE=1 (experimental, needs M27_NET=1; tested only on QEMU's rtl8125 model): AnathemaRGE, a port of OpenBSD's
-# rge(4) for the Realtek RTL8125A/B/D. Realtek's MAC and PHY microcode is compiled in: kext/AnathemaRGE/fetch_firmware.py
-# downloads OpenBSD's rgemcode.h at a pinned revision (hash checked; RGE_MCODE=path for a local copy) when the kext is
-# built, and Realtek's notice is copied next to the stick. The RTL8125CP is left to Apple's AppleEthernetRL, which
-# M27_NET=1 already carries.
-if [ "${M27_NET_RGE:-0}" = 1 ]; then
-  [ "${M27_NET:-0}" = 1 ] || die "M27_NET_RGE=1 needs M27_NET=1 (AnathemaRGE sits on IONetworkingFamily)"
+# AnathemaRGE, a port of OpenBSD's rge(4) for the Realtek RTL8125A/B/BP/D and RTL8126 (one real
+# RTL8125B board at 1 Gbit, the rest on QEMU's rtl8125 model). On every M27_NET=1 stick: Apple's AppleEthernetRL matches those chips too but refuses every revision except the
+# RTL8125CP, so without this one they have no en0. AnathemaRGE's probe reads the revision and leaves the CP to Apple's.
+# Realtek's MAC and PHY microcode is compiled in: kext/AnathemaRGE/fetch_firmware.py downloads OpenBSD's rgemcode.h at a
+# pinned revision (hash checked; RGE_MCODE=path for a local copy) when the kext is built, and Realtek's notice is copied
+# next to the stick. M27_NET_RGE=0 leaves it out.
+if [ "${M27_NET:-0}" != 1 ]; then
+  [ "${M27_NET_RGE:-0}" != 1 ] || die "M27_NET_RGE=1 needs M27_NET=1 (AnathemaRGE sits on IONetworkingFamily)"
+elif [ "${M27_NET_RGE:-1}" = 1 ]; then
   log "AnathemaRGE ($KEXT_BUILD build)"; kext_build AnathemaRGE
   cp "$S/AnathemaRGE_src/rge-license" "$S/LICENCE.rge_firmware"
+  grep -q 'Realtek Semiconductor' "$S/LICENCE.rge_firmware" || die "no Realtek notice for AnathemaRGE's microcode (rge-license)"
   NET_ROOTS="$NET_ROOTS net.summyt.anathema.rge"
 fi
 # M27_NET_IX=1 (experimental, needs M27_NET=1; tested only on QEMU's emulated X550/X540/82599, no real card yet): AnathemaIX,
@@ -393,16 +397,21 @@ case ${M27_WIFI:-} in
   *) die "M27_WIFI must be native or intel, not '$M27_WIFI'" ;;
 esac
 
-# M27_LAPTOP=1 (experimental, off by default; as in 70-stick.sh): Anathema's own laptop drivers. PS/2 keyboard and
-# touchpad (kext/AnathemaPS2), ACPI battery, AC, lid, backlight and embedded controller (kext/AnathemaPlatform) and HID
-# over I2C touchpads (kext/AnathemaI2CHID), with the AMD GPIO controller their interrupt comes through on AMD laptops
-# (kext/AnathemaAMDGPIO). Each stays unloaded, or finds nothing to do, without the hardware.
-# Boot-arg anacpi_events=1 gives them the firmware's ACPI events (Notify()); without it they poll.
+# A laptop's own keyboard and touchpad, in by default where kexts are built from source (M27_INPUT=0 leaves them out):
+# PS/2 (kext/AnathemaPS2) and HID over I2C (kext/AnathemaI2CHID), with the AMD GPIO controller a touchpad's interrupt
+# comes through on AMD laptops (kext/AnathemaAMDGPIO). They look for their devices in ACPI and touch nothing without them.
+# M27_LAPTOP=1 (experimental, off by default; as in 70-stick.sh) adds ACPI battery, AC, lid, backlight and embedded
+# controller (kext/AnathemaPlatform), and boot-arg anacpi_events=1, which gives it the firmware's ACPI events (Notify());
+# without it it polls.
 LAPTOP_ROOTS=; LAPTOP_ARGS=
+if [ -n "$KEXT_BUILD" ] && [ "${M27_INPUT:-1}" = 1 ]; then
+  for k in AnathemaPS2 AnathemaI2CHID AnathemaAMDGPIO; do log "$k ($KEXT_BUILD build)"; kext_build $k; done
+  LAPTOP_ROOTS="net.summyt.anathema.ps2 net.summyt.anathema.i2chid net.summyt.anathema.amdgpio"
+fi
 if [ "${M27_LAPTOP:-0}" = 1 ]; then
   [ -n "$KEXT_BUILD" ] || die "M27_LAPTOP=1 builds its drivers from source: on Linux that needs M27_KEXT_LINUX=1 (and tools/m27/kext/fetch_kernel_headers.py)"
-  for k in AnathemaPS2 AnathemaPlatform AnathemaI2CHID AnathemaAMDGPIO; do log "$k ($KEXT_BUILD build)"; kext_build $k; done
-  LAPTOP_ROOTS="net.summyt.anathema.ps2 net.summyt.anathema.platform net.summyt.anathema.i2chid net.summyt.anathema.amdgpio"; LAPTOP_ARGS=" anacpi_events=1"
+  log "AnathemaPlatform ($KEXT_BUILD build)"; kext_build AnathemaPlatform
+  LAPTOP_ROOTS="$LAPTOP_ROOTS net.summyt.anathema.platform"; LAPTOP_ARGS=" anacpi_events=1"
 fi
 
 # ---- 4. kext collection (+ the IONDRV timing patch)

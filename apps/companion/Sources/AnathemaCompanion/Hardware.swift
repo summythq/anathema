@@ -66,7 +66,10 @@ struct ScreenInfo: Equatable, Sendable {
 struct PCSnapshot: Equatable, Sendable {
     var macOSVersion = SystemInfo.unknown
     var macOSBuild = SystemInfo.unknown
+    /// The installed system, from install.json. Not the app's version.
     var anathema = SystemInfo.unknown
+    var app = SystemInfo.unknown
+    var build = SystemInfo.unknown
     var loader = SystemInfo.unknown
     var drivers = SystemInfo.unknown
     var core = SystemInfo.unknown
@@ -249,6 +252,7 @@ enum HardwareReport {
         var lines = [
             "Anathema hardware report", "",
             "Anathema: \(known(s.anathema))",
+            "App: \(known(s.app)), build \(known(s.build))",
             "macOS: \(known(s.macOSVersion)) (\(known(s.macOSBuild)))",
             "Loader: \(known(s.loader)), drivers: \(known(s.drivers)), system files: \(known(s.core))", "",
             "Board: \([s.boardVendor, s.board].compactMap { $0 }.joined(separator: " ").isEmpty ? "Not known" : [s.boardVendor, s.board].compactMap { $0 }.joined(separator: " "))",

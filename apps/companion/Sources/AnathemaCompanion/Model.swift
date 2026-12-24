@@ -303,7 +303,7 @@ final class CompanionModel {
             }
         // an undo the user asked for is "rolled-back" too
         case .rolledBack where s.message.contains("did not start"):
-            tell(info.install.map { "The last update did not start, so Anathema went back to version \($0.system)." } ?? s.message, at: at)
+            tell(info.install.map { "The last update did not start, so Anathema went back to version \(InstallInfo.shown($0.system))." } ?? s.message, at: at)
         case .done where s.action == .apply && !version.isEmpty && install == .idle:
             if let boot = services.bootTime(), at > boot { install = .installed(version: version) }
         default:
@@ -356,7 +356,7 @@ final class CompanionModel {
 
     var canUndo: Bool { info.install?.previous != nil && services != nil && !busy }
 
-    var undoVersion: String? { info.install?.previous?.system }
+    var undoVersion: String? { info.install?.previous.map { InstallInfo.shown($0.system) } }
 
     /// Downloads, verifies and installs the available update through the root helper.
     func installUpdate() async {

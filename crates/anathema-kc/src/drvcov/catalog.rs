@@ -112,6 +112,15 @@ pub fn from_xkc(path: &Path) -> Result<Catalog> {
     from_prelink_plist(xkc_plist(&data)?, &path.display().to_string())
 }
 
+/// Bundle id and CFBundleVersion of every kext in an xkc.bin
+pub fn xkc_versions(xkc: &[u8]) -> Result<Vec<(String, String)>> {
+    let text = std::str::from_utf8(xkc_plist(xkc)?).context("prelink info is not utf-8")?;
+    let root = normalize(plist::parse(text).context("parsing the prelink info")?);
+    let list = root.get("_PrelinkInfoDictionary").and_then(Value::as_array).context("no _PrelinkInfoDictionary")?;
+    let word = |i: &Value, k: &str| i.get(k).and_then(Value::as_str).map(str::to_string);
+    Ok(list.iter().filter_map(|i| Some((word(i, "CFBundleIdentifier")?, word(i, "CFBundleVersion").unwrap_or_default()))).collect())
+}
+
 /// Every kext bundle under `roots`, plus source folders that hold an Info.plist directly (tools/m27/kext/X/Info.plist).
 /// The first bundle id found wins, so list overrides first.
 pub fn from_dirs(roots: &[PathBuf]) -> Result<Catalog> {

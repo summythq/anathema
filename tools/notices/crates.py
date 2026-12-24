@@ -1,30 +1,46 @@
 #!/usr/bin/env python3
-"""Writes THIRD_PARTY_CRATES.txt: the licence texts of the Rust crates compiled into what a bundle ships
-(anathema-core for Linux, m27aot, the UEFI loader). Reads them from the crates' own sources through
-`cargo metadata`; no other tool. `anathema-core licenses` embeds the file, and CI fails when it is out of date.
+"""Writes THIRD_PARTY_CRATES.txt: the licence texts of the Rust crates compiled into every program we give out: the
+engine's bundle, the USB apps and their helper, the graphical installer. The file goes into each download. Reads them
+from the crates' own sources through `cargo metadata`; no other tool. `anathema-core licenses` embeds the file, and CI fails when it is out of date.
 Usage: tools/notices/crates.py [--check]"""
 import html, json, os, re, subprocess, sys
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 OUT = os.path.join(ROOT, "THIRD_PARTY_CRATES.txt")
-# (manifest, package, target it is built for)
+# (manifest, package, target it is built for, features that are not on by default)
 BINARIES = [
-    ("Cargo.toml", "anathema-core", "x86_64-unknown-linux-musl"),
-    ("Cargo.toml", "anathema-xboot", "x86_64-unknown-uefi"),
-    ("tools/m27/aot/Cargo.toml", "m27aot", "x86_64-unknown-linux-musl"),
+    ("Cargo.toml", "anathema-core", "x86_64-unknown-linux-musl", ""),
+    ("Cargo.toml", "anathema-xboot", "x86_64-unknown-uefi", ""),
+    # a release's m27aot has Cranelift in it (tools/m27/online/package.sh asks for it)
+    ("tools/m27/aot/Cargo.toml", "m27aot", "x86_64-unknown-linux-musl", "cranelift"),
+    # in the companion app, on installed systems
+    ("Cargo.toml", "anathema-update", "aarch64-apple-darwin", ""),
+    # the USB apps' helper, which is also the terminal version
+    ("Cargo.toml", "anathema-flash", "x86_64-unknown-linux-gnu", ""),
+    ("Cargo.toml", "anathema-flash", "x86_64-pc-windows-msvc", ""),
+    ("Cargo.toml", "anathema-flash", "aarch64-apple-darwin", ""),
+    ("installers/linux/Cargo.toml", "anathema-installer-linux", "x86_64-unknown-linux-gnu", ""),
+    # the graphical installer and the program that starts it
+    ("tools/m27/gui/Cargo.toml", "anathema-installer", "x86_64-unknown-linux-musl", ""),
+    ("tools/m27/gui/stub/Cargo.toml", "anathema-stub", "x86_64-unknown-uefi", ""),
+    # the start menu of a PC with another system
+    ("tools/m27/gui/chooser/Cargo.toml", "anathema-start-menu", "x86_64-unknown-uefi", ""),
 ]
+# (what and where, licence file) of the fonts that are compiled into those programs without coming in a crate
+FONTS = [("Martian Mono 87 (Martian Mono at 87 percent width), SIL OFL 1.1: in the graphical installer, and as bitmaps in "
+          "the start menu", "tools/m27/gui/installer/assets/fonts/OFL-martian-mono.txt")]
 LICENCE_FILE = re.compile(r"^(licen[sc]e|copying|copyright|notice|unlicense)", re.I)
 
 
-def crates(manifest, package, target):
+def crates(manifest, package, target, features):
     """The registry crates linked into `package`: normal dependencies only, no build tools and no macros. `cargo tree`
     resolves the features this one package asks for; `cargo metadata` alone would add the whole workspace's."""
     path = os.path.join(ROOT, manifest)
     tree = subprocess.check_output(["cargo", "tree", "--locked", "--manifest-path", path, "-p", package, "--target", target,
-                                    "-e", "normal,no-proc-macro", "--prefix", "none", "--format", "{p}"], text=True)
+                                    "--features", features, "-e", "normal,no-proc-macro", "--prefix", "none", "--format", "{p}"], text=True)
     used = {(w[0], w[1].lstrip("v")) for w in (line.split() for line in tree.splitlines()) if len(w) >= 2}
     m = json.loads(subprocess.check_output(["cargo", "metadata", "--format-version", "1", "--locked",
-                                            "--filter-platform", target, "--manifest-path", path]))
+                                            "--filter-platform", target, "--features", features, "--manifest-path", path]))
     return [p for p in m["packages"] if p["source"] is not None and (p["name"], p["version"]) in used]
 
 
@@ -35,6 +51,9 @@ def texts(p):
     for sub in ("LICENSES", "LICENCES"):
         if os.path.isdir(os.path.join(d, sub)):
             names += sorted(os.path.join(sub, n) for n in os.listdir(os.path.join(d, sub)) if os.path.isfile(os.path.join(d, sub, n)))
+    # egui's fonts have their licences beside them
+    if os.path.isdir(os.path.join(d, "fonts")):
+        names += sorted(os.path.join("fonts", n) for n in os.listdir(os.path.join(d, "fonts")) if n.lower().endswith(".txt"))
     if p.get("license_file") and os.path.basename(p["license_file"]) not in names:
         names.append(p["license_file"])
     out = []
@@ -93,6 +112,10 @@ def main():
     s += "".join(f"- {n}: {e}\n" for n, (e, _) in sorted(deps.items()))
     for body, who in sorted(bodies.items(), key=lambda kv: kv[1]):
         s += f"\n### {', '.join(who)}\n\n{body}\n"
+    s += "\n## Fonts\n"
+    for what, path in FONTS:
+        with open(os.path.join(ROOT, path), encoding="utf-8") as f:
+            s += f"\n### {what}\n\n" + f.read().replace("\r\n", "\n").strip("\n") + "\n"
     if "--check" in sys.argv:
         with open(OUT, encoding="utf-8") as f:
             if f.read().replace("\r\n", "\n") != s:
