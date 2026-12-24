@@ -72,6 +72,7 @@ int model_turing;                       /* 2: Ampere, which differs from Turing 
 int model_own_copies, model_no_own_copy;     /* channels made on it; the card has none */
 static NvU32 strayReg;
 static NvU32 doorbellReg, boot0Reg = 0x1b6000a1;
+volatile int model_light_copies;       /* pictures copied to where the kernel has the lit surface (cardcopy.cpp) */
 int model_dumps;       /* stuck channels reported to the end */
 int model_ops, model_fail_op, model_interrupts, model_hang, model_bad_copy, model_bad_program, model_old_data;
 int model_lenient, model_ignored;       /* gpumodel.h */
@@ -472,6 +473,7 @@ void NV_API_CALL nvc_rm_user_op(void *ops) { rm(ops, 0); }
 /* one look at the doorbell and at the channels that wait; nonzero if there was something to do */
 int model_gpu(void)
 {
+    if (__atomic_load_n(&model_hang, __ATOMIC_RELAXED)) return 0;      /* a ring stays: the card comes to it later */
     NvU32 token = __atomic_exchange_n(&doorbellReg, 0, __ATOMIC_ACQ_REL);
     int waiting = 0, rung = 0;
     for (int i = 0; i < NCHAN; i++) waiting |= __atomic_load_n(&chans[i].waiting, __ATOMIC_RELAXED);

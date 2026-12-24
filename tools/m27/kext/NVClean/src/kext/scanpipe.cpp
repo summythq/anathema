@@ -69,6 +69,7 @@ struct ScanPipe {
     AnaBusyMarks marks;                                 // the drawings under way
     bool noMarks;
     ScanFrame again;                                    // shown before its drawing was done: once more when it is
+    bool forCard;                                       // or shown while a late copy of the card's was outstanding, which can land on it: once more after that
     uint64_t held, heldNs, heldMaxNs, heldOut;          // since the last summary
     uint64_t drawMaxNs, endless, endedLate;             // the longest drawing under a second; those over it, and how many ended after all
     struct { uint32_t sid; ScanTimes t; } drawing[8];   // what is known of the next picture of a surface
@@ -292,6 +293,7 @@ static void worker(void *ctx)
         if (redo) {                                     // nothing newer came: the picture whose drawing was late
             const uint64_t now = mk_now_ns();
             if (drawing(p, p->again, now)) { sleepUntil(p, now, now + 100000000ULL); continue; }
+            if (p->forCard && card_copy_waits(p->card)) { sleepUntil(p, now, now + 20000000ULL); continue; }
             p->cur = p->again;
         } else if (!p->q.copying) {
             if (p->home) goHome(p);
@@ -301,6 +303,7 @@ static void worker(void *ctx)
         ScanFrame &c = p->cur;
         if (!redo) OSSafeReleaseNULL(p->again.f.surface);
         p->again = {};
+        p->forCard = false;
         if (!hold(p, &c)) { p->again = c; p->again.fence = {}; p->again.f.surface->retain(); }
         IOLockUnlock(p->lock);
         const uint64_t t0 = mk_now_ns();
@@ -346,8 +349,13 @@ static void worker(void *ctx)
         const bool ok = card || (!stale && copy(p, c.f, at) && (!p->unsure || copy(p, c.f, p->second - at)));
         const uint64_t t2 = mk_now_ns();
         if (ok) count(p, t2);
-        drop(&c);
+        const bool waits = card_copy_waits(p->card);
         nvc_perf_frame();
+        IOLockLock(p->lock);
+        if (waits && !p->again.f.surface && !p->home) { p->again = c; p->again.fence = {}; p->again.f.surface->retain(); p->forCard = true; }
+        IOLockUnlock(p->lock);
+        const uint32_t sid = c.f.sid;
+        drop(&c);
         IOLockLock(p->lock);
         if (redo) continue;                             // it was counted and reported when it was shown the first time
         const uint64_t seq = p->q.finish();
@@ -376,7 +384,7 @@ static void worker(void *ctx)
         IOLockUnlock(p->lock);
         if (sayFirst) mk_console("nvclean: the first frame of the display pipe is on the screen (%llu us)", (t2 - t1) / 1000);
         if (sayBad) mk_log("display pipe: frame %llu could not be read: not shown", seq);
-        if (sayKept) mk_log("display pipe: surface %u's pages are older than its picture: the last one stays on the screen", c.f.sid);
+        if (sayKept) mk_log("display pipe: surface %u's pages are older than its picture: the last one stays on the screen", sid);
         tell(p, seq);
         IOLockLock(p->lock);
     }

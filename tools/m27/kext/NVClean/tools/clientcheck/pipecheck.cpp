@@ -55,6 +55,7 @@ struct CardCopy { int asked; };
 CardCopy *card_copy_create(uint32_t, uint32_t, uint32_t) { return (CardCopy *)kern_alloc(sizeof(CardCopy)); }
 void card_copy_destroy(CardCopy *c) { if (c) kern_free(c, sizeof(*c)); }
 bool card_copy_dead(const CardCopy *c) { return !c; }
+bool card_copy_waits(CardCopy *) { return false; }
 bool card_copy(CardCopy *, uint32_t, IOMemoryDescriptor *, uint64_t, uint32_t, uint64_t, bool *) { return false; }
 int card_twin_set(CardCopy *c, const void *, uint32_t, nvc_accel_conn *, uint64_t, uint64_t, uint32_t) { __atomic_add_fetch(&c->asked, 1, __ATOMIC_RELAXED); return 0; }
 void card_twin_clear(CardCopy *c, const void *, uint32_t) { __atomic_add_fetch(&c->asked, 1, __ATOMIC_RELAXED); }

@@ -28,5 +28,8 @@ bool card_copy(CardCopy *c, uint32_t sid, IOMemoryDescriptor *md, uint64_t off, 
 // The first is what has run on cards; the second can be asked for with nvc_pipequeue=1 or here.
 void card_copy_queue(CardCopy *c, bool own);
 void card_copy_prepare(CardCopy *c);        // the copying thread, before a copy and with little on its stack: makes the queue that was asked for
-bool card_copy_dead(const CardCopy *c);     // it failed once: never again in this run
+bool card_copy_dead(const CardCopy *c);     // it failed: never again in this run
+// A copy did not come in time, behind another program's work. It may still read its surface and write the picture until it is done, and until then
+// there is no other: card_copy fails, twins stay mapped but do not count as set. By itself false again when that copy is done.
+bool card_copy_waits(CardCopy *c);
 #endif

@@ -70,6 +70,7 @@ static int gm_copy(struct gm *g, const uint32_t *r, uint32_t how)
             if (model_bad_copy) line[4] ^= 1;
             if (!gm_wr(g->who, to + (uint64_t)y * r[0x414 / 4], line, len)) return GM_FAULT;
         }
+        if (lines > 1 && to >= 0x40000000 && to < 0x80000000) model_light_copies++;
         return GM_ON;
     }
     /* one side in blocks: SET_DST_BLOCK_SIZE 0x70c or SET_SRC_BLOCK_SIZE 0x728, then width, height, depth, layer */

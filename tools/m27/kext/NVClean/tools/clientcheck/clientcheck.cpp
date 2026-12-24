@@ -51,6 +51,7 @@ extern "C" {
 void clientcheck_rm_init(void);
 int model_gpu(void), model_clean(void), model_memories(void), smoke_main(int argc, char **argv);
 uint8_t *model_light(uint64_t size), *model_bytes(uint64_t va);
+extern volatile int model_light_copies;     // pictures the card put into the lit surface
 extern int model_bad_copy, model_own_copies, model_no_own_copy;
 #define FAM(gb20x, turing, ampere) (model_turing == 2 ? ampere : model_turing ? turing : gb20x)
 extern int model_turing, model_ops, model_fail_op, model_interrupts, model_hang, model_dumps, model_refuse;
@@ -1460,6 +1461,65 @@ static void staleTwin(int)
     scan_destroy(thePipeHere); thePipeHere = nullptr; model_light(0);
     for (OSObject *o : owner.props) if (o) o->release();
 }
+// A copy that waits longer than its limit behind other work: the processor copies meanwhile, and the card again when that copy is done
+static uint64_t byCard(void) { return model_light_copies; }
+static void lateCopy(int twins)
+{
+    IOService owner;
+    flips = twins ? -1 : FlipsWork; bootArgs[0] = { "nvc_pipecopy", 1 };
+    CHECK((lit = model_light(2 * ONE)) && sfr_init() && (thePipeHere = scan_create(&owner, lit, W, H, PITCH, 144000)) && !scan_events(thePipeHere, frameDone, nullptr));
+    scan_server(program);
+    {
+        Pic a(1, W, H), b(2, W, H);
+        uint32_t seed = 0;
+        for (int round = 0; round < 3; round++) {           // more than once
+            for (Pic *p : { &a, &b }) { const uint64_t n = byCard(); p->draw(++seed); CHECK(show(*p) && within(landed) && isShown(*p, seed) && byCard() > n); }
+            model_hang = 1;
+            uint64_t n = byCard(), t0 = now();
+            a.draw(++seed); CHECK(show(a) && isShown(a, seed) && now() - t0 > 195000000ull && now() - t0 < 600000000ull);
+            t0 = now();
+            for (Pic *p : { &b, &a, &b }) { p->draw(++seed); CHECK(show(*p) && isShown(*p, seed)); }
+            CHECK(now() - t0 < 150000000ull && byCard() == n);          // no second wait
+            if (round == 2) { scan_release(thePipeHere); usleep(40000); }
+            model_hang = 0;
+            for (int i = 0; i < 1000 && byCard() < n + 2 - (round == 2); i++) usleep(1000);
+            CHECK(byCard() == n + 2 - (round == 2));                    // the late one, and the last picture once more: the late one may have come over it
+            CHECK(within(landed)); usleep(20000); if (round != 2) CHECK(isShown(b, seed));
+        }
+        CHECK(model_dumps == 1);
+        a.draw(++seed); CHECK(show(a) && within(landed) && isShown(a, seed));
+        if (twins) {
+            uint32_t *none, h;
+            C = openVm(); CHECK((h = boNew(AGPU_BO_DOMAIN_VRAM, ONE, &none)));
+            agpu_vm_bind_op o = { AGPU_VM_BIND_OP_MAP, 0, h, 0, MAPS, 0, ONE };
+            CHECK(!bindOps(&o, 1));
+            uint8_t *v = model_bytes(MAPS); uint64_t st;
+            agpu_surface_twin t = { 1, AGPU_TWIN_SET, MAPS, (uint64_t)H * PITCH, PITCH, 0 };
+            auto twin = [&](uint32_t op) { t.op = op; st = 9; return call(AGPU_SURFACE_TWIN, nullptr, 0, &t, sizeof t, &st, 1); };
+            auto drawV = [&](uint32_t s) { for (uint32_t y = 0; y < H; y++) for (uint32_t x = 0; x < W; x++) ((uint32_t *)(v + y * PITCH))[x] = Pic::value(s, x, y); };
+            CHECK(v && !twin(AGPU_TWIN_SET) && st == (AGPU_TWIN_SHOWN | AGPU_TWIN_IS_SET));
+            // one frame while the card is busy, and none after it: shown when the card is back, though nobody draws any more
+            drawV(500); CHECK(show(a) && isShown(a, 500));
+            model_hang = 1; drawV(501); CHECK(show(a));
+            CHECK(!twin(0) && st == AGPU_TWIN_SHOWN);                   // the program is told: into the pages, too
+            CHECK(twin(AGPU_TWIN_SET) == (uint32_t)kIOReturnNoResources);
+            model_hang = 0; usleep(120000); CHECK(isShown(a, 501));
+            CHECK(!twin(0) && st == (AGPU_TWIN_SHOWN | AGPU_TWIN_IS_SET));  // it did not clear it: still good
+            // the program goes over to the pages, and gets a new twin after that
+            model_hang = 1; drawV(502); CHECK(show(a));
+            a.draw(503); CHECK(!twin(AGPU_TWIN_CLEAR) && show(a) && isShown(a, 503));
+            model_hang = 0; usleep(120000); CHECK(isShown(a, 503));
+            CHECK(!twin(0) && st == AGPU_TWIN_SHOWN);
+            drawV(504); CHECK(!twin(AGPU_TWIN_SET) && (st & AGPU_TWIN_IS_SET) && show(a) && isShown(a, 504));
+            CHECK(!IOServiceClose(C)); C = 0;
+        }
+        model_hang = 1; a.draw(600); CHECK(show(a));                    // the end of the pipe while a copy is late
+        const uint64_t t0 = now(); scan_destroy(thePipeHere); CHECK(now() - t0 < 400000000ull); thePipeHere = nullptr;
+        model_hang = 0;
+    }
+    model_light(0);
+    for (OSObject *o : owner.props) if (o) o->release();
+}
 // The accelerator lets go of the display (WindowServer ended, or runs without it), or copies a frame itself: both draw into the first surface, so that one has to be shown
 static bool home(void) { flipNow(); return !flipAt && !front; }
 static void firstAgain(int)
@@ -1549,6 +1609,7 @@ int main(int argc, char **argv)
         for (int m = 0; m < NPIPE; m++) if (way[m] && result(way[m])) { printf("clientcheck: failed: %s\n", pipeNames[m]); bad++; }
         if (*only) return bad != 0;
         if (result(inChild(staleTwin, 0))) { printf("clientcheck: failed: a twin older than its picture\n"); bad++; }
+        { int l0 = inChild(lateCopy, 0), l1 = inChild(lateCopy, 1); l0 = result(l0); if (result(l1) | l0) { printf("clientcheck: failed: a copy that comes late\n"); bad++; } }
         if (result(inChild(firstAgain, 0))) { printf("clientcheck: failed: back to the first surface\n"); bad++; }
         int m0 = inChild(marks, 0), m1 = inChild(marks, 1), m2 = inChild(marks, 2), r0 = result(m0), r1 = result(m1), r2 = result(m2);
         if (r0 || r1 || r2) { printf("clientcheck: failed: frames held for the card's drawing\n"); bad++; }

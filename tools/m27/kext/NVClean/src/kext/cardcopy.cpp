@@ -44,6 +44,8 @@ struct CardCopy {
     bool pushMapped, litMapped, dead;
     uint64_t litSize;
     uint64_t failAt, copies;        // boot arg nvc_pipecopy_fail
+    nvc_accel_chan *late;           // the queue of a copy that did not come in time, its number, and since when it is waited for
+    uint64_t lateSeq, lateAt, lates;
 };
 
 static int pagesOf(nvc_accel_conn *conn, IOMemoryDescriptor *md, uint64_t size, nvc_accel_bo **bo)
@@ -108,11 +110,30 @@ static void twinDrop(CardCopy *c, uint32_t i)
     bzero(&t, sizeof(t));
 }
 
+// Is a copy still outstanding? Under the lock.
+static bool waits(CardCopy *c)
+{
+    if (!c->late) return false;
+    if (nvc_accel_chan_completed(c->late) >= c->lateSeq) {
+        c->late = nullptr;
+        for (uint32_t i = 0; i < kTwins; i++) if (c->twin[i].fresh) twinDrop(c, i);     // cleared meanwhile
+        if (c->lates < 8) mk_log("card copy: the late copy is done after %llu ms: the card copies the frames again", (mk_now_ns() - c->lateAt) / 1000000);
+        return false;
+    }
+    if (nvc_accel_chan_error(c->late)) {
+        mk_log("card copy: the late copy's channel is lost: from here the processor copies the frames");
+        c->late = nullptr;
+        c->dead = true;
+    }
+    return c->late != nullptr;
+}
+
 int card_twin_set(CardCopy *c, const void *owner, uint32_t sid, nvc_accel_conn *from, uint64_t va, uint64_t size, uint32_t pitch)
 {
     if (!sid || va & 3 || pitch & 3 || pitch < c->w * 4 || size > kSlotSize - 65536 || size < (uint64_t)pitch * (c->h - 1) + c->w * 4)
         return AGPU_EINVAL;
     IOLockLock(c->lock);
+    if (waits(c)) { IOLockUnlock(c->lock); return AGPU_EBUSY; }
     int e = c->dead ? AGPU_ENODEV : AGPU_OK;
     uint32_t at = 0;
     for (uint32_t i = 0; i < kTwins; i++) if (c->twin[i].order < c->twin[at].order) at = i;     // free ones have 0
@@ -144,7 +165,7 @@ void card_twin_clear(CardCopy *c, const void *owner, uint32_t sid)
     IOLockLock(c->lock);
     for (uint32_t i = 0; i < kTwins; i++)
         if (c->twin[i].sid && c->twin[i].owner == owner && (!sid || c->twin[i].sid == sid)) {
-            if (c->dead) c->twin[i].fresh = true;       // the failed copy may still read it: it stays mapped
+            if (waits(c) || c->dead) c->twin[i].fresh = true;       // the failed or late copy may still read it: it stays mapped
             else twinDrop(c, i);
         }
     IOLockUnlock(c->lock);
@@ -154,7 +175,7 @@ bool card_twin_is_set(CardCopy *c, uint32_t sid)
 {
     bool is = false;
     IOLockLock(c->lock);
-    for (uint32_t i = 0; i < kTwins; i++) is |= sid && !c->dead && c->twin[i].sid == sid;
+    if (!waits(c)) for (uint32_t i = 0; i < kTwins; i++) is |= sid && !c->dead && c->twin[i].sid == sid;
     IOLockUnlock(c->lock);
     return is;
 }
@@ -225,6 +246,15 @@ void card_copy_destroy(CardCopy *c)
 
 bool card_copy_dead(const CardCopy *c) { return !c || c->dead; }
 
+bool card_copy_waits(CardCopy *c)
+{
+    if (!c) return false;
+    IOLockLock(c->lock);
+    const bool is = waits(c);
+    IOLockUnlock(c->lock);
+    return is;
+}
+
 void card_copy_queue(CardCopy *c, bool own)
 {
     if (!c) return;
@@ -273,10 +303,13 @@ static bool copyLocked(CardCopy *c, uint32_t sid, IOMemoryDescriptor *md, uint64
     int e = asked ? AGPU_EINVAL : nvc_accel_chan_push(q, &push, 1, &seq);
     while (!e && nvc_accel_chan_completed(q) < seq) {
         if (nvc_accel_chan_error(q)) e = AGPU_ENODEV;
-        else if (mk_now_ns() - now > kLimitNs) { nvc_accel_chan_dump(q, "a frame's copy"); e = AGPU_EBUSY; }
+        else if (mk_now_ns() - now > kLimitNs) { if (!c->lates) nvc_accel_chan_dump(q, "a frame's copy"); e = AGPU_EBUSY; }
         else IOSleep(0), IODelay(20);
     }
-    if (e) { mk_log("card copy: failed (%d): from here the processor copies the frames", e); c->dead = true; }
+    if (e == AGPU_EBUSY && seq) {
+        c->late = q; c->lateSeq = seq; c->lateAt = now;
+        if (++c->lates < 8) mk_log("card copy: not done after %llu ms, others use the card: the processor copies the frames until it is", kLimitNs / 1000000);
+    } else if (e) { mk_log("card copy: failed (%d): from here the processor copies the frames", e); c->dead = true; }
     return !e;
 }
 
@@ -285,7 +318,7 @@ bool card_copy(CardCopy *c, uint32_t sid, IOMemoryDescriptor *md, uint64_t off, 
     *twin = false;
     if (!c || !c->w || !c->h || to + (uint64_t)c->pitch * c->h > c->litSize) return false;
     IOLockLock(c->lock);
-    const bool ok = !c->dead && copyLocked(c, sid, md, off, stride, to, twin);
+    const bool ok = !waits(c) && !c->dead && copyLocked(c, sid, md, off, stride, to, twin);
     IOLockUnlock(c->lock);
     return ok;
 }
