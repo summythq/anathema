@@ -426,7 +426,7 @@ bool NVCleanFB::opDone(IOService *fb, uint64_t seq)
     return !f || scan_done(f->s->pipe, seq);
 }
 
-// Console and frames share the one surface, so there is nothing to switch back to.
+// Console and framebuffer draw into the first surface. Frames may be shown from a second one: scan_release goes back to the first.
 void NVCleanFB::opRelease(IOService *fb)
 {
     if (NVCleanFB *f = self(fb)) scan_release(f->s->pipe);

@@ -58,6 +58,7 @@ struct ScanPipe {
     bool cardAsked;
     uint64_t second;                    // offset of the second lit surface; 0: there is none
     bool atSecond, flipping;            // which is shown; pictures are made in the other one
+    bool home;                          // under the lock: what is drawn now goes into the first surface, so show that one
     bool unsure;                        // a flip was asked for and never reported: either may be shown, so both get every picture
     uint64_t flips, blankNs, blankMaxNs;
     uint64_t byCard, byTwin, kept;      // kept: frames not shown because their pages were stale
@@ -130,6 +131,25 @@ static bool blank(ScanPipe *p, uint64_t *took)
         noFlips(p, pending == 1 ? "did not happen in 100 ms" : "state unknown");
     }
     return !pending;
+}
+
+// The accelerator let go of the display, or copies a frame itself: from here on everything is drawn into the first surface, which console and
+// framebuffer have. While the second one is shown nobody would see it. The copy thread, under the lock, which it gives up meanwhile.
+static void goHome(ScanPipe *p)
+{
+    p->home = false;
+    if (!p->atSecond && !p->unsure) return;
+    IOLockUnlock(p->lock);
+    bool there = false;
+    for (int i = 0; i < 3 && !there; i++) {
+        uint64_t took;
+        if (p->flipping) blank(p, &took);
+        if (!(there = nvc_display_flip(0) == 0)) { IOSleep(20); continue; }
+        p->atSecond = false;
+        for (int k = 0; k < 100 && (p->unsure = nvc_display_flip_pending() != 0); k++) IOSleep(1);
+    }
+    mk_log("display pipe: %s", there ? "nobody hands over pictures: the first surface is shown again" : "the first surface could not be shown again");
+    IOLockLock(p->lock);
 }
 
 // Is there a picture in the surface that is shown? 64 pixels, read back through BAR1: what the display engine reads, whoever wrote it.
@@ -273,7 +293,11 @@ static void worker(void *ctx)
             const uint64_t now = mk_now_ns();
             if (drawing(p, p->again, now)) { sleepUntil(p, now, now + 100000000ULL); continue; }
             p->cur = p->again;
-        } else if (!p->q.copying) { IOLockSleep(p->lock, &p->q, THREAD_UNINT); continue; }
+        } else if (!p->q.copying) {
+            if (p->home) goHome(p);
+            else IOLockSleep(p->lock, &p->q, THREAD_UNINT);
+            continue;
+        }
         ScanFrame &c = p->cur;
         if (!redo) OSSafeReleaseNULL(p->again.f.surface);
         p->again = {};
@@ -357,6 +381,7 @@ static void worker(void *ctx)
         IOLockLock(p->lock);
     }
     OSSafeReleaseNULL(p->again.f.surface);
+    goHome(p);
     p->ended = true;
     IOLockWakeup(p->lock, &p->ended, false);
     IOLockUnlock(p->lock);
@@ -420,6 +445,14 @@ void scan_destroy(ScanPipe *p)
     IOFree(p, sizeof(ScanPipe));
 }
 
+static void lettingGo(ScanPipe *p)                      // under the lock
+{
+    OSSafeReleaseNULL(p->again.f.surface);
+    p->again = {};
+    p->home = true;
+    IOLockWakeup(p->lock, &p->q, false);
+}
+
 IOReturn scan_show(ScanPipe *p, AnaScanoutFrame *f)
 {
     if (!p) return kIOReturnUnsupported;
@@ -427,6 +460,7 @@ IOReturn scan_show(ScanPipe *p, AnaScanoutFrame *f)
         f->stride < (uint64_t)f->w * 4 || !f->md || !f->surface) {
         IOLockLock(p->lock);
         const bool first = !p->refused++;
+        lettingGo(p);
         IOLockUnlock(p->lock);
         if (first) mk_log("display pipe: frame %ux%u, format %08x, layout %u/%u not taken: the accelerator copies it", f->w,
                           f->h, f->format, f->addressFormat, f->compression);
@@ -440,6 +474,7 @@ IOReturn scan_show(ScanPipe *p, AnaScanoutFrame *f)
     uint64_t oldSeq;
     IOLockLock(p->lock);
     f->seq = p->q.put(n, now, &old, &oldSeq);
+    p->home = false;
     if (oldSeq) p->dropped++;
     uint32_t at = 0;
     for (uint32_t i = 0; i < 8; i++) if (p->shown[i].at < p->shown[at].at) at = i;
@@ -476,8 +511,7 @@ void scan_release(ScanPipe *p)
     ScanFrame old = {};
     IOLockLock(p->lock);
     const uint64_t seq = p->q.clear(&old);
-    OSSafeReleaseNULL(p->again.f.surface);
-    p->again = {};
+    lettingGo(p);
     IOLockUnlock(p->lock);
     if (!seq) return;
     drop(&old);

@@ -1219,11 +1219,11 @@ extern "C" uint64_t nvc_display_second(void) { return flips < 0 ? 0 : ONE; }
 static void flipNow(void) { if (flipAt && now() >= flipAt) { flipAt = 0; front = (int)nextFront; } }
 extern "C" int nvc_display_flip(int second)
 {
-    CHECK(!flipAt && second != front);          // one at a time, and always to the hidden one
+    CHECK((flipAt == ~0ull && !second) || (!flipAt && second != front));       // one at a time, and always to the hidden one; after a lost one only back to the first
     flipCount++;
     if (flips == FlipRefused && flipCount > 3) return -1;
     memcpy(before, lit + front * ONE, H * PITCH);
-    nextFront = second; flipAt = flips == FlipLost && flipCount > 3 ? ~0ull : now() + 2000000;
+    nextFront = second; flipAt = flips == FlipLost && flipCount == 4 ? ~0ull : now() + 2000000;
     return 0;
 }
 static std::atomic<int> pictures{0};
@@ -1343,6 +1343,7 @@ static void pipePart(int mode)
             b.draw(401); CHECK(show(b) && isShown(b, 401));
         }
         scan_release(thePipeHere);
+        if (two && mode != FlipNo) CHECK(within([] { flipNow(); return !flipAt && !front; }));       // back to the first surface, also after a flip that was never reported
         if (mode == TwinsFail || mode == CardFails) { uint64_t s; CHECK(!scan_twin(program, 1, AGPU_TWIN_SET, nullptr, 0, 0, 0, &s) && !(s & AGPU_TWIN_IS_SET)); }
         uint64_t s; CHECK(scan_twin((task_t)99, 1, 0, nullptr, 0, 0, 0, &s) == kIOReturnNotPrivileged);
     }
@@ -1459,6 +1460,31 @@ static void staleTwin(int)
     scan_destroy(thePipeHere); thePipeHere = nullptr; model_light(0);
     for (OSObject *o : owner.props) if (o) o->release();
 }
+// The accelerator lets go of the display (WindowServer ended, or runs without it), or copies a frame itself: both draw into the first surface, so that one has to be shown
+static bool home(void) { flipNow(); return !flipAt && !front; }
+static void firstAgain(int)
+{
+    IOService owner;
+    flips = FlipsWork; bootArgs[0] = { "nvc_pipecopy", 1 };
+    CHECK((lit = model_light(2 * ONE)) && sfr_init() && (thePipeHere = scan_create(&owner, lit, W, H, PITCH, 144000)) && !scan_events(thePipeHere, frameDone, nullptr));
+    {
+        Pic a(1, W, H), b(2, W, H), half(6, W, H, 0, 'RGhA');
+        uint32_t seed = 0;
+        auto away = [&] { do { Pic &p = seed & 1 ? b : a; p.draw(++seed); CHECK(show(p) && within(landed) && isShown(p, seed)); } while (!front); };       // until the second one is shown
+        for (int i = 0; i < 3; i++) {                       // WindowServer ends, more than once, and comes back
+            away(); CHECK(front == 1);
+            scan_release(thePipeHere); CHECK(within(home));
+            const int n = flipCount; scan_release(thePipeHere); usleep(20000); CHECK(flipCount == n && home());     // once is enough
+        }
+        away(); CHECK(!show(half) && within(home));         // a frame that is refused: the accelerator copies it into the first one
+        away(); a.draw(900); hand(a); b.draw(901); hand(b); scan_release(thePipeHere); CHECK(within(home)); usleep(20000); CHECK(home());   // let go while frames are on their way
+        away(); CHECK(front == 1);
+    }
+    scan_destroy(thePipeHere); thePipeHere = nullptr;
+    CHECK(within(home));                                    // and when the pipe itself goes
+    model_light(0);
+    for (OSObject *o : owner.props) if (o) o->release();
+}
 // RM refuses the n-th call while the card's copy channel is made: the processor shows the frames, nothing is left over
 static void pipeRefused(int op)
 {
@@ -1523,6 +1549,7 @@ int main(int argc, char **argv)
         for (int m = 0; m < NPIPE; m++) if (way[m] && result(way[m])) { printf("clientcheck: failed: %s\n", pipeNames[m]); bad++; }
         if (*only) return bad != 0;
         if (result(inChild(staleTwin, 0))) { printf("clientcheck: failed: a twin older than its picture\n"); bad++; }
+        if (result(inChild(firstAgain, 0))) { printf("clientcheck: failed: back to the first surface\n"); bad++; }
         int m0 = inChild(marks, 0), m1 = inChild(marks, 1), m2 = inChild(marks, 2), r0 = result(m0), r1 = result(m1), r2 = result(m2);
         if (r0 || r1 || r2) { printf("clientcheck: failed: frames held for the card's drawing\n"); bad++; }
         int calls = inChild([](int) { pipeRefused(0); sh[4] = model_ops; }, 0);
