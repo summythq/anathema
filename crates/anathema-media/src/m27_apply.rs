@@ -920,6 +920,13 @@ pub fn apply(t: &mut Tree, cfg: &Cfg, now: f64) -> Result<()> {
     }
     t.defaults_write(su, "CatalogURL", Value::Str("http://127.0.0.1:9/m27-updates-disabled".into()), 0o644)?;
     t.defaults_write("Library/Preferences/com.apple.commerce.plist", "AutoUpdate", Value::Bool(false), 0o644)?;
+    // as root-apply: the Software Update page says where updates come from (breaks that file's resource seal)
+    let su_text = anathema_rootapply::SOFTWARE_UPDATE_STRINGS;
+    if t.exists(su_text) {
+        if let Some(out) = anathema_rootapply::software_update_strings(&fs::read(t.p(su_text))?)? {
+            t.put(su_text, &out, 0o644)?;
+        }
+    }
     // modelmanagerd as in guest/apply.sh: its m27aot build segfaults in ModelManagerServices on every start (C4),
     // launchd respawns it on demand, 20+ crash reports per boot
     for j in ["com.apple.softwareupdated", "com.apple.mobile.softwareupdated", "com.apple.softwareupdate_firstrun_tasks", "com.apple.modelmanagerd"] {

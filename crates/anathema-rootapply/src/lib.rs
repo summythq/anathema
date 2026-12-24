@@ -264,6 +264,31 @@ fn say(s: &str) {
     println!("{s}");
 }
 
+/// The strings table of System Settings' Software Update page.
+pub const SOFTWARE_UPDATE_STRINGS: &str = "System/Library/ExtensionKit/Extensions/SoftwareUpdateSettingsExtension.appex/Contents/Resources/Localizable.loctable";
+
+/// Apple's software updates are off, so the page said "Unable to check for updates" with a system error and a Retry link.
+/// These two strings say where updates come from instead, in every language of the table (in English: a wrong statement
+/// in the person's language is worse). The second one drops the error (`%@`) and the link. None: nothing to change.
+pub fn software_update_strings(table: &[u8]) -> Result<Option<Vec<u8>>> {
+    const TEXT: [(&str, &str); 2] = [
+        ("Unable to check for updates", "macOS updates come with Anathema."),
+        ("%@ [Retry…](https://support.apple.com/HT206996)", "Open the Anathema app to check for updates."),
+    ];
+    let (mut v, bin) = pl::load(table)?;
+    let mut changed = false;
+    for language in pl::dict_mut(&mut v).context("the strings table is not a dict")?.values_mut() {
+        let Some(strings) = language.as_dictionary_mut() else { continue };
+        for (key, text) in TEXT {
+            if strings.get(key).is_some_and(|have| have.as_string() != Some(text)) {
+                strings.insert(key.to_string(), Value::String(text.to_string()));
+                changed = true;
+            }
+        }
+    }
+    Ok(if changed { Some(pl::dump(&v, bin)?) } else { None })
+}
+
 fn rel(p: &str) -> &str {
     p.trim_start_matches('/')
 }
@@ -824,6 +849,14 @@ impl Applier {
         }
         self.defaults(su, "CatalogURL", Value::String("http://127.0.0.1:9/m27-updates-disabled".to_string()))?;
         self.defaults("/Library/Preferences/com.apple.commerce", "AutoUpdate", Value::Boolean(false))?;
+        // the page says where updates come from. SECURITY: this breaks the appex's resource seal for this one file
+        let p = format!("/{SOFTWARE_UPDATE_STRINGS}");
+        if self.t.is_file(&p) {
+            if let Some(out) = software_update_strings(&self.t.read(&p)?).context("Software Update's strings")? {
+                self.t.rewrite(&p, &out)?;
+                say("Software Update page: says that updates come with Anathema");
+            }
+        }
         self.t.chmod(&format!("{su}.plist"), 0o644);
         self.t.chmod("/Library/Preferences/com.apple.commerce.plist", 0o644);
         let dp = "/private/var/db/com.apple.xpc.launchd/disabled.plist";
@@ -1114,5 +1147,37 @@ mod embedded_tests {
         for b in [super::NECP, super::NETDETECT, super::FUSEBOARD] {
             assert!(!b.contains(&b'\r'));
         }
+    }
+}
+
+#[cfg(test)]
+mod software_update_text {
+    use super::*;
+
+    #[test]
+    fn every_language_gets_the_two_lines_and_nothing_else_changes() {
+        let table = |title: &str, retry: &str| {
+            let mut d = Dictionary::new();
+            d.insert("Unable to check for updates".into(), Value::String(title.into()));
+            d.insert("%@ [Retry…](https://support.apple.com/HT206996)".into(), Value::String(retry.into()));
+            d.insert("Update Now".into(), Value::String(format!("{title} other")));
+            Value::Dictionary(d)
+        };
+        let mut all = Dictionary::new();
+        all.insert("LocProvenance".into(), Value::Dictionary(Dictionary::new()));
+        all.insert("en".into(), table("Unable to check for updates", "%@ [Retry…](x)"));
+        all.insert("de".into(), table("Suche nicht möglich", "%@ [Wiederholen…](x)"));
+        let mut bytes = Vec::new();
+        Value::Dictionary(all).to_writer_binary(&mut bytes).unwrap();
+        let out = software_update_strings(&bytes).unwrap().unwrap();
+        assert!(out.starts_with(b"bplist00"));
+        let v = Value::from_reader(std::io::Cursor::new(&out)).unwrap();
+        for (lang, other) in [("en", "Unable to check for updates other"), ("de", "Suche nicht möglich other")] {
+            let s = v.as_dictionary().unwrap()[lang].as_dictionary().unwrap();
+            assert_eq!(s["Unable to check for updates"].as_string(), Some("macOS updates come with Anathema."));
+            assert_eq!(s["%@ [Retry…](https://support.apple.com/HT206996)"].as_string(), Some("Open the Anathema app to check for updates."));
+            assert_eq!(s["Update Now"].as_string(), Some(other));
+        }
+        assert_eq!(software_update_strings(&out).unwrap(), None, "a second run changes nothing");
     }
 }
