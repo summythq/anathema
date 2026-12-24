@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
-"""cachecheck.py [CC]: tests cachefix.c on made-up files, which have the form of macOS 26C5056a's shared cache and nothing of its content.
+"""cachecheck.py [CC]: tests cachefix.c on made-up files, which have the form of macOS's shared cache (26C5056a and 26C62) and nothing of its content.
 "make" must change exactly the known bytes and "back" give the first file again; everything that is not exactly as expected must be refused, with nothing left behind."""
 import hashlib, os, struct, subprocess, sys, tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PAGES = 31278
 SIG = PAGES * 4096
-SITES = [(127250272, '14efffff00000000', '31c0c3', '803d16', 'e0e03b01755148833df7'), (128108660, '4883f8ff0f94c0b9', '01', '02', '00000041bf08000000440f44f9')]
-UUID = '5110770362ba38cd88a069b985b64f5a'
+# name, UUID, the two places: offset, bytes before, as installed, changed, bytes after
+BUILDS = [('26C5056a', '5110770362ba38cd88a069b985b64f5a', [(127250272, '14efffff00000000', '31c0c3', '803d16', 'e0e03b01755148833df7'), (128108660, '4883f8ff0f94c0b9', '01', '02', '00000041bf08000000440f44f9')]),
+          ('26C62', '2faf0e8b21093e8da587e0885e369d8f', [(127225696, '14efffff00000000', '31c0c3', '803d16', '40e13b01755148833df7'), (128084084, '4883f8ff0f94c0b9', '01', '02', '00000041bf08000000440f44f9')])]
+NAME, UUID, SITES = BUILDS[0]
 
 def signature(f):
     f.seek(0); empty = hashlib.sha256(bytes(4096)).digest(); h = []
@@ -29,8 +31,9 @@ def made(path, card=(), sign=True):
         f.seek(0x28); f.write(struct.pack('<2Q', SIG, n))
         s = signature(f); f.seek(SIG); f.write(s)
 
-def main():
-    bad = 0
+def main(build):
+    global NAME, UUID, SITES
+    NAME, UUID, SITES = build; other = next(b for b in BUILDS if b[0] != NAME); bad = 0; print('--', NAME)
     with tempfile.TemporaryDirectory() as t:
         exe, a, b, c = (os.path.join(t, x) for x in ('cachefix', 'a', 'b', 'c'))
         subprocess.run([sys.argv[1] if len(sys.argv) > 1 else 'cc', '-O2', '-Wall', '-Wextra', '-Werror', '-o', exe, os.path.join(HERE, 'cachefix.c')], check=True)
@@ -41,6 +44,7 @@ def main():
         data = lambda p: open(p, 'rb').read()
         made(a); d = data(a); os.chmod(a, 0o755)
         r = run('state', a); say(r.stdout.split() == ['software', hashlib.sha256(d).hexdigest()], 'the file as installed is known, and its SHA-256 right')
+        say(run('build', a).stdout.strip() == NAME, 'its macOS is known by the UUID')
         r = run('make', a, b); e = data(b); off = [i for i in range(0, len(d), 4096) if d[i:i + 4096] != e[i:i + 4096]]
         want = bytearray(d)
         for at, _, _, new, _ in SITES: want[at:at + len(new) // 2] = bytes.fromhex(new)
@@ -61,11 +65,12 @@ def main():
                 if cut is not None: f.truncate(cut)
                 else: f.seek(at); f.write(new)
             refused(what, 'make', b)
-        hurt('another macOS (UUID)', 0x58, b'\x52'); hurt('another processor', 9, b'arm64e\0'); hurt('one bit wrong far away', (1 << 20) + 77, bytes([d[(1 << 20) + 77] ^ 1]))
+        hurt('another macOS (UUID)', 0x58, b'\x52'); hurt('this file with the UUID of ' + other[0], 0x58, bytes.fromhex(other[1])); say(run('build', b).returncode == 1, 'and build does not take it for ' + other[0]); hurt('another processor', 9, b'arm64e\0'); hurt('one bit wrong far away', (1 << 20) + 77, bytes([d[(1 << 20) + 77] ^ 1]))
         hurt('other code before the first place', SITES[0][0] - 1, b'\x90'); hurt('other code after the second place', SITES[1][0] + 5, b'\x90'); hurt('other bytes at the first place', SITES[0][0], b'\x90')
         hurt('a wrong checksum in the signature', SIG + 64 + 32 * 5, b'\xff'); hurt('a signature cut off', 0, b'', len(d) - 1); hurt('a file cut off', 0, b'', 5000); hurt('an empty file', 0, b'', 0)
         hurt('a signature with 16 KiB pages', SIG + 20 + 39, b'\x0e'); hurt('a signature that covers less', SIG + 20 + 32, struct.pack('>I', SIG - 4096)); hurt('more parts in the signature than it can have', SIG + 8, struct.pack('>I', 99))
         os.unlink(b); os.symlink('/dev/zero', b); refused('no file at all', 'make', b)
-    print('cachecheck:', 'ok' if not bad else f'{bad} FAILED'); return bad != 0
+    return bad
 
-sys.exit(main())
+bad = sum(main(b) for b in BUILDS)
+print('cachecheck:', 'ok' if not bad else f'{bad} FAILED'); sys.exit(bad != 0)

@@ -1,5 +1,5 @@
 #!/bin/sh
-# install.sh: lets WindowServer draw the desktop on the card (macOS 26C5056a), keeps what was there, and can take it all back. 
+# install.sh: lets WindowServer draw the desktop on the card (macOS 26C5056a and 26C62), keeps what was there, and can take it all back. 
 # In the stick's folder "card" it is desktop/i; card/i (all.sh) starts it after the Metal layer.
 #
 #     sudo sh /Volumes/NAME/card/desktop/i          install
@@ -13,15 +13,20 @@
 # A small program, "g", looks at every start from then on, and takes both back by itself when no desktop comes. MIT licence.
 D=$(cd "$(dirname "$0")" && pwd); K=/private/var/db/anathema-desktop; C=/System/Library/dyld/dyld_shared_cache_x86_64; P=/Library/Preferences/com.apple.CoreDisplay.plist
 J=/Library/LaunchDaemons/net.summyt.anathema.desktopguard.plist; M=/private/var/db/anathema-metal
-# the whole file before and after, as tested in QEMU, byte for byte
-SOFT=591498963a495da8cced87dc1304d954f084492909ebe607006679a54e73dcbc CARD=6e5950aee485b3f47bbd58d04fb7757f20689f3e1499bb8a57c2440707c00c94
+# the whole file before and after, as tested in QEMU, byte for byte: what a file "as installed" becomes. Each version of Anathema makes its own changes to the
+# cache, so one macOS can have several. Another file is refused, even with the right bytes in the right places, unless its sum is given: i install SUM
+card_of() { case "$1" in
+	591498963a495da8cced87dc1304d954f084492909ebe607006679a54e73dcbc) echo 6e5950aee485b3f47bbd58d04fb7757f20689f3e1499bb8a57c2440707c00c94;;     # 26C5056a
+	5a2afcf80305dfb0b525aed2cbb0ff4b4e047ca65adf8ba4821dadd25e111db6) echo 9a2b32f0935c98cfd106bd7c55cc4a6271ddadc2f9552a9bd86a5113084fd4b5;;     # 26C62, main of 24 December (6ee4424a)
+	42994079bace46db78d41a7f5017af7f3ad032fe4b632816597aeeb6982d27a2) echo 80ae0348daa452c1ecd37e123cc46f43f86f6ab2b6abdde51d7682dda58a08da;;     # 26C62, public installer 0.1.2: computed, not seen on such a disk
+	*) cat "$K/old/card.sum" 2>/dev/null;; esac; }
 [ "$(id -u)" = 0 ] || { echo "This needs sudo:  sudo sh $0"; exit 1; }
 sum() { shasum -a 256 "$1" 2>/dev/null | cut -c1-64; }
 state() { echo "$1" > "${K:?}/state.new" && mv -f "${K:?}/state.new" "${K:?}/state" && sync; }
 writable() { mount -uw / 2>/dev/null; touch /System/Library/dyld/.w 2>/dev/null && unlink /System/Library/dyld/.w; }
 drop() { [ ! -e "${1:?}" ] || unlink "${1:?}"; }        # one file, by its name
 cache_back() { # the old file over the new one, in one step; the backup stays until everything is back
-	drop "$C.new"; [ "$(sum "$C")" = "$(cat "$K/old/cache.sum")" ] && return 0
+	drop "$C.new"; drop "$C.back"; [ "$(sum "$C")" = "$(cat "$K/old/cache.sum")" ] && return 0
 	ln "$K/old/cache" "$C.new" 2>/dev/null || cp -p "$K/old/cache" "$C.new" || return 1
 	[ "$(sum "$C.new")" = "$(cat "$K/old/cache.sum")" ] && mv -f "$C.new" "$C" && sync && return 0
 	# the backup is damaged: the old file can also be made from the new one
@@ -38,7 +43,7 @@ back() { # everything as it was. Can be cut off anywhere and started again
 	state undone; }
 gone() { # our own files, each by its name; a folder with anything else in it stays
 	drop "$J"; drop "$J.new"; sync
-	for f in part/cache part/cache.sum part/plist old/cache old/cache.sum old/plist cachefix i g seen run twice num why log state.new state; do drop "${K:?}/${f:?}"; done
+	for f in part/cache part/cache.sum part/plist old/cache old/cache.sum old/card.sum old/plist cachefix i g seen run twice num why log state.new state; do drop "${K:?}/${f:?}"; done
 	[ ! -d /private/var/db/anathema-desktop/part ] || rmdir /private/var/db/anathema-desktop/part
 	[ ! -d /private/var/db/anathema-desktop/old ] || rmdir /private/var/db/anathema-desktop/old
 	rmdir /private/var/db/anathema-desktop; sync; }
@@ -47,14 +52,17 @@ MADE=
 case "${1:-install}" in
 install|ready)      # ready: only the checks (all.sh)
 	[ -d "$K" ] && { sh "$0" check; echo "To install it again: sudo sh $0 undo, then this."; exit 1; }
-	v=$(sw_vers -buildVersion); [ "$v" = 26C5056a ] || stop "This is macOS $v; this was made for 26C5056a."
+	v=$(sw_vers -buildVersion); case "$v" in 26C5056a|26C62) ;; *) stop "This is macOS $v; this was made for 26C5056a and 26C62.";; esac
 	(cd "$D" && shasum -a 256 -c -s SUMS) || stop "A file on the stick is missing or damaged."
 	[ "$1" = ready ] || { [ -f "$M/i" ] && sh "$M/i" check > /dev/null; } || stop "The Metal layer is not installed, or not complete: sudo sh $(dirname "$D")/metal/i first."
 	f=$(df -m / | awk 'NR == 2 { print $4 }'); [ "${f:-0}" -ge 6000 ] || stop "Only $f MB are free on the disk; 6000 are needed."
 	writable || stop "The system volume cannot be written."
-	echo "Checking the shared cache ..."; s=$("$D/bin/cachefix" state "$C") || stop "The shared cache is not the one this was made for."
+	echo "Checking the shared cache ..."; b=$("$D/bin/cachefix" build "$C") || stop "The shared cache is not one this was made for."
+	[ "$b" = "$v" ] || stop "macOS says it is $v, but its shared cache is from $b."
+	s=$("$D/bin/cachefix" state "$C") || stop "The shared cache is not the one this was made for."
 	h=${s#* }; [ "${s%% *}" = software ] || stop "The shared cache is changed already, but not by this program."
-	[ "$h" = $SOFT ] || stop "The shared cache has the right bytes in the right places, but is not the file that was tested ($h)."
+	CARD=$(card_of "$h"); [ -n "$CARD" ] || [ "$2" = "$h" ] || { echo "The shared cache has the right bytes in the right places, but is not a file that was tested: another version of Anathema made it."
+		echo "If that is so, and you want to try it: the same command with  install $h"; stop "The guard and undo work the same with it."; }
 	[ "$1" != ready ] || { echo "This disk is right for it. Nothing changed so far."; exit 0; }
 	mkdir "$K" && MADE=1 && chmod 700 "$K" && mkdir "$K/part" && cp -X "$D/bin/cachefix" "$D/i" "$D/g" "$K/" && chmod 755 "$K/cachefix" &&
 		cmp -s "$D/bin/cachefix" "$K/cachefix" && cmp -s "$D/i" "$K/i" && cmp -s "$D/g" "$K/g" || stop "The program could not be copied to the disk."
@@ -63,12 +71,15 @@ install|ready)      # ready: only the checks (all.sh)
 	sync; mv "$K/part" "$K/old" && state installing || stop "No backup."
 	fail() { echo "$1 Taking everything back."; back && gone && echo "Nothing is left of it."; exit 1; }
 	echo "Making the new one ..."; drop "$C.new"; "$K/cachefix" make "$C" "$C.new" > /dev/null || fail "The new shared cache could not be made."
-	[ "$(sum "$C.new")" = $CARD ] || fail "It is not the file that was tested."
+	if [ -n "$CARD" ]; then [ "$(sum "$C.new")" = "$CARD" ] || fail "It is not the file that was tested."
+	else # not a known one: it must at least give the old file again
+		drop "$C.back"; "$K/cachefix" back "$C.new" "$C.back" > /dev/null && [ "$(sum "$C.back")" = "$h" ] || { drop "$C.back"; fail "The way back from it does not work."; }
+		drop "$C.back"; CARD=$(sum "$C.new"); echo "$CARD" > "$K/old/card.sum" && sync || fail "Its checksum could not be kept."; fi
 	"$K/cachefix" try "$C.new" || fail "The kernel does not take it."
 	# the guard first: from the moment something is changed, it is there
 	cp -X "$D/guard.plist" "$J.new" && chown root:wheel "$J.new" && chmod 644 "$J.new" && mv -f "$J.new" "$J" && sync || fail "The guard could not be installed."
 	drop "$P" && mv -f "$C.new" "$C" && sync || fail "The files could not be put in place."
-	[ "$(sum "$C")" = $CARD ] || fail "The new file is not right."
+	[ "$(sum "$C")" = "$CARD" ] || fail "The new file is not right."
 	state new
 	echo "INSTALLED. It counts from the next start of macOS on: use the collection and boot line of the test plan."
 	echo "The first time, say within 10 minutes that you see the desktop:  sudo sh $D/t  (the test), or  sudo sh $D/i ok"
@@ -89,9 +100,9 @@ ok) [ -d "$K" ] || { echo "Not installed."; exit 1; }
 	: > "$K/seen" && sync && echo "Good. The guard waits no longer.";;
 check) [ -d "$K" ] || { echo "Not installed."; exit 1; }
 	st=$(cat "$K/state" 2>/dev/null); cs=$("$K/cachefix" state "$C" 2>/dev/null); bad=
-	echo "state: $st"; echo "shared cache: ${cs:-not one this program knows}"
+	CARD=$(card_of "$(cat "$K/old/cache.sum" 2>/dev/null)"); echo "state: $st"; echo "shared cache: ${cs:-not one this program knows}"
 	case "$st" in new|good) ;; *) bad=1;; esac
-	case "$cs" in "card $CARD") ;; *) bad=1;; esac
+	case "$cs" in "card ${CARD:-?}") ;; *) bad=1;; esac
 	[ "$(sum "$K/old/cache")" = "$(cat "$K/old/cache.sum" 2>/dev/null)" ] || { echo "the backup of the shared cache is damaged"; bad=1; }
 	[ ! -e "$P" ] || { echo "$P is there: the display pipe stays unused"; bad=1; }
 	[ -f "$J" ] || { echo "the guard is not installed"; bad=1; }

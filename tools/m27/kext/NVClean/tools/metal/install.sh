@@ -8,7 +8,7 @@
 #
 # Nothing of it is used before macOS starts with a kernel collection that has AnathemaMetalNub in it and with anametal=1 on the boot line, and then
 # only by programs that ask for it. No restart is needed. "sums" beside this file: SHA-256, the file here, where it goes. MIT licence.
-D=$(cd "$(dirname "$0")" && pwd); K=/private/var/db/anathema-metal; LINK=/Library/Anathema/Vulkan/lib/libvulkan.1.dylib; WANT=${METAL_FOR:-26C5056a}
+D=$(cd "$(dirname "$0")" && pwd); K=/private/var/db/anathema-metal; LINK=/Library/Anathema/Vulkan/lib/libvulkan.1.dylib; WANT=${METAL_FOR:-26C5056a 26C62}
 B=/System/Library/Extensions/AnathemaMetal.bundle
 [ "$(id -u)" = 0 ] || { echo "This needs sudo:  sudo sh $0"; exit 1; }
 # our own folder, at the end of an undo. "old" goes first and at once: without it, whatever a cut leaves of the folder counts as not installed
@@ -38,7 +38,7 @@ check() { bad=0; exec 3< "$1"; while read -r s f t <&3; do [ "$(sum "$t")" = "$s
 case "${1:-install}" in
 install)
 	[ -d $K/old ] && { check $K/sums && echo "ALREADY INSTALLED, all files are right." || echo "Installed before, but not complete: undo it first (sudo sh $0 undo)."; exit 1; }
-	v=$(sw_vers -buildVersion); [ "$v" = "$WANT" ] || { echo "This is macOS $v; the files were tested on $WANT. Nothing changed."; exit 1; }
+	v=$(sw_vers -buildVersion); case " $WANT " in *" $v "*) ;; *) false;; esac || { echo "This is macOS $v; the files were tested on $WANT. Nothing changed."; exit 1; }
 	n=0; exec 3< "$D/sums"; while read -r s f t <&3; do n=$((n + 1)); [ "$(sum "$D/$f")" = "$s" ] || { echo "$f on the stick is missing or damaged. Nothing changed."; exit 1; }; done; exec 3<&-
 	[ $n -gt 5 ] || { echo "The list of files is damaged. Nothing changed."; exit 1; }
 	writable; rm -rf $K; mkdir -p $K/part && chmod 700 $K && cp -X "$D/sums" $K/sums && cp -X "$0" $K/i || { echo "No room for the backup. Nothing changed."; exit 1; }
@@ -55,7 +55,7 @@ install)
 	echo "Take it back with: sudo sh $K/i undo";;
 update)
 	[ -d $K/old ] || { echo "Not installed: sudo sh $0"; exit 1; }
-	v=$(sw_vers -buildVersion); [ "$v" = "$WANT" ] || { echo "This is macOS $v; the files were tested on $WANT. Nothing changed."; exit 1; }
+	v=$(sw_vers -buildVersion); case " $WANT " in *" $v "*) ;; *) false;; esac || { echo "This is macOS $v; the files were tested on $WANT. Nothing changed."; exit 1; }
 	n=0; exec 3< "$D/sums"; while read -r s f t <&3; do n=$((n + 1)); [ "$(sum "$D/$f")" = "$s" ] || { echo "$f on the stick is missing or damaged. Nothing changed."; exit 1; }; done; exec 3<&-
 	[ $n -gt 5 ] || { echo "The list of files is damaged. Nothing changed."; exit 1; }
 	# undo works with one list of places. A package with other places is a new installation
