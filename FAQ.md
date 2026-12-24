@@ -80,7 +80,9 @@ Check the [device notes](docs/hardware.md#devices). A desktop can use software r
 
 ### Will iCloud, iMessage or the App Store work?
 
-That idea is parked. Apple services check the machine's identity, and making one up (or borrowing a real Mac's) goes against Apple's terms and can get your Apple account locked. The project won't ship fake or borrowed serial numbers.
+Signing in is not tested yet, so don't count on it. Apple's services check which Mac they talk to, and a PC isn't one.
+
+If you own a Mac with an Intel processor, the Anathema app can let your PC use that Mac's identity. It is off by default. Apple's terms don't allow it, and Apple can lock the account that's used with it, so never try it with your main Apple Account. Anathema doesn't make up serial numbers and doesn't come with any.
 
 ### Can it install to my internal SSD?
 

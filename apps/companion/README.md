@@ -28,6 +28,10 @@ The Updates screen downloads, verifies and installs signed system updates:
 
 The app also updates itself from `app-vX.Y.Z` releases, see [App self-update](../../docs/companion-app.md#app-self-update). The model is in `AppUpdate.swift`.
 
+## Mac identity
+
+Off by default. The page takes the model, serial number, board serial number, hardware UUID and ROM of a Mac the person owns, pasted as one text (`MacIdentity.parse`) or typed. It checks the form only, makes nothing up and asks no server. After the warning and the tick, the helper's `set-identity` writes `anathema/xidentity` to the boot partition, and the loader (`crates/anathema-xboot/src/identity.rs`) uses it from the next start on. `clear-identity` overwrites and removes it. The helper answers in `/Library/Anathema/Updates/identity.json`, which holds no value. No value goes into a log or a report (`IdentityTests`).
+
 ## Code rules
 
 - Observation only: `@Observable` models, `@State`, `@Bindable`, `@Environment`. A test rejects `ObservableObject`, `@Published`, `@StateObject`, `@ObservedObject` and `@EnvironmentObject`.
