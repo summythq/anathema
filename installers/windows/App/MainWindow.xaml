@@ -387,7 +387,7 @@
                                         <StackPanel x:Name="RoomOfferPanel" Spacing="12">
                                             <TextBlock x:Name="RoomWritten" Style="{StaticResource VoiceState}" />
                                             <TextBlock Style="{StaticResource VoiceTitle}"
-                                                       Text="Do you want macOS next to Windows on this PC? Anathema can ask Windows to make its drive smaller. The installer then offers the empty space." />
+                                                       Text="Do you want macOS next to Windows on this PC? Anathema can ask Windows to make its drive smaller. The installer then offers the free space." />
                                             <TextBlock Style="{StaticResource VoiceSmall}"
                                                        Text="This is optional. Skip it if macOS goes on another PC or on a drive of its own." />
                                         </StackPanel>
@@ -422,16 +422,18 @@
                                             <TextBlock Text="After" Style="{StaticResource SysCaption}" />
                                             <Grid x:Name="RoomAfter" Height="24" />
                                             <TextBlock x:Name="RoomPlanText" Style="{StaticResource VoiceTitle}" />
+                                            <TextBlock x:Name="RoomWarning" Style="{StaticResource SysBodyBold}" />
                                             <CheckBox x:Name="BackupCheck" Click="BackupCheck_Click"
                                                       AutomationProperties.Name="I have a backup of my files, or I accept that they could be lost if something goes wrong.">
                                                 <TextBlock Style="{StaticResource VoiceBody}" Foreground="{StaticResource InkBrush}"
                                                            Text="I have a backup of my files, or I accept that they could be lost if something goes wrong." />
                                             </CheckBox>
                                             <StackPanel x:Name="RecoveryPanel" Spacing="4">
+                                                <TextBlock x:Name="RecoveryText" Style="{StaticResource VoiceBody}" />
                                                 <TextBlock Style="{StaticResource VoiceBody}"
-                                                           Text="BitLocker is on. Windows can ask for your recovery key later. Save it first: open Start, type BitLocker, choose Manage BitLocker, then Back up your recovery key." />
+                                                           Text="Save the key first. On Windows Pro, open Start, type BitLocker and choose Manage BitLocker. On Windows Home, open Settings, Privacy &amp; security, Device encryption. The key is then in your Microsoft account." />
                                                 <CheckBox x:Name="RecoveryCheck" Click="RecoveryCheck_Click" AutomationProperties.Name="I have my recovery key">
-                                                    <TextBlock Text="I have my recovery key" Style="{StaticResource VoiceBody}" Foreground="{StaticResource InkBrush}" />
+                                                    <TextBlock x:Name="RecoveryTick" Text="I have my recovery key" Style="{StaticResource VoiceBody}" Foreground="{StaticResource InkBrush}" />
                                                 </CheckBox>
                                             </StackPanel>
                                             <TextBlock x:Name="RoomTypePrompt" Style="{StaticResource VoiceBody}" />
@@ -455,7 +457,7 @@
                                         </StackPanel>
 
                                         <StackPanel x:Name="RoomDonePanel" Spacing="12">
-                                            <TextBlock Text="Room made." Style="{StaticResource VoiceState}" />
+                                            <TextBlock x:Name="RoomDoneTitle" Text="Room made." Style="{StaticResource VoiceState}" />
                                             <TextBlock x:Name="RoomDoneText" Style="{StaticResource VoiceTitle}" />
                                             <Rectangle Height="1" Fill="{StaticResource LineBrush}" />
                                             <StackPanel x:Name="RoomNextList" Spacing="8" />

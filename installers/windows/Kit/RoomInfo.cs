@@ -20,6 +20,13 @@ public sealed class RoomInfo
     public long Most { get; init; }
     public long Suggest { get; init; }
     public bool BitLocker { get; init; }
+    /// <summary>Windows did not say whether the drive is encrypted: it is taken to be.</summary>
+    public bool BitLockerUnknown { get; init; }
+    /// <summary>Said on the plan: something that could not be checked.</summary>
+    public string Warning { get; init; } = "";
+    /// <summary>With reason "already": the free space there is, and what to do with it.</summary>
+    public long Free { get; init; }
+    public IReadOnlyList<string> Steps { get; init; } = Array.Empty<string>();
     public string Confirm { get; init; } = "";
     public bool Ok { get; init; }
     public string Reason { get; init; } = "";
@@ -57,6 +64,12 @@ public sealed class RoomInfo
             Most = Num(e, "most"),
             Suggest = Num(e, "suggest"),
             BitLocker = Bool(e, "bitlocker"),
+            BitLockerUnknown = Bool(e, "bitlocker_unknown"),
+            Warning = Str(e, "warning"),
+            Free = Num(e, "free"),
+            Steps = e.TryGetProperty("steps", out var steps) && steps.ValueKind == JsonValueKind.Array
+                ? steps.EnumerateArray().Where(x => x.ValueKind == JsonValueKind.String).Select(x => x.GetString() ?? "").ToArray()
+                : Array.Empty<string>(),
             Confirm = Str(e, "confirm"),
             Ok = Bool(e, "ok"),
             Reason = Str(e, "reason"),

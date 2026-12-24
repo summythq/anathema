@@ -41,7 +41,13 @@ public sealed partial class MainWindow
             }
             if (stage == RoomStage.Plan)
             {
-                RoomPlanText.Text = "Windows keeps " + keeps + " GB. " + gb + " GB become empty. No file is deleted.";
+                RoomPlanText.Text = "Windows keeps " + keeps + " GB. " + gb + " GB become free space. No file is deleted.";
+                RoomWarning.Text = info.Warning;
+                RoomWarning.Visibility = Vis(info.Warning.Length > 0);
+                RecoveryText.Text = (info.BitLockerUnknown ? "Anathema couldn’t tell if this drive is encrypted." : "BitLocker is on.") + " Windows can ask for your recovery key later.";
+                var tick = info.BitLockerUnknown ? "I have my recovery key, or I know this drive isn’t encrypted" : "I have my recovery key";
+                RecoveryTick.Text = tick;
+                AutomationProperties_SetName(RecoveryCheck, tick);
                 RoomTypePrompt.Text = "Type " + info.Confirm + " to confirm.";
                 BackupCheck.IsChecked = room.Backup;
                 RecoveryCheck.IsChecked = room.RecoveryKey;
@@ -58,7 +64,7 @@ public sealed partial class MainWindow
                 _barSig = sig;
                 if (stage == RoomStage.Choose)
                 {
-                    DrawBar(RoomBar, info, info.Ok ? room.Bytes : 0, "The drive with the new empty space");
+                    DrawBar(RoomBar, info, info.Ok ? room.Bytes : 0, "The drive with the new free space");
                 }
                 if (stage == RoomStage.Plan)
                 {
@@ -68,7 +74,10 @@ public sealed partial class MainWindow
             }
             if (stage == RoomStage.Done)
             {
-                RoomDoneText.Text = (long)(room.Freed / Gb) + " GB are now empty. Windows did not delete any file.";
+                RoomDoneTitle.Text = room.Already ? "There is room already." : "Room made.";
+                RoomDoneText.Text = room.Already
+                    ? (long)(room.Freed / Gb) + " GB on this drive are free, which is enough for macOS. Nothing needs to change."
+                    : (long)(room.Freed / Gb) + " GB are now free. Windows did not delete any file.";
                 ShowSteps(RoomNextList, room.NextSteps);
             }
         }
@@ -91,7 +100,7 @@ public sealed partial class MainWindow
         {
             return;
         }
-        RoomSummary.Text = "Windows keeps " + keeps + " GB. " + gb + " GB become empty for macOS.";
+        RoomSummary.Text = "Windows keeps " + keeps + " GB. " + gb + " GB become free space for macOS.";
         RoomRange.Text = "From " + (long)(info.Least / Gb) + " GB, which macOS needs, to " + (long)(info.Most / Gb) + " GB, which Windows can give.";
         _syncing = true;
         // the largest end first: the slider holds its value inside the two
@@ -102,7 +111,7 @@ public sealed partial class MainWindow
     }
 
     /// <summary>
-    /// The drive as a bar: what is on it in order, the Windows part in ink, and what becomes empty as a red frame.
+    /// The drive as a bar: what is on it in order, the Windows part in ink, and what becomes free as a red frame.
     /// </summary>
     private void DrawBar(Grid bar, RoomInfo info, long empty, string name)
     {
@@ -143,7 +152,7 @@ public sealed partial class MainWindow
             // less than a GB is the alignment between partitions
             if (part.Offset - at > Gb)
             {
-                Add(part.Offset - at, "PaperBrush", "LineBrush", "Empty");
+                Add(part.Offset - at, "PaperBrush", "LineBrush", "Free");
             }
             at = part.Offset + part.Size;
             if (part.Kind == "this")
@@ -165,7 +174,7 @@ public sealed partial class MainWindow
         }
         if (info.DiskSize - at > Gb)
         {
-            Add(info.DiskSize - at, "PaperBrush", "LineBrush", "Empty");
+            Add(info.DiskSize - at, "PaperBrush", "LineBrush", "Free");
         }
     }
 

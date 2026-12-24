@@ -156,6 +156,18 @@ public class RoomFlowTests
     }
 
     [Fact]
+    public async Task Room_that_is_there_already_goes_to_the_next_steps_and_shrinks_nothing()
+    {
+        var (f, r) = Make(_ => new[] { "{\"event\":\"room\",\"letter\":\"C\",\"ok\":false,\"reason\":\"already\",\"free\":200000000000,\"steps\":[\"Save the key.\",\"Restart.\"]}", Done });
+        await f.LookAsync();
+        Assert.Equal(RoomStage.Done, f.Stage);
+        Assert.True(f.Already);
+        Assert.Equal(200 * Gb, f.Freed);
+        Assert.Equal(new[] { "Save the key.", "Restart." }, f.NextSteps);
+        Assert.Single(r.Calls);
+    }
+
+    [Fact]
     public async Task The_offer_comes_after_the_write_and_can_be_left()
     {
         var r = new FakeRunner

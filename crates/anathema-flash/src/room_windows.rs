@@ -3,32 +3,29 @@
 //! made is `Resize-Partition`, and Windows does all of it. The partition table is only read.
 
 use crate::disks;
+use crate::identity;
 use crate::platform;
-use crate::room::{Drive, Env, Facts, Limits, Part, Table, Volume};
+use crate::room::{self, Drive, Env, Facts, Limits, Part, Sleep, Table, Volume};
 use serde_json::Value;
 use std::io::{Read, Seek, SeekFrom};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::Duration;
 
 /// Asking how small a partition can get reads much of the volume on a slow disk.
 const ASK_WITHIN: Duration = Duration::from_secs(600);
-
-fn powershell() -> String {
-    platform::system_exe("WindowsPowerShell\\v1.0\\powershell.exe")
-}
 
 fn script(body: &str) -> String {
     format!("$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'; [Console]::OutputEncoding=[Text.Encoding]::UTF8; {body}")
 }
 
 fn ask(body: &str) -> Result<String, String> {
-    let out = disks::output_within(&powershell(), &["-NoProfile", "-NonInteractive", "-Command", &script(body)], ASK_WITHIN)?;
+    let out = disks::answer_of(platform::powershell(&script(body)), "PowerShell", ASK_WITHIN)?;
     Ok(String::from_utf8_lossy(&out).trim().trim_start_matches('\u{feff}').to_string())
 }
 
 /// As `ask`, without a time limit: a step that changes or checks a volume must never be stopped half way.
 fn wait(body: &str) -> Result<String, String> {
-    let o = Command::new(powershell()).args(["-NoProfile", "-NonInteractive", "-Command", &script(body)]).stdin(Stdio::null()).output().map_err(|e| format!("running PowerShell: {e}"))?;
+    let o = platform::powershell(&script(body)).stdin(Stdio::null()).output().map_err(|e| format!("running PowerShell: {e}"))?;
     if !o.status.success() {
         return Err(String::from_utf8_lossy(&o.stderr).trim().to_string());
     }
@@ -45,20 +42,22 @@ pub fn facts(only: Option<&[u32]>) -> Result<Facts, String> {
         "$shell = New-Object -ComObject Shell.Application; \
          $drives = @(Get-Disk | Where-Object {{ {which} }} | ForEach-Object {{ $d = $_; \
            $parts = @(Get-Partition -DiskNumber $d.Number -ErrorAction SilentlyContinue | ForEach-Object {{ $p = $_; \
-             $letter = ([string]$p.DriveLetter).Trim([char]0); $vol = $null; $min = $null; $why = ''; $lock = 0; \
+             $letter = ([string]$p.DriveLetter).Trim([char]0); $vol = $null; $min = $null; $why = ''; $lock = -1; \
              if ($letter) {{ \
                try {{ $v = Get-Volume -Partition $p; $vol = [pscustomobject]@{{ fs = [string]$v.FileSystem; label = [string]$v.FileSystemLabel; free = $v.SizeRemaining; \
                       healthy = ([string]$v.HealthStatus -eq 'Healthy' -and (@($v.OperationalStatus) -join ',') -eq 'OK'); \
                       status = ([string]$v.HealthStatus + ' ' + (@($v.OperationalStatus) -join ',')) }} }} catch {{ $why = [string]$_ }} \
-               try {{ $lock = [int]$shell.NameSpace($letter + ':\\').Self.ExtendedProperty('System.Volume.BitLockerProtection') }} catch {{ }} \
+               try {{ $said = $shell.NameSpace($letter + ':\\').Self.ExtendedProperty('System.Volume.BitLockerProtection'); if ($null -ne $said -and [string]$said -ne '') {{ $lock = [int]$said }} }} catch {{ }} \
                try {{ $min = (Get-PartitionSupportedSize -DiskNumber $p.DiskNumber -PartitionNumber $p.PartitionNumber).SizeMin }} catch {{ $why = [string]$_ }} \
              }} \
              [pscustomobject]@{{ n = $p.PartitionNumber; guid = [string]$p.Guid; offset = $p.Offset; size = $p.Size; type = [string]$p.GptType; letter = $letter; boot = [bool]$p.IsBoot; vol = $vol; min = $min; lock = $lock; why = $why }} \
            }}); \
-           [pscustomobject]@{{ n = $d.Number; path = $d.Path; model = $d.FriendlyName; guid = [string]$d.Guid; size = $d.Size; sector = $d.LogicalSectorSize; bus = [string]$d.BusType; style = [string]$d.PartitionStyle; windows = [bool]($d.IsSystem -or $d.IsBoot); parts = $parts }} \
+           [pscustomobject]@{{ n = $d.Number; path = $d.Path; model = $d.FriendlyName; guid = [string]$d.Guid; size = $d.Size; sector = $d.LogicalSectorSize; bus = [string]$d.BusType; style = [string]$d.PartitionStyle; windows = [bool]($d.IsSystem -or $d.IsBoot); serial = ([string]$d.SerialNumber).Trim(); readonly = [bool]$d.IsReadOnly; parts = $parts }} \
          }}); \
          $pending = (Test-Path 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\WindowsUpdate\\Auto Update\\RebootRequired') -or (Test-Path 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Component Based Servicing\\RebootPending'); \
-         ConvertTo-Json -Depth 6 -Compress -InputObject ([pscustomobject]@{{ pending = $pending; drives = $drives }})"
+         $others = @(); $told = $true; \
+         try {{ $others = @(Get-Volume | Where-Object {{ [string]$_.DriveType -eq 'Fixed' -and ([string]$_.FileSystem -eq 'NTFS' -or (-not $_.FileSystem -and $_.DriveLetter)) -and ([string]$_.DriveLetter + ':') -ne $env:SystemDrive }} | ForEach-Object {{ [pscustomobject]@{{ path = [string]$_.Path; fs = [string]$_.FileSystem }} }}) }} catch {{ $told = $false }} \
+         ConvertTo-Json -Depth 6 -Compress -InputObject ([pscustomobject]@{{ pending = $pending; drives = $drives; others = $others; told = $told }})"
     );
     let raw = ask(&body)?;
     let v: Value = serde_json::from_str(&raw).map_err(|e| format!("reading the drives from PowerShell: {e}"))?;
@@ -82,6 +81,9 @@ pub fn facts(only: Option<&[u32]>) -> Result<Facts, String> {
                 bus: text(&d["bus"]).to_ascii_lowercase(),
                 style: text(&d["style"]).to_ascii_uppercase(),
                 windows: d["windows"].as_bool().unwrap_or(false),
+                serial: text(&d["serial"]),
+                external: identity::comes_out(&text(&d["path"])).unwrap_or(true),
+                read_only: d["readonly"].as_bool().unwrap_or(true),
                 parts: list(&d["parts"])
                     .iter()
                     .map(|p| Part {
@@ -98,7 +100,7 @@ pub fn facts(only: Option<&[u32]>) -> Result<Facts, String> {
                             free: p["vol"]["free"].as_u64().unwrap_or(0),
                             healthy: p["vol"]["healthy"].as_bool().unwrap_or(false),
                         }),
-                        bitlocker: p["lock"].as_u64().unwrap_or(0) as u32,
+                        bitlocker: p["lock"].as_u64().filter(|&n| n <= 6).map_or(room::BITLOCKER_UNKNOWN, |n| n as u32),
                         min: p["min"].as_u64().filter(|&m| m > 0),
                         error: text(&p["why"]),
                     })
@@ -106,7 +108,13 @@ pub fn facts(only: Option<&[u32]>) -> Result<Facts, String> {
             })
         })
         .collect::<Result<Vec<_>, String>>()?;
-    Ok(Facts { drives, restart_pending: v["pending"].as_bool().unwrap_or(true), on_battery: on_battery(), elevated: platform::is_elevated() })
+    // every other volume a Windows could be on; one that is locked, or a list Windows would not give, can't be told
+    let unknown = if v["told"].as_bool() == Some(true) { Sleep::None } else { Sleep::Unknown };
+    let other = list(&v["others"])
+        .iter()
+        .map(|o| if text(&o["fs"]).is_empty() { Sleep::Unknown } else { room::hibernated(&text(&o["path"])) })
+        .fold(unknown, Sleep::max);
+    Ok(Facts { drives, restart_pending: v["pending"].as_bool().unwrap_or(true), on_battery: on_battery(), elevated: platform::is_elevated(), other })
 }
 
 fn on_battery() -> bool {
@@ -147,7 +155,7 @@ pub fn resize(d: &Drive, p: &Part, size: u64) -> Result<(), String> {
 /// The first sectors of the drive and the entries of its table, read only.
 pub fn table(d: &Drive) -> Result<Table, String> {
     let sector = d.sector;
-    if !matches!(sector, 512 | 4096) {
+    if sector != 512 {
         return Err(format!("sectors of {sector} bytes"));
     }
     let io = |e: std::io::Error| format!("reading the partition table: {e}");

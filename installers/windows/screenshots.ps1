@@ -131,3 +131,13 @@ try {
     Shot $window "room-refused"
 }
 finally { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
+
+$p, $window = Start-App "room-already"
+try {
+    Press (Find $window '^Begin' "Button")
+    Write-Drive $window
+    Press (Find $window '^Make room' "Button")
+    [void](Find $window '^There is room already' "Text")
+    Shot $window "room-already"
+}
+finally { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }

@@ -21,7 +21,7 @@ fn main() {
         Some("room") => {
             let request = std::env::args().nth(2);
             if request.as_deref() == Some("list") {
-                for room in room::describe(&pc(how == "room-refused"), &room::Limits::default()) {
+                for room in room::describe(&pc(&how), &room::Limits::default()) {
                     out.emit(Event::Room { room });
                 }
                 out.emit(Event::Done);
@@ -56,8 +56,9 @@ fn main() {
     }
 }
 
-/// A PC with Windows on a 1 TB drive; `full` has too little left to give.
-fn pc(full: bool) -> room::Facts {
+/// A PC with Windows on a 1 TB drive: "room-refused" has too little left to give, "room-already" has the room.
+fn pc(how: &str) -> room::Facts {
+    let full = how == "room-refused";
     let gib = 1u64 << 30;
     let part = |number: u32, offset: u64, size: u64, kind: &str| room::Part { number, guid: number.to_string(), offset, size, kind: kind.into(), ..Default::default() };
     let windows = room::Part {
@@ -66,7 +67,7 @@ fn pc(full: bool) -> room::Facts {
         bitlocker: 1,
         min: Some(if full { 860 * gib } else { 320 * gib }),
         volume: Some(room::Volume { fs: "NTFS".into(), label: "Windows".into(), free: if full { 60 * gib } else { 610 * gib }, healthy: true }),
-        ..part(3, 273 << 20, 929 * gib, room::BASIC_DATA)
+        ..part(3, 273 << 20, if how == "room-already" { 700 * gib } else { 929 * gib }, room::BASIC_DATA)
     };
     let drive = room::Drive {
         number: 0,
@@ -77,6 +78,7 @@ fn pc(full: bool) -> room::Facts {
         bus: "nvme".into(),
         style: "GPT".into(),
         windows: true,
+        serial: "S1".into(),
         parts: vec![part(1, 1 << 20, 100 << 20, "c12a7328-f81f-11d2-ba4b-00a0c93ec93b"), part(2, 101 << 20, 172 << 20, "e3c9e316-0b5c-4db8-817d-f92df00215ae"), windows, part(4, 930 * gib, gib, "de94bba4-06d1-4d40-a16a-bfd50179d6ac")],
         ..Default::default()
     };

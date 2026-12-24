@@ -22,7 +22,7 @@ fn windows_part() -> Part {
 
 fn pc() -> Facts {
     let efi = Part { number: 1, guid: "0".into(), offset: MIB, size: 200 * MIB, kind: "c12a7328-f81f-11d2-ba4b-00a0c93ec93b".into(), ..Default::default() };
-    let d = Drive { number: 0, path: "x".into(), model: "Disk".into(), guid: "dg".into(), size: 1000 * GIB, sector: 512, bus: "nvme".into(), style: "GPT".into(), windows: true, parts: vec![efi, windows_part()] };
+    let d = Drive { number: 0, path: "x".into(), model: "Disk".into(), guid: "dg".into(), size: 901 * GIB, sector: 512, bus: "nvme".into(), style: "GPT".into(), windows: true, serial: "S1".into(), external: false, read_only: false, parts: vec![efi, windows_part()] };
     Facts { drives: vec![d], elevated: true, ..Default::default() }
 }
 
@@ -41,10 +41,21 @@ fn judged(change: impl FnOnce(&mut Facts)) -> Result<u64, &'static str> {
 fn the_need_is_the_installers() {
     // ESP 512 MiB, macOS 40 GiB, the build area 64 GiB and one GiB; a change there changes this program too
     assert_eq!(limits().need, 512 * MIB + 105 * GIB + 2 * MIB);
-    let offer = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/m27/gui/installer/src/offer.rs");
-    if let Ok(s) = std::fs::read_to_string(offer) {
-        assert!(s.contains("const LEAVE: u64 = 32 * GIB;"), "the installer leaves a system another size now");
+}
+
+/// The installer's own "not less than this for a system" is in its partition page (`offer.rs`). Once the installer has
+/// that module, the file has to be there and say what is said here.
+#[test]
+fn what_windows_keeps_is_what_the_installer_leaves_a_system() {
+    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/m27/gui/installer/src");
+    let lib = std::fs::read_to_string(source.join("lib.rs")).expect("the installer's lib.rs");
+    let offer = std::fs::read_to_string(source.join("offer.rs"));
+    let declared = lib.lines().any(|l| matches!(l.trim(), "mod offer;" | "pub mod offer;"));
+    assert_eq!(declared, offer.is_ok(), "offer.rs and lib.rs don't agree about the installer's partition page");
+    if declared {
+        assert!(offer.unwrap().contains("const LEAVE: u64 = 32 * GIB;"), "the installer leaves a system another size now");
     }
+    assert_eq!(limits().leave, 32 * GIB);
 }
 
 #[test]
@@ -89,6 +100,12 @@ fn every_refusal() {
         assert_eq!(judge(&f, &f.drives[0], &f.drives[0].parts[1], &limits()).map_err(|r| r.code), Err("not-internal"), "{bus}");
     }
     assert_eq!(judged(|f| f.drives[0].style = "MBR".into()), Err("mbr"));
+    assert_eq!(judged(|f| f.drives[0].external = true), Err("external"));
+    assert_eq!(judged(|f| f.drives[0].read_only = true), Err("read-only"));
+    assert_eq!(judged(|f| f.drives[0].sector = 4096), Err("sector"));
+    assert_eq!(judged(|f| f.drives[0].serial = "  ".into()), Err("no-serial"));
+    assert_eq!(judged(|f| f.other = Sleep::Asleep), Err("asleep"));
+    assert!(judged(|f| f.other = Sleep::Unknown).is_ok());
     assert_eq!(judged(|f| f.restart_pending = true), Err("restart-pending"));
     assert_eq!(judged(|f| f.on_battery = true), Err("battery"));
     assert_eq!(volume(|v| v.fs = "ReFS".into()), Err("refs"));
@@ -101,6 +118,7 @@ fn every_refusal() {
     assert_eq!(part(|p| p.bitlocker = 4), Err("bitlocker-busy"));
     assert_eq!(part(|p| p.min = None), Err("unknown"));
     assert_eq!(judged(|f| (f.elevated, f.drives[0].parts[1].min) = (false, None)), Err("needs-admin"));
+    assert!(part(|p| p.bitlocker = BITLOCKER_UNKNOWN).is_ok());
     // an unlocked BitLocker volume can be made smaller
     assert!(part(|p| p.bitlocker = 1).is_ok());
 }
@@ -133,6 +151,55 @@ fn a_drive_refused_as_a_whole_without_a_volume_still_shows_why() {
     // a drive Windows is not on is never listed
     f.drives[0].windows = false;
     assert!(describe(&f, &limits()).is_empty());
+}
+
+#[test]
+fn free_space_that_is_there_already_is_not_made_again() {
+    let l = limits();
+    let mut f = pc();
+    // 106 GiB behind Windows
+    f.drives[0].size += 106 * GIB;
+    assert!(largest_free(&f.drives[0]) >= l.beside);
+    let said = describe(&f, &l).remove(0);
+    assert_eq!((said["reason"].as_str(), said["ok"].as_bool()), (Some("already"), Some(false)));
+    assert_eq!(said["steps"].as_array().unwrap().len(), NEXT_STEPS.len());
+    // also on a PC that could not be shrunk now
+    f.on_battery = true;
+    assert_eq!(describe(&f, &l)[0]["reason"], "already");
+    refused(request(), How::default(), f, "already");
+    // a little short is offered as before
+    let mut f = pc();
+    f.drives[0].size += 100 * GIB;
+    assert!(describe(&f, &l)[0]["ok"].as_bool().unwrap());
+}
+
+#[test]
+fn the_bitlocker_key_is_the_first_thing_said_and_asked_when_in_doubt() {
+    assert!(NEXT_STEPS[0].contains("BitLocker") && NEXT_STEPS[0].contains("recovery key"));
+    let mut f = pc();
+    f.drives[0].parts[1].bitlocker = BITLOCKER_UNKNOWN;
+    let said = describe(&f, &limits()).remove(0);
+    assert_eq!((said["bitlocker"].as_bool(), said["bitlocker_unknown"].as_bool()), (Some(true), Some(true)));
+    refused(request(), How::default(), f.clone(), "room-consent");
+    run(&Request { recovery_key: true, ..request() }, How::default(), f).0.unwrap();
+}
+
+#[test]
+fn a_hibernated_windows_is_told_from_one_that_was_shut_down() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = format!("{}{}", dir.path().display(), std::path::MAIN_SEPARATOR);
+    assert_eq!(hibernated(&root), Sleep::None);
+    for (head, is) in [(&b"hibr1234"[..], Sleep::Asleep), (b"HIBR", Sleep::Asleep), (b"wake1234", Sleep::None), (b"\0\0\0\0", Sleep::None), (b"hi", Sleep::None)] {
+        std::fs::write(dir.path().join("hiberfil.sys"), head).unwrap();
+        assert_eq!(hibernated(&root), is, "{head:?}");
+    }
+    // there, and not to be read
+    std::fs::remove_file(dir.path().join("hiberfil.sys")).unwrap();
+    std::fs::create_dir(dir.path().join("hiberfil.sys")).unwrap();
+    assert_eq!(hibernated(&root), Sleep::Unknown);
+    let mut f = pc();
+    f.other = Sleep::Unknown;
+    assert!(describe(&f, &limits())[0]["warning"].as_str().unwrap().contains("Shift"));
 }
 
 fn guid_bytes(s: &str) -> [u8; 16] {

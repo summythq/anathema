@@ -28,15 +28,50 @@ pub struct Limits {
     pub keep_free: u64,
     /// what is suggested when Windows can give it
     pub suggest: u64,
+    /// free space of this size in one piece is what the installer offers as it is (its `regions`)
+    pub beside: u64,
 }
 
 impl Default for Limits {
     fn default() -> Limits {
         // two MiB more than the installer's own number: it rounds a free stretch inwards to whole MiB
-        let need = env!("ANATHEMA_NEED_BESIDE").parse::<u64>().expect("set by build.rs") + 2 * MIB;
-        Limits { need, leave: 32 << 30, keep_free: 10 * GB, suggest: 150 * GB }
+        let beside = env!("ANATHEMA_NEED_BESIDE").parse::<u64>().expect("set by build.rs");
+        Limits { need: beside + 2 * MIB, leave: 32 << 30, keep_free: 10 * GB, suggest: 150 * GB, beside }
     }
 }
+
+pub const BITLOCKER_UNKNOWN: u32 = u32::MAX;
+
+/// The person is asked for the recovery key.
+fn wants_key(p: &Part) -> bool {
+    matches!(p.bitlocker, 1 | 3 | 4 | 5 | 6 | BITLOCKER_UNKNOWN)
+}
+
+/// Another Windows on this PC. One that is asleep (hibernated, or shut down with Fast Startup) may still have the drive
+/// open, and writes what it remembers of it when it wakes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Sleep {
+    #[default]
+    None,
+    /// there may be one, and it can't be told
+    Unknown,
+    Asleep,
+}
+
+/// What the volume at `root` (ending in a separator) says about the Windows on it, as the installer reads it: a
+/// `hiberfil.sys` that begins with "hibr" is a system that will go on from there.
+pub fn hibernated(root: &str) -> Sleep {
+    use std::io::{ErrorKind, Read};
+    let mut head = [0u8; 4];
+    match std::fs::File::open(format!("{root}hiberfil.sys")).and_then(|mut f| f.read_exact(&mut head)) {
+        Ok(()) if head.eq_ignore_ascii_case(b"hibr") => Sleep::Asleep,
+        Ok(()) => Sleep::None,
+        Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::UnexpectedEof) => Sleep::None,
+        Err(_) => Sleep::Unknown,
+    }
+}
+
+const SLEEP_UNKNOWN: &str = "Anathema couldn't tell if another Windows on this PC is asleep. If there is one, shut it down fully first: start it, open the Start menu, then hold Shift while you choose Shut down.";
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Volume {
@@ -61,7 +96,8 @@ pub struct Part {
     /// Windows runs from it
     pub boot: bool,
     pub volume: Option<Volume>,
-    /// `System.Volume.BitLockerProtection`: 0 unknown or none, 1 on, 2 off, 3 encrypting, 4 decrypting, 5 suspended, 6 locked
+    /// `System.Volume.BitLockerProtection`: 0 can't be protected, 1 on, 2 off, 3 encrypting, 4 decrypting, 5 suspended,
+    /// 6 locked, or `BITLOCKER_UNKNOWN` when Windows did not say, which counts as on
     pub bitlocker: u32,
     /// the smallest size Windows says it can give this partition
     pub min: Option<u64>,
@@ -84,6 +120,10 @@ pub struct Drive {
     pub style: String,
     /// Windows runs or starts from it
     pub windows: bool,
+    pub serial: String,
+    /// it can be taken out or plugged in while the PC runs, or Windows did not say
+    pub external: bool,
+    pub read_only: bool,
     pub parts: Vec<Part>,
 }
 
@@ -93,6 +133,7 @@ pub struct Facts {
     pub restart_pending: bool,
     pub on_battery: bool,
     pub elevated: bool,
+    pub other: Sleep,
 }
 
 /// The primary partition table as it is on the drive.
@@ -145,8 +186,8 @@ fn name_of(p: &Part) -> String {
 /// What is left to do when this drive can never be shared.
 const ELSEWHERE: &str = "Nothing was changed. You can still use the USB drive to put macOS on another drive or another PC.";
 
-/// Reasons that are about the PC or the whole drive.
-fn drive_refusal(f: &Facts, d: &Drive) -> Option<Refusal> {
+/// Reasons that are about the drive: the installer's own rules for a drive it installs beside something on.
+fn drive_refusal(d: &Drive) -> Option<Refusal> {
     let has = |kinds: &[&str]| d.parts.iter().any(|p| kinds.contains(&p.kind.as_str()));
     Some(if d.bus == "raid" {
         refusal("raid", "This PC runs its drive in RAID mode, which the installer can't share.", ELSEWHERE)
@@ -156,8 +197,25 @@ fn drive_refusal(f: &Facts, d: &Drive) -> Option<Refusal> {
         refusal("dynamic", "This is a dynamic disk, a special Windows setup the installer can't share.", ELSEWHERE)
     } else if !matches!(d.bus.as_str(), "nvme" | "sata" | "ata") {
         refusal("not-internal", "This drive isn't built into the PC.", ELSEWHERE)
+    } else if d.external {
+        refusal("external", "This drive can be taken out while the PC runs, so the installer won't share it.", ELSEWHERE)
+    } else if d.read_only {
+        refusal("read-only", "This drive is locked against changes.", ELSEWHERE)
+    } else if d.sector != 512 {
+        refusal("sector", "This drive stores data in a newer way that the installer can't use yet.", ELSEWHERE)
+    } else if d.serial.trim().is_empty() {
+        refusal("no-serial", "This drive has no serial number, so the installer can't be sure which drive it is.", ELSEWHERE)
     } else if d.style != "GPT" {
         refusal("mbr", "This drive is set up in an older way that the installer can't share.", ELSEWHERE)
+    } else {
+        return None;
+    })
+}
+
+/// Reasons that are about the PC as it is now.
+fn pc_refusal(f: &Facts) -> Option<Refusal> {
+    Some(if f.other == Sleep::Asleep {
+        refusal("asleep", "Another Windows on this PC is only asleep, and may still be using the drive.", "Start that Windows, open the Start menu, then hold Shift while you choose Shut down. Come back and choose Look again.")
     } else if f.restart_pending {
         refusal("restart-pending", "Windows needs to restart first.", "An update is waiting. Restart the PC, open Anathema and choose Make room for macOS.")
     } else if f.on_battery {
@@ -165,6 +223,20 @@ fn drive_refusal(f: &Facts, d: &Drive) -> Option<Refusal> {
     } else {
         return None;
     })
+}
+
+/// The largest free piece of the drive, cut to whole MiB as the installer cuts it (its `regions`).
+pub fn largest_free(d: &Drive) -> u64 {
+    let (first, last) = (34 * 512u64, d.size.saturating_sub(34 * 512));
+    let mut parts: Vec<&Part> = d.parts.iter().collect();
+    parts.sort_by_key(|p| p.offset);
+    let (mut at, mut most) = (first, 0);
+    for (start, size) in parts.iter().map(|p| (p.offset, p.size)).chain([(last, 0)]) {
+        let (lo, hi) = (at.div_ceil(MIB) * MIB, start.min(last) / MIB * MIB);
+        most = most.max(hi.saturating_sub(lo));
+        at = at.max(start.saturating_add(size));
+    }
+    most
 }
 
 /// What stands against this volume, before asking how much it can give.
@@ -223,9 +295,17 @@ fn too_little(give: u64, l: &Limits) -> Refusal {
     )
 }
 
-/// Everything that stands in the way of this partition. `Ok` holds the bytes Windows can give.
+/// Everything that stands in the way of this partition. `Ok` holds the bytes Windows can give. "already" is not in the
+/// way of anything: the installer has its room, and nothing is to be shrunk.
 pub fn judge(f: &Facts, d: &Drive, p: &Part, l: &Limits) -> Result<u64, Refusal> {
-    if let Some(r) = drive_refusal(f, d).or_else(|| volume_refusal(p)) {
+    if let Some(r) = drive_refusal(d) {
+        return Err(r);
+    }
+    // only with rights: without them Windows may leave partitions out, and their places would look free
+    if f.elevated && largest_free(d) >= l.beside {
+        return Err(refusal("already", "There is already enough free space on this drive for macOS.", "Nothing needs to change."));
+    }
+    if let Some(r) = pc_refusal(f).or_else(|| volume_refusal(p)) {
         return Err(r);
     }
     match can_give(p, l) {
@@ -284,7 +364,7 @@ pub fn describe(f: &Facts, l: &Limits) -> Vec<serde_json::Value> {
         .map(|(d, p)| {
             let judged = match p {
                 Some(p) => judge(f, d, p, l),
-                None => Err(drive_refusal(f, d).unwrap_or_else(|| {
+                None => Err(drive_refusal(d).or_else(|| pc_refusal(f)).unwrap_or_else(|| {
                     if f.elevated {
                         refusal("not-ntfs", "There is no Windows drive here that can be made smaller.", ELSEWHERE)
                     } else {
@@ -301,8 +381,13 @@ pub fn describe(f: &Facts, l: &Limits) -> Vec<serde_json::Value> {
                 Ok(_) => ("", String::new(), String::new()),
                 Err(r) => (r.code, r.why.clone(), r.hint.clone()),
             };
+            let already = reason == "already";
             serde_json::json!({
                 "disk": d.number,
+                "free": if already { largest_free(d) } else { 0 },
+                "steps": if already { NEXT_STEPS } else { &[] },
+                "warning": if f.other == Sleep::Unknown { SLEEP_UNKNOWN } else { "" },
+                "bitlocker_unknown": p.is_some_and(|p| p.bitlocker == BITLOCKER_UNKNOWN),
                 "volume": p.map(|p| token(d, p)).unwrap_or_default(),
                 "letter": p.map(|p| p.letter.to_uppercase()).unwrap_or_default(),
                 "label": p.and_then(|p| p.volume.as_ref()).map(|v| v.label.clone()).unwrap_or_default(),
@@ -314,7 +399,7 @@ pub fn describe(f: &Facts, l: &Limits) -> Vec<serde_json::Value> {
                 "least": least,
                 "most": most,
                 "suggest": suggest,
-                "bitlocker": p.is_some_and(|p| matches!(p.bitlocker, 1 | 3 | 4 | 5 | 6)),
+                "bitlocker": p.is_some_and(wants_key),
                 "confirm": p.map(confirm_text).unwrap_or_default(),
                 "ok": judged.is_ok(),
                 "reason": reason,
@@ -352,11 +437,12 @@ pub struct Request {
 }
 
 pub const NEXT_STEPS: &[&str] = &[
+    "If this PC uses BitLocker or device encryption, save the recovery key first. Windows can ask for it later.",
     "Plug in the Anathema USB drive, if it isn't already.",
     "Restart like this: open the Start menu, then hold Shift while you choose Shut down.",
     "Turn Secure Boot off in the PC's setup screen (BIOS), if you haven't yet.",
     "Turn the PC on, open the boot menu (usually F12, F11, F10, Esc or Del) and choose the USB drive.",
-    "In the installer, choose Empty space.",
+    "In the installer, choose the drive with Windows, then use its free space. Everything else on it stays.",
 ];
 
 fn nothing(code: &str, text: impl Into<String>, hint: impl Into<String>) -> Failure {
@@ -389,7 +475,7 @@ pub fn make(env: &Env, req: &Request, out: &mut dyn Sink) -> Result<(), Failure>
             return Err(nothing("room-consent", "What was typed doesn't match.", format!("Type {} to go on.", confirm_text(p))));
         }
         let give = judge(f, d, p, &l).map_err(|r| nothing(r.code, r.why, r.hint))?;
-        if matches!(p.bitlocker, 1 | 5) && !req.recovery_key {
+        if wants_key(p) && !req.recovery_key {
             return Err(nothing("room-consent", "The recovery key box wasn't ticked.", ""));
         }
         if req.bytes < l.need || req.bytes > give {
@@ -432,7 +518,8 @@ pub fn make(env: &Env, req: &Request, out: &mut dyn Sink) -> Result<(), Failure>
     };
     if let Err(e) = resized {
         if after == before {
-            return Err(nothing("room-windows", "Windows didn't make the drive smaller.", "Restart the PC and try again. If it happens again, choose a smaller size.").details(e));
+            // the table is as it was; Windows may still have moved files about, so "nothing was changed" would say too much
+            return Err(Failure::new("room-windows", "Windows didn't make the drive smaller. Your files are where they were.", "Restart the PC and try again. If it happens again, choose a smaller size.").details(e));
         }
         return Err(Failure::new("room-part", "Windows stopped before it finished.", "Restart the PC. If Windows asks to check the drive, let it. Then try again before you install macOS.").details(e).wrote(true));
     }

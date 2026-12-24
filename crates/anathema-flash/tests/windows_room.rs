@@ -160,6 +160,7 @@ fn pretend(n: u32) -> Result<Facts, String> {
         assert_eq!((d.number, d.bus.as_str()), (n, "file backed virtual"), "not the test's disk");
         d.bus = "nvme".into();
         d.windows = true;
+        (d.external, d.serial) = (false, "test".into());
     }
     (f.restart_pending, f.on_battery) = (false, false);
     Ok(f)
@@ -167,7 +168,7 @@ fn pretend(n: u32) -> Result<Facts, String> {
 
 /// Sizes small enough for a disk that is filled in seconds.
 fn small() -> Limits {
-    Limits { need: 1500 * MIB, leave: 256 * MIB, keep_free: 100 * MIB, suggest: 2 * GB }
+    Limits { need: 1500 * MIB, leave: 256 * MIB, keep_free: 100 * MIB, suggest: 2 * GB, beside: 1500 * MIB }
 }
 
 fn make(n: u32, limits: Limits, req: &Request, on: &mut (dyn FnMut(&Event) + Send)) -> (Result<(), anathema_flash::event::Failure>, Vec<Event>) {
@@ -195,7 +196,7 @@ fn offered(n: u32, limits: Limits, letter: &str) -> serde_json::Value {
 }
 
 fn request(n: u32, room: &serde_json::Value, bytes: u64) -> Request {
-    Request { disk: n, volume: room["volume"].as_str().unwrap().into(), bytes, confirm: room["confirm"].as_str().unwrap().into(), backup: true, recovery_key: false }
+    Request { disk: n, volume: room["volume"].as_str().unwrap().into(), bytes, confirm: room["confirm"].as_str().unwrap().into(), backup: true, recovery_key: room["bitlocker"] == true }
 }
 
 fn part(n: u32, letter: &str) -> Part {
@@ -276,6 +277,11 @@ fn a_real_size_windows_drive_gives_150_gb_and_keeps_every_file() {
     assert!(was.size - is.size >= 150 * GB && was.size - is.size <= 150 * GB + MIB, "{} -> {}", was.size, is.size);
     only_those_bytes(&tables, &both_tables(n), was.number);
     assert_eq!(hashes(n), files);
+    say(" a second look finds the room and offers no second shrink");
+    assert_eq!(offered(n, l, &c)["reason"], "already");
+    let (r, _) = make(n, l, &request(n, &room, 150 * GB), &mut |_| {});
+    assert!(matches!(r.unwrap_err().code.as_str(), "already" | "room-changed"));
+    assert_eq!(part(n, &c), is);
     vhd.detach();
     let n = vhd.attach();
     assert_eq!(hashes(n), files);
@@ -326,6 +332,29 @@ fn files_at_the_far_end_are_moved_and_only_that_partitions_end_changes() {
     only_those_bytes(&tables, &both_tables(n), was.number);
     assert_eq!(hashes(n), files);
     say(format!("  files the same; {}", scan(n)));
+}
+
+#[test]
+fn another_windows_that_is_asleep_stops_it() {
+    let Some((_lock, _tmp, dir)) = setup() else { return };
+    say("ROOM 5: a hibernated Windows on another volume");
+    let (vhd, files) = filled(&dir, "asleep.vhd", 100);
+    let n = vhd.attach();
+    let c = first_letter(n);
+    let other = powershell(&format!("(Get-Partition -DiskNumber {n} | Where-Object DriveLetter | Sort-Object Offset | Select-Object -Last 1).DriveLetter"));
+    let awake = offered(n, small(), &c);
+    assert_eq!(awake["ok"], true, "{awake}");
+    let before = both_tables(n);
+    let hiberfil = format!("{other}:\\hiberfil.sys");
+    std::fs::write(&hiberfil, b"HIBR and the rest of a sleeping Windows").unwrap();
+    assert_eq!(offered(n, small(), &c)["reason"], "asleep");
+    let (r, _) = make(n, small(), &request(n, &awake, 2 * GB), &mut |_| {});
+    assert_eq!(r.unwrap_err().code, "asleep");
+    assert!(both_tables(n) == before);
+    std::fs::write(&hiberfil, b"wake: it was started again").unwrap();
+    assert_eq!(offered(n, small(), &c)["ok"], true);
+    std::fs::remove_file(&hiberfil).unwrap();
+    assert_eq!(hashes(n), files);
 }
 
 #[test]

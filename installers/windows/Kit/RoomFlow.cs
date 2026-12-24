@@ -43,6 +43,8 @@ public sealed class RoomFlow
     public bool RecoveryKey { get; private set; }
     public string Typed { get; private set; } = "";
     public long Freed { get; private set; }
+    /// <summary>Done without anything being changed: the room was there.</summary>
+    public bool Already { get; private set; }
     public string StepTitle { get; private set; } = "";
     public IReadOnlyList<string> NextSteps { get; private set; } = Array.Empty<string>();
     public string Details { get; private set; } = "";
@@ -63,6 +65,7 @@ public sealed class RoomFlow
         Stage = RoomStage.Looking;
         Problem = null;
         Room = null;
+        Already = false;
         _raise();
 
         var args = new[] { "room", "list", "--json" };
@@ -89,6 +92,13 @@ public sealed class RoomFlow
             if (Room is null)
             {
                 Problem = new Problem { Message = "There is no Windows drive here that can be made smaller.", Hint = "Nothing was changed. You can still use the USB drive to put macOS on another drive or another PC." };
+            }
+            else if (Room.Reason == "already")
+            {
+                Stage = RoomStage.Done;
+                Already = true;
+                Freed = Room.Free;
+                NextSteps = Room.Steps;
             }
             else
             {
