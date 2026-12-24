@@ -61,7 +61,7 @@ Notation: **KEEP** = needed for the current desktop; **REMOVE** = diagnostic/pro
 | 1.1 | Strip `_PanicOnCrash` from all `/System/Library/LaunchDaemons/*.plist` | fix2 | KEEP (bring-up; daemon crashes become logs, not panics) |
 | 1.2 | `.plist.off` (rename) for LaunchDaemons: AirPlayXPCHelper, ReportCrash.Root, analyticsd, audioanalyticsd, ecosystemanalyticsd, icloud.searchpartyd, osanalytics.osanalyticshelper, security.cryptexd, watchdogd, wifianalyticsd; LaunchAgents `com.apple.ReportCrash*.plist` | fix5, fix68 | KEEP |
 | 1.2b | `.plist.off` for LaunchDaemon PerfPowerServices: with no SMC it loops in PowerlogLiteOperators/libSMC and holds a whole CPU at the desktop | apply.sh, m27-apply | KEEP (loses the power and energy history in Settings) |
-| 1.3 | `.plist.off` for mediaremoted and mediaremoteagent (daemons + agents) | fix7 | KEEP (exception path crashes the kernel) |
+| 1.3 | mediaremoted and mediaremoteagent were switched off (`.plist.off`) | fix7 | GONE: the exception path no longer crashes (libdispatch personality, cache273.md), and Podcasts needs both to play |
 | 1.4 | WindowServer launcher (Tahoe stand-in): `BKTouchStream/BKTouchEvents/BKTouchDeliveryObservation` added to its embedded `__info_plist` BSServiceDomains; `.tahoe-orig` kept | fix21 | superseded by 1.9 binary |
 | 1.5 | `/Library/Preferences/com.apple.CoreDisplay` `useIOP=NO`, `useIOP_onIG=NO` | fix39 | KEEP |
 | 1.6 | `/var/db/.AppleSetupDone` moved to `.AppleSetupDone.anathema-off`; `/System/Installation` rmdir'd (so WindowServer lets windows order in pre-login) | fix56 | KEEP (note: contradicts inst.sh `touch`; fix56 wins) |

@@ -93,6 +93,9 @@ fn applies_like_apply_sh() {
     put(&tree, &format!("{ld}/com.apple.foo.plist"), &bin(&dict(vec![("Label", Value::String("foo".into())), ("_PanicOnCrash", Value::Boolean(true)), ("Z", Value::Integer(1.into()))])));
     put(&tree, &format!("{ld}/com.apple.WindowServer.plist"), &xml(&dict(vec![("Label", Value::String("ws".into())), ("EnvironmentVariables", dict(vec![("OLD", Value::String("x".into()))]))])));
     put(&tree, &format!("{ld}/com.apple.bluetoothd.plist"), &bin(&dict(vec![("Label", Value::String("bt".into()))])));
+    for j in ["LaunchDaemons/com.apple.mediaremoted", "LaunchAgents/com.apple.mediaremoteagent"] {
+        put(&tree, &format!("System/Library/{j}.plist"), &bin(&dict(vec![("Label", Value::String(j.rsplit('/').next().unwrap().into()))])));
+    }
     fs::create_dir_all(tree.join("private/var/db")).unwrap();
     put(&tree, "private/var/db/.AppleSetupDone", b"");
     #[cfg(unix)]
@@ -149,6 +152,10 @@ fn applies_like_apply_sh() {
     // renames, removals
     assert!(tree.join(format!("{ld}/com.apple.bluetoothd.plist.off")).exists());
     assert!(!tree.join(format!("{ld}/com.apple.bluetoothd.plist")).exists());
+    // what plays needs both: they stay on
+    for j in ["LaunchDaemons/com.apple.mediaremoted", "LaunchAgents/com.apple.mediaremoteagent"] {
+        assert!(tree.join(format!("System/Library/{j}.plist")).exists(), "{j} is off");
+    }
     // the stub holds bluetoothd's name: an x86_64 program, the name launchd gives it is the one it listens on, not root
     let stub = fs::read(tree.join("usr/local/sbin/anathema-btstub")).unwrap();
     assert_eq!(stub[..8], [0xcf, 0xfa, 0xed, 0xfe, 7, 0, 0, 1]);

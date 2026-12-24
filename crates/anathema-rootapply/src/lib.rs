@@ -615,15 +615,6 @@ impl Applier {
             self.off(&format!("{ld}/com.apple.{j}.plist"))?;
         }
 
-        say("== fix7: mediaremoted/mediaremoteagent (the exception path crashes the kernel)");
-        for d in [&ld, &la] {
-            let mut list = self.glob(d, "com.apple.mediaremoted", ".plist");
-            list.extend(self.glob(d, "com.apple.mediaremoteagent", ".plist"));
-            for f in list {
-                self.off(&f)?;
-            }
-        }
-
         say("== fix37");
         let un = u.clone();
         let shd = pl::b64_decode(&fs::read_to_string(pay.join("creds/shd.b64")).context("reading creds/shd.b64")?)?;

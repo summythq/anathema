@@ -865,11 +865,6 @@ pub fn apply(t: &mut Tree, cfg: &Cfg, now: f64) -> Result<()> {
     for j in AS_HW_DAEMONS {
         t.off(&ld(&format!("com.apple.{j}.plist")))?;
     }
-    for d in [LD, LA] {
-        for f in glob_dir(t, d, "com.apple.mediaremoted", ".plist").into_iter().chain(glob_dir(t, d, "com.apple.mediaremoteagent", ".plist")) {
-            t.off(&f)?;
-        }
-    }
     // fix21/61, fix74, fix88 (Tahoe WindowServer, logind, diskarbitrationd) are gone: 50-payload no longer ships
     // bin/, and m27aot builds of all three come in through aot/list.tsv below (aot_targets.txt NO_TAHOE 1-3)
     t.say("== fix37: password hash (ShadowHashData already in the record)");
