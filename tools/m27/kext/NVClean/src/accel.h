@@ -43,6 +43,11 @@ int nvc_accel_mock(void);
 uint64_t nvc_accel_features(void);
 void nvc_power_watch(void);                    /* tells RM when a laptop goes on or off mains power (perf.c) */
 void nvc_perf_log(void);                       /* nvc_perflog=S: performance level and temperature to the log (perf.c) */
+/* perf.c: higher clocks while the desktop moves, and the levels seen meanwhile */
+void nvc_perf_boost(int level);                /* 0: the card decides alone, 1: one level up, 2: the highest */
+void nvc_perf_frame(void);                     /* the display pipe showed a picture */
+void nvc_perf_measure(int on);                 /* counts the levels from now on, or stops */
+void nvc_perf_said(char *text, uint32_t size); /* what was counted */
 uint64_t nvc_accel_vram(void);                 /* the card's video memory in bytes; 0: RM did not say */
 int nvc_accel_device_info(nvc_accel_conn *c, struct agpu_device_info *out);
 int nvc_accel_getparam(nvc_accel_conn *c, uint64_t param, uint64_t *value);
@@ -77,6 +82,8 @@ int nvc_accel_sparse(nvc_accel_conn *c, uint64_t va, uint64_t size, int on);
 #define NVC_ACCEL_CHAN_SYSTEM 0x11000  /* system memory of a channel: its block and its error notifier */
 int nvc_accel_chan_alloc(nvc_accel_conn *c, uint32_t runlist, const uint32_t *classes, const uint32_t *subchannels,
                          uint32_t n, nvc_accel_chan **out);
+/* one for copies alone, on a copy engine that does not wait for anybody's drawing. Not for programs. AGPU_ENOSYS: the card has none */
+int nvc_accel_chan_alloc_copy(nvc_accel_conn *c, uint32_t cls, uint32_t subch, nvc_accel_chan **out);
 void nvc_accel_chan_free(nvc_accel_conn *c, nvc_accel_chan *ch);
 uint32_t nvc_accel_chan_room(nvc_accel_chan *ch);              /* free GPFIFO entries */
 int nvc_accel_chan_push(nvc_accel_chan *ch, const struct agpu_exec_push *p, uint32_t n, uint64_t *seq);

@@ -108,6 +108,16 @@ static IOOptionBits cacheBits(int cache)
                                                                                 : kIOMapDefaultCache;
 }
 
+// The processor's page attribute table (MSR 0x277, Intel SDM 3A 11.12.2, AMD APM 2 7.8.1). xnu maps write-combined memory through
+// entry 6 (pat_init in its osfmk/i386/mtrr.c). The boot loader's AMD patch puts Linux's table there instead, whose entry 6 is
+// uncached, unless \anathema\xpat-wc is on the stick.
+int mk_wc_works(void)
+{
+    uint32_t lo, hi;
+    __asm__ volatile("rdmsr" : "=a"(lo), "=d"(hi) : "c"(0x277));
+    return (hi >> 16 & 7) == 1;
+}
+
 struct mk_dma { IOBufferMemoryDescriptor *md; };
 
 static mk_dma *dmaAlloc(uint64_t size, int contiguous, int cache, unsigned addr_bits, uint64_t align, bool quiet)

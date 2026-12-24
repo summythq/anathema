@@ -85,13 +85,25 @@ public:
 #define OSTypeAlloc(T) (new (calloc(1, sizeof(T))) T())
 
 enum { kIODirectionOut = 2, kIODirectionInOut = 3, kIOMemoryMapperNone = 0x800, kIOMemoryKernelUserShared = 0x10000 };
-enum { kIOMapDefaultCache = 0, kIOMapWriteCombineCache = 0x400, kIOMapAnywhere = 1, kIOMapReadOnly = 0x1000, kIOMapUnique = 0x4000000, kIOMapPrefault = 0x10000000 };
-#define OSSafeReleaseNULL(p) do { if (p) (p)->release(); (p) = nullptr; } while (0)
-class IOMemoryMap : public OSObject {
+enum { kIOMapDefaultCache = 0, kIOMapAnywhere = 1, kIOMapWriteCombineCache = 0x400, kIOMapReadOnly = 0x1000, kIOMapUnique = 0x4000000, kIOMapPrefault = 0x10000000 };
+#define OSSafeReleaseNULL(o) do { if (o) (o)->release(); (o) = nullptr; } while (0)
+class OSNumber : public OSObject {
+    uint64_t v = 0;
 public:
-    uint64_t at = 0;
-    uint64_t getVirtualAddress() const { return at; }
+    static OSNumber *withNumber(unsigned long long v, unsigned bits);
+    void free() override;
+    void setValue(unsigned long long n) { v = n; }
+    uint64_t unsigned64BitValue() const { return v; }
 };
+class IOMemoryDescriptor;
+class IOMemoryMap : public OSObject {       /* only the bytes asked for may be read: the rest is not there */
+public:
+    IOMemoryDescriptor *md = nullptr;
+    uint8_t *at = nullptr;
+    void free() override;
+    uint64_t getVirtualAddress() const { return (uint64_t)at; }
+};
+void IODelay(unsigned us);
 class IOMemoryDescriptor : public OSObject {
 public:
     uint64_t phys = 0, length = 0;
@@ -104,18 +116,14 @@ public:
     IOReturn prepare(int = 0) { prepared++; return kIOReturnSuccess; }
     IOReturn complete(int = 0) { prepared--; return kIOReturnSuccess; }
     uint64_t getLength() const { return length; }
-    IOMemoryMap *createMappingInTask(task_t, uint64_t, IOOptionBits, uint64_t off, uint64_t)
-    {
-        IOMemoryMap *m = OSTypeAlloc(IOMemoryMap);
-        m->at = (uint64_t)bytes + off;
-        return m;
-    }
+    IOMemoryMap *createMappingInTask(task_t, uint64_t, IOOptionBits, uint64_t from, uint64_t n);
     uint64_t readBytes(uint64_t off, void *to, uint64_t n) { memcpy(to, bytes + off, n); return n; }
     uint64_t getPhysicalSegment(uint64_t off, uint64_t *, IOOptionBits) { return (uint64_t)bytes + off; }
 };
 class IOBufferMemoryDescriptor : public IOMemoryDescriptor {
 public:
     static IOBufferMemoryDescriptor *inTaskWithPhysicalMask(task_t, IOOptionBits, uint64_t n, uint64_t);
+    static IOBufferMemoryDescriptor *inTaskWithOptions(task_t t, IOOptionBits o, uint64_t n, uint64_t) { return inTaskWithPhysicalMask(t, o, n, 0); }
     void free() override;
     void *getBytesNoCopy() { return bytes; }
 };
@@ -124,8 +132,16 @@ class IOUserClient;
 class IOService : public OSObject {
     int inactive = 0;
 public:
+    OSObject *props[8] = {};
+    const char *names[8] = {};
+    bool setProperty(const char *name, OSObject *v)
+    {
+        for (int i = 0; i < 8; i++) if (!names[i]) { names[i] = name; props[i] = v; v->retain(); return true; }
+        return false;
+    }
     virtual IOService *probe(IOService *, SInt32 *) { return this; }
     virtual void stop(IOService *) {}
+    virtual IOReturn setProperties(OSObject *) { return kIOReturnUnsupported; }
     virtual bool start(IOService *) { return true; }
     virtual bool attach(IOService *) { return true; }
     virtual void detach(IOService *) {}
@@ -169,8 +185,8 @@ public:
 extern uid_t test_uid;
 extern bool test_console;
 extern int test_tasks;
-static inline void task_reference(task_t) { __atomic_add_fetch(&test_tasks, 1, __ATOMIC_RELAXED); }
-static inline void task_deallocate(task_t) { __atomic_sub_fetch(&test_tasks, 1, __ATOMIC_RELAXED); }
+static inline void task_reference(task_t t) { if (t) __atomic_add_fetch(&test_tasks, 1, __ATOMIC_RELAXED); }
+static inline void task_deallocate(task_t t) { if (t) __atomic_sub_fetch(&test_tasks, 1, __ATOMIC_RELAXED); }
 static inline int kauth_cred_get(void) { return 0; }
 static inline uid_t kauth_cred_getuid(int) { return test_uid; }
 static inline int proc_selfpid(void) { return 1; }

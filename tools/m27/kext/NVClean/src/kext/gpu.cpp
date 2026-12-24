@@ -2,12 +2,15 @@
 // SPDX-License-Identifier: MIT
 #include <IOKit/IOLib.h>
 #include <IOKit/IODeviceMemory.h>
+#include <IOKit/IOTimerEventSource.h>
 #include <IOKit/acpi/IOACPIPlatformDevice.h>
 #include <IOKit/IOPlatformExpert.h>
 #include <pexpert/pexpert.h>
 #include <libkern/version.h>
 #include "kext.h"
 #include "../accel.h"
+#include <IOKit/IOUserClient.h>
+#include "scanpipe.h"
 
 OSDefineMetaClassAndStructors(NVCleanGPU, IOService)
 
@@ -260,6 +263,8 @@ bool NVCleanGPU::setUpInterrupt()
     if (!irqLoop) return false;
     irq = IOInterruptEventSource::interruptEventSource(this, interrupt, pci, index);
     if (!irq || irqLoop->addEventSource(irq) != kIOReturnSuccess) { OSSafeReleaseNULL(irq); return false; }
+    irqTimer = IOTimerEventSource::timerEventSource(this, irqLook);
+    if (irqTimer && irqLoop->addEventSource(irqTimer) != kIOReturnSuccess) OSSafeReleaseNULL(irqTimer);
     desc.msi = msi >= 0;
     irq->enable();
     mk_log("interrupts: %s (index %d), delivered on a thread", msi >= 0 ? "MSI" : "INTx", index);
@@ -269,27 +274,46 @@ bool NVCleanGPU::setUpInterrupt()
 
 // On the event source's work loop thread, never in the primary interrupt: the resource manager's handler takes
 // sleeping locks. A level-triggered line the GPU keeps asserting while RM is not ready to clear it would run this
-// thread without pause; past kStormLimit unclaimed interrupts in one second the source is switched off and RM goes on
-// by polling (its GSP message queue does not need the interrupt).
+// thread without pause: then the source is switched off for a while (irqguard.h), and the timer looks for the card's work.
 void NVCleanGPU::interrupt(OSObject *owner, IOInterruptEventSource *src, int)
 {
-    static const uint32_t kStormLimit = 2000;
     NVCleanGPU *g = (NVCleanGPU *)owner;
     mk_stack_probe("interrupt");
-    int ours = nvc_gpu_interrupt();
-    uint64_t now = mk_now_ns();
-    if (ours) g->irqOurs++; else { g->irqNotOurs++; g->irqWindowNotOurs++; }
-    if (now - g->irqWindowNs >= 1000000000ULL) { g->irqWindowNs = now; g->irqWindowNotOurs = 0; }
-    if (now - g->irqTraceNs >= 100000000ULL || g->irqOurs + g->irqNotOurs == 1) {
+    const bool stuck = g->guard.seen(nvc_gpu_interrupt() != 0, mk_now_ns());
+    const uint64_t now = mk_now_ns();
+    if (now - g->irqTraceNs >= 100000000ULL || g->guard.allOurs + g->guard.allEmpty == 1) {
         g->irqTraceNs = now;
-        mk_trace("irq: %u from the GPU, %u not", g->irqOurs, g->irqNotOurs);
+        mk_trace("irq: %llu from the GPU, %llu not", g->guard.allOurs, g->guard.allEmpty);
     }
-    if (g->irqWindowNotOurs > kStormLimit && !g->irqStopped) {
-        g->irqStopped = true;
+    if (stuck) {
         src->disable();
-        mk_trace_error("irq: %u unclaimed interrupts in one second: interrupt source switched off", g->irqWindowNotOurs);
-        mk_console("nvclean: interrupt storm from the card; its interrupt is switched off");
+        if (g->irqTimer) g->irqTimer->setTimeoutMS(2);
+        mk_trace_error("irq: %u calls without work and %u with, in one second: the interrupt is switched off for %llu s", g->guard.empty,
+                       g->guard.ours, (g->guard.onAt - now) / 1000000000ULL + 1);
+        mk_console("nvclean: interrupt storm from the card; its interrupt is switched off for a while");
     }
+    if (stuck || now - g->irqTellNs >= 1000000000ULL) g->tellIrq(now);
+}
+
+// While the interrupt is switched off.
+void NVCleanGPU::irqLook(OSObject *owner, IOTimerEventSource *t)
+{
+    NVCleanGPU *g = (NVCleanGPU *)owner;
+    const uint64_t now = mk_now_ns();
+    const bool on = g->guard.again(now);
+    if (on) { g->irq->enable(); mk_log("irq: the card's interrupt is on again"); g->tellIrq(now); }
+    nvc_gpu_interrupt();                // also right after switching it on: what came before raises none
+    if (!on) t->setTimeoutMS(2);
+}
+
+// For whoever looks from outside (tools/desktop/test.sh). "most": the second with the most calls without work.
+void NVCleanGPU::tellIrq(uint64_t now)
+{
+    char t[200];
+    irqTellNs = now;
+    snprintf(t, sizeof(t), "with work %llu, without %llu; most without in a second %u, beside %u with; over the old limit %u times; storms %u, now %s",
+             guard.allOurs, guard.allEmpty, guard.worstEmpty, guard.worstOurs, guard.old, guard.storms, guard.off ? "off" : "on");
+    setProperty("NVCleanInterrupt", t);
 }
 
 void NVCleanGPU::progress(void *ctx, const char *stage, int done, int ok)
@@ -337,6 +361,7 @@ void NVCleanGPU::thread(void *arg)
     g->up = ok;
     if (ok) {
         nvc_power_watch();
+        nvc_perf_boost((int)mk_boot_arg("nvc_boost", 0));
         g->setProperty("NVCleanGPUUp", true);
         // user space finds the GPU interface by this property (AnathemaGPU.h): only when RM can take its clients
         if (clients && (nvc_accel_ready() || nvc_accel_mock())) g->setProperty(AGPU_SERVICE_PROPERTY, (unsigned long long)AGPU_ABI_MAJOR, 32);
@@ -373,15 +398,46 @@ void NVCleanGPU::thread(void *arg)
     g->release();
 }
 
+IOReturn NVCleanGPU::setProperties(OSObject *properties)
+{
+    OSDictionary *d = OSDynamicCast(OSDictionary, properties);
+    OSBoolean *measure = d ? OSDynamicCast(OSBoolean, d->getObject("NVCleanMeasure")) : nullptr;
+    OSBoolean *hold = d ? OSDynamicCast(OSBoolean, d->getObject("NVCleanHold")) : nullptr;
+    OSBoolean *queue = d ? OSDynamicCast(OSBoolean, d->getObject("NVCleanCopyQueue")) : nullptr;
+    OSNumber *boost = d ? OSDynamicCast(OSNumber, d->getObject("NVCleanBoost")) : nullptr;
+    if (!measure && !hold && !queue && !boost) return IOService::setProperties(properties);
+    if (IOUserClient::clientHasPrivilege(current_task(), kIOClientPrivilegeAdministrator) != kIOReturnSuccess) return kIOReturnNotPrivileged;
+    if (hold) scan_hold(hold->isTrue());
+    if (queue) scan_queue(queue->isTrue());
+    if (boost) nvc_perf_boost((int)boost->unsigned32BitValue());
+    if (!measure) return kIOReturnSuccess;
+    scan_measure(measure->isTrue());
+    nvc_perf_measure(measure->isTrue());
+    if (measure->isTrue()) return kIOReturnSuccess;
+    char line[512];
+    if (OSArray *lines = OSArray::withCapacity(16)) {
+        nvc_perf_said(line, sizeof(line));
+        for (uint32_t i = 0;; i++) {
+            if (OSString *o = OSString::withCString(line)) { lines->setObject(o); o->release(); }
+            if (!scan_gap_line(i, line, sizeof(line))) break;
+        }
+        setProperty("NVCleanMeasured", lines);
+        lines->release();
+    }
+    return kIOReturnSuccess;
+}
+
 // No new connections. Those there are hold nothing of this object, and what they do hold, RM, goes on (nvc_gpu_start).
 void NVCleanGPU::end()
 {
     ended = true;
+    if (irqTimer) { irqTimer->cancelTimeout(); if (irqLoop) irqLoop->removeEventSource(irqTimer); }
     if (irq) { irq->disable(); if (irqLoop) irqLoop->removeEventSource(irq); }
 }
 
 void NVCleanGPU::free()
 {
+    OSSafeReleaseNULL(irqTimer);
     OSSafeReleaseNULL(irq);
     OSSafeReleaseNULL(irqLoop);
     IOService::free();

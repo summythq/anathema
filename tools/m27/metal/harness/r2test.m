@@ -2044,6 +2044,66 @@ int main(int argc, char **argv)
 			if (s) CFRelease(s);
 		}
 
+		if (want(only, @"newtex")) { // a texture made while the GPU is busy: nobody waits for the GPU, and it still reads as zero
+			setenv("ANATHEMA_METAL_TEST_STALL", "newtex-stall:0.5", 1); // (only our layer knows it: the queue stands for half a second)
+			id<MTLCommandBuffer> busy = [queue commandBuffer];
+			busy.label = @"newtex-stall";
+			[[busy blitCommandEncoder] endEncoding];
+			[busy commit];
+			[busy waitUntilScheduled];
+			MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:64 height:64 mipmapped:NO];
+			CFTimeInterval t0 = CACurrentMediaTime();
+			id<MTLTexture> t = [dev newTextureWithDescriptor:td];
+			CFTimeInterval made = CACurrentMediaTime() - t0;
+			[busy waitUntilCompleted];
+			CFTimeInterval all = CACurrentMediaTime() - t0;
+			static uint8_t px[64 * 64 * 4];
+			memset(px, 0xa5, sizeof px);
+			[t getBytes:px bytesPerRow:256 fromRegion:MTLRegionMake2D(0, 0, 64, 64) mipmapLevel:0];
+			int lit = 0;
+			for (size_t i = 0; i < sizeof px; i++) lit += px[i] != 0;
+			result("newtex", t && !lit && made < 0.1, @"made in %.1f ms while the GPU was busy for %.0f ms; %d bytes not zero", made * 1e3, all * 1e3, lit);
+		}
+
+		if (want(only, @"newtex reuse")) { // textures and mapped buffers come and go while one thread sleeps in a wait for the GPU
+			setenv("ANATHEMA_METAL_TEST_STALL", "newtex-stall:0.5", 1); // (read once: the same label and time as in "newtex")
+			id<MTLCommandBuffer> busy = [queue commandBuffer];
+			busy.label = @"newtex-stall";
+			[[busy blitCommandEncoder] endEncoding];
+			[busy commit];
+			[busy waitUntilScheduled];
+			dispatch_group_t waiter = dispatch_group_create();
+			dispatch_group_async(waiter, dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0), ^{ [busy waitUntilCompleted]; });
+			usleep(20000);
+			MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:256 height:256 mipmapped:NO];
+			enum { TURNS = 24, BYTES = 256 * 256 * 4, MAPPED = 4 << 20 };
+			static uint8_t full[BYTES], px[BYTES];
+			memset(full, 0xa5, sizeof full);
+			CFTimeInterval t0 = CACurrentMediaTime(), worst = 0;
+			int lit = 0, missing = 0, during = 0;
+			// first with the GPU held up, then after it: a texture written by the turn before leaves its memory to the next one
+			for (int i = 0; i < TURNS; i++) {
+				if (i == TURNS / 2) [busy waitUntilCompleted];
+				@autoreleasepool {
+					CFTimeInterval t1 = CACurrentMediaTime();
+					id<MTLTexture> t = [dev newTextureWithDescriptor:td];
+					id<MTLBuffer> b = [dev newBufferWithLength:MAPPED options:MTLResourceStorageModeShared]; // a map of its own
+					CFTimeInterval took = CACurrentMediaTime() - t1;
+					if (took > worst) worst = took;
+					if (!t || !b) { missing++; continue; }
+					memset(b.contents, 0x5a, MAPPED);
+					if (i < TURNS / 2) { during += busy.status != MTLCommandBufferStatusCompleted; continue; }
+					memset(px, 0xa5, sizeof px);
+					[t getBytes:px bytesPerRow:1024 fromRegion:MTLRegionMake2D(0, 0, 256, 256) mipmapLevel:0];
+					for (size_t k = 0; k < sizeof px; k++) lit += px[k] != 0;
+					[t replaceRegion:MTLRegionMake2D(0, 0, 256, 256) mipmapLevel:0 withBytes:full bytesPerRow:1024];
+				}
+			}
+			BOOL ended = !dispatch_group_wait(waiter, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC));
+			result("newtex reuse", ended && !missing && !lit && during && worst < 0.1, @"%d textures and buffers in %.0f ms, %d of them with the GPU held up, slowest %.1f ms; %d missing, %d bytes not zero%s",
+			       TURNS, (CACurrentMediaTime() - t0) * 1e3, during, worst * 1e3, missing, lit, ended ? "" : "; the waiting thread never came back");
+		}
+
 		if (want(only, @"stagein")) { // vertex descriptor fetch + a constant buffer
 			MTLVertexDescriptor *vd = [MTLVertexDescriptor vertexDescriptor];
 			vd.attributes[0].format = MTLVertexFormatFloat2;

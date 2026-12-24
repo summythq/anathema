@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+#include <iterator>
 #include "calltimes.h"
 #include "vk.h"
 #import <Foundation/Foundation.h>
@@ -1088,23 +1089,57 @@ void AnaVk::givePool(VkCommandPool p)
 	pools.push_back(p);
 }
 
-bool AnaVk::immediate(const std::function<void(VkCommandBuffer)> &rec)
+static uint64_t submitOnce(AnaVk *vk, VkCommandPool pool, const std::function<void(VkCommandBuffer)> &rec)
 {
-	VkCommandPool pool = takePool();
 	VkCommandBufferAllocateInfo ai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
 	ai.commandPool = pool;
 	ai.commandBufferCount = 1;
 	VkCommandBuffer cb;
-	vkAllocateCommandBuffers(dev, &ai, &cb);
+	vk->vkAllocateCommandBuffers(vk->dev, &ai, &cb);
 	VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
 	bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-	vkBeginCommandBuffer(cb, &bi);
+	vk->vkBeginCommandBuffer(cb, &bi);
 	rec(cb);
-	vkEndCommandBuffer(cb);
-	uint64_t v = submit(cb);
+	vk->vkEndCommandBuffer(cb);
+	uint64_t v = vk->submit(cb);
+	return v;
+}
+
+bool AnaVk::immediate(const std::function<void(VkCommandBuffer)> &rec)
+{
+	VkCommandPool pool = takePool();
+	uint64_t v = submitOnce(this, pool, rec);
 	bool ok = v && wait(v);
 	givePool(pool);
 	return ok;
+}
+
+bool AnaVk::later(const std::function<void(VkCommandBuffer)> &rec, std::shared_ptr<void> keep)
+{
+	collectLater();
+	VkCommandPool pool = takePool();
+	uint64_t v = submitOnce(this, pool, rec);
+	if (!v) {
+		givePool(pool);
+		return false;
+	}
+	std::lock_guard<std::mutex> g(laterLock);
+	laters.push_back({v, pool, std::move(keep)});
+	return true;
+}
+
+void AnaVk::collectLater()
+{
+	std::vector<Later> done;
+	{
+		std::lock_guard<std::mutex> g(laterLock);
+		if (laters.empty()) return;
+		const uint64_t c = completed();
+		auto it = std::stable_partition(laters.begin(), laters.end(), [&](const Later &l) { return l.value > c; });
+		std::move(it, laters.end(), std::back_inserter(done));
+		laters.erase(it, laters.end());
+	}
+	for (auto &l : done) givePool(l.pool); // (what they kept goes outside the lock)
 }
 
 // ---- bindless descriptor slots ----

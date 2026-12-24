@@ -108,11 +108,11 @@ static VkSamplerAddressMode addressMode(MTLSamplerAddressMode m, bool &border)
 {
 	AnaVk::get()->giveSlot(2, _slot); // the VkSamplers stay in the device's cache
 }
-- (uint32_t)slot { return _slot; }
+- (uint32_t)slot { return _desc.normalizedCoordinates ? _slot : _slot | ANA_SAMPLER_PIXEL; } // as the shaders want it (abi.h)
 - (uint32_t)slotWithLodMin:(float)lo max:(float)hi
 {
 	if (lo == _desc.lodMinClamp && hi == _desc.lodMaxClamp)
-		return _slot;
+		return self.slot;
 	@synchronized(self) {
 		if (!_clamped) _clamped = [NSMutableDictionary dictionary];
 		NSArray *key = @[@(lo), @(hi)];
@@ -122,14 +122,14 @@ static VkSamplerAddressMode addressMode(MTLSamplerAddressMode m, bool &border)
 			d.lodMinClamp = lo;
 			d.lodMaxClamp = hi;
 			s = [[AnaSamplerState alloc] initWithDevice:self.anaDevice descriptor:d];
-			if (!s) return _slot;
+			if (!s) return self.slot;
 			_clamped[key] = s;
 		}
 		return s.slot;
 	}
 }
 - (id<MTLDevice>)device { return self.anaDevice; }
-- (MTLResourceID)gpuResourceID { MTLResourceID r; r._impl = _slot; return r; }
+- (MTLResourceID)gpuResourceID { MTLResourceID r; r._impl = self.slot; return r; }
 @end
 
 // the constexpr samplers of a translated function, as sampler states (the pipeline keeps them) and their slots
@@ -214,11 +214,12 @@ static const VkBlendFactor kBlend[] = {
 };
 static VkBlendFactor blendFactor(MTLBlendFactor f) { return (unsigned)f < sizeof kBlend / sizeof kBlend[0] ? kBlend[f] : VK_BLEND_FACTOR_ONE; }
 
-// debug (plist DumpShaders = a name substring): a matching function's AIR and SPIR-V into /var/tmp/anashaders/
-static void anaDumpShader(const std::string &name, const std::vector<uint8_t> &air, const std::vector<uint32_t> &spv)
+// debug (plist DumpShaders or environment ANATHEMA_METAL_DUMP_SHADERS = a name substring): a matching function's AIR and SPIR-V into /var/tmp/anashaders/
+void anaDumpShader(const std::string &name, const std::vector<uint8_t> &air, const std::vector<uint32_t> &spv)
 {
-	static NSString *want = [] {
+	static NSString *want = []() -> NSString * {
 		NSDictionary *pl = [NSDictionary dictionaryWithContentsOfFile:@"/Library/Preferences/net.summyt.anathema.metal.plist"];
+		if (const char *e = getenv("ANATHEMA_METAL_DUMP_SHADERS")) return (NSString *)@(e);
 		return [pl[@"DumpShaders"] isKindOfClass:[NSString class]] ? (NSString *)pl[@"DumpShaders"] : nil;
 	}();
 	if (!want || name.find(want.UTF8String) == std::string::npos) return;

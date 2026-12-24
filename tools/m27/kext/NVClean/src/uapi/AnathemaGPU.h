@@ -28,8 +28,9 @@
 #define AGPU_CLIENT_TYPE 0x4e564b00u            /* 'NVK\0' */
 
 #define AGPU_ABI_MAJOR 1                        /* an incompatible change bumps it; user space refuses another major */
-#define AGPU_ABI_MINOR 3                        /* additions only: selectors, parameters, feature bits, struct tails.
-                                                   1.1: SURFACE_WRITE_FENCE. 1.2: AGPU_FEATURE_VRAM_MAP. 1.3: SURFACE_TWIN */
+#define AGPU_ABI_MINOR 4                        /* additions only: selectors, parameters, feature bits, struct tails.
+                                                   1.1: SURFACE_WRITE_FENCE. 1.2: AGPU_FEATURE_VRAM_MAP. 1.3: SURFACE_TWIN
+                                                   1.4: AGPU_TWIN_BUSY / IDLE */
 #define AGPU_ABI_VERSION ((AGPU_ABI_MAJOR << 16) | AGPU_ABI_MINOR)
 
 /* ---- selectors (IOConnectCallMethod) -----------------------------------------------------------------------------
@@ -267,6 +268,13 @@ struct agpu_surface_write_fence {
 #define AGPU_TWIN_QUERY 0u
 #define AGPU_TWIN_SET   1u                      /* va, size, pitch; replaces an earlier twin */
 #define AGPU_TWIN_CLEAR 2u                      /* the pages hold the picture again */
+/* 1.4. BUSY / IDLE (va: the command buffer's submission number, not 0, rising; size, pitch 0): the display server's GPU
+ * starts / has finished a command buffer that draws into the surface, which it reported "scheduled" at submission. The
+ * display pipe holds a frame of the surface back (at most 100 ms) until every mark submitted before the frame is gone.
+ * At most 64 marks: BUSY answers kIOReturnNoResources when they are taken, or when no display pipe runs (then wait for
+ * the GPU before "scheduled"). A mark older than 1 s, or a new display server, is gone. Works with or without a twin. */
+#define AGPU_TWIN_BUSY  3u
+#define AGPU_TWIN_IDLE  4u
 #define AGPU_TWIN_SHOWN  0x1u                   /* out: the display showed this surface lately and can show a twin */
 #define AGPU_TWIN_IS_SET 0x2u                   /* out: it has a twin */
 struct agpu_surface_twin {

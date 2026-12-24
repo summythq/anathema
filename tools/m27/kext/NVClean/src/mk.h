@@ -56,6 +56,8 @@ void *mk_map_phys(uint64_t phys, uint64_t size, int cache);
 /* Map n 4 KiB pages at the given physical addresses into one contiguous kernel range; mk_unmap to undo. */
 void *mk_map_pages(const uint64_t *phys, uint64_t n, int cache);
 void mk_unmap(void *va);
+/* Is memory mapped with MK_CACHE_WC really write-combined? 0: every such mapping is uncached, writes to video memory are slow. */
+int mk_wc_works(void);
 /* The physical address behind a kernel virtual address that mk_map_phys returned (0 if unknown). */
 uint64_t mk_mapped_phys(const void *va);
 
@@ -278,9 +280,24 @@ void nvc_stack_report(const char *when);           /* stack use of the other thr
  * BAR1 physical, drawing released. */
 int nvc_display_start(nvc_display *out);
 void nvc_display_stop(void);
-uint64_t nvc_display_second(void);          /* kms.c, as the next two: a second surface to make pictures in (nvc_pipeflip) */
+uint64_t nvc_display_second(void);          /* kms.c, as the next two: a second surface to make pictures in (not with nvc_pipeflip=0) */
 int nvc_display_flip(int second);
 int nvc_display_flip_pending(void);
+/* The head's cursor plane (kms.c, driven by src/kext/cursor.cpp). plane: 1 if the card took a picture at the start: slot 0,
+ * empty and outside the screen, is on it. pio is the head's cursor channel, slot[] video memory for pictures of dim x dim
+ * pixels. show: the picture in that slot, -1 none; 0 if the card took it. It may sleep. */
+typedef struct {
+    volatile uint32_t *pio;
+    volatile uint32_t *slot[4];
+    uint32_t dim;
+} nvc_cursor_hw;
+int nvc_cursor_plane(nvc_cursor_hw *out);
+int nvc_cursor_show(int slot);
+/* The lit head's vertical blank (kms.c): fn(arg, mk_now_ns()) inside RM's interrupt handling at each one, so it may only take
+ * note and wake a thread. 0: the card was asked for it. stop: fn does not run any more when it returns; may be called twice. */
+typedef void nvc_vblank_fn(void *arg, uint64_t now);
+int nvc_vblank_start(nvc_vblank_fn *fn, void *arg);
+void nvc_vblank_stop(void);
 int nvc_display_memory(uint32_t *hClient, uint32_t *hMem, uint64_t *size);   /* RM handles of the lit surface; 0: none */
 
 /* The GPU tests (gputest.c): start their own threads if nvc_gputest is 1 to 4, once the display is up. */

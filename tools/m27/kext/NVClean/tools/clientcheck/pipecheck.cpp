@@ -1,6 +1,7 @@
 /*
  * pipecheck.cpp: the display pipe (src/kext/scanpipe.cpp as it is) on the build machine, over threads and with the address
- * sanitizer: frames are shown and the GPU's connections ask about twins while pipes are made and taken away.
+ * sanitizer: frames are shown, the GPU's connections ask about twins and mark drawings, and an administrator turns the
+ * switches (pipectl), while pipes are made and taken away.
  * SPDX-License-Identifier: MIT
  */
 #include "kern.h"
@@ -25,6 +26,24 @@ void IOLockUnlock(IOLock *l) { pthread_mutex_unlock(&l->m); }
 void IOLockWakeup(IOLock *l, void *, bool) { pthread_cond_broadcast(&l->c); }
 int IOLockSleep(IOLock *l, void *, int) { pthread_cond_wait(&l->c, &l->m); return THREAD_AWAKENED; }
 void IOSleep(unsigned ms) { usleep(ms * 1000); }
+static uint64_t realNow(void) { struct timespec t; clock_gettime(CLOCK_REALTIME, &t); return t.tv_sec * 1000000000ull + t.tv_nsec; }
+void clock_interval_to_deadline(uint32_t n, uint32_t scale, uint64_t *d) { *d = realNow() + (uint64_t)n * scale; }
+int IOLockSleepDeadline(IOLock *l, void *, uint64_t d, int)
+{
+    struct timespec t = { (time_t)(d / 1000000000ull), (long)(d % 1000000000ull) };
+    return pthread_cond_timedwait(&l->c, &l->m, &t) ? THREAD_TIMED_OUT : THREAD_AWAKENED;
+}
+void IODelay(unsigned us) { usleep(us); }
+OSNumber *OSNumber::withNumber(unsigned long long, unsigned) { return nullptr; }
+void OSNumber::free() {}
+IOMemoryMap *IOMemoryDescriptor::createMappingInTask(task_t, uint64_t, IOOptionBits, uint64_t from, uint64_t)
+{
+    IOMemoryMap *m = OSTypeAlloc(IOMemoryMap);
+    m->md = this; m->at = bytes + from;
+    retain();
+    return m;
+}
+void IOMemoryMap::free() { md->release(); this->~IOMemoryMap(); ::free(this); }
 void IOMemoryDescriptor::free() { ::free(bytes); this->~IOMemoryDescriptor(); ::free(this); }
 bool sfr_snapshot(uint32_t, uint64_t, uint64_t, SfrSnapshot *out) { out->n = 0; return false; }
 IOReturn sfr_wait(const SfrSnapshot *, uint64_t) { return kIOReturnSuccess; }
@@ -36,11 +55,14 @@ struct CardCopy { int asked; };
 CardCopy *card_copy_create(uint32_t, uint32_t, uint32_t) { return (CardCopy *)kern_alloc(sizeof(CardCopy)); }
 void card_copy_destroy(CardCopy *c) { if (c) kern_free(c, sizeof(*c)); }
 bool card_copy_dead(const CardCopy *c) { return !c; }
+bool card_copy_waits(CardCopy *) { return false; }
 bool card_copy(CardCopy *, uint32_t, IOMemoryDescriptor *, uint64_t, uint32_t, uint64_t, bool *) { return false; }
 int card_twin_set(CardCopy *c, const void *, uint32_t, nvc_accel_conn *, uint64_t, uint64_t, uint32_t) { __atomic_add_fetch(&c->asked, 1, __ATOMIC_RELAXED); return 0; }
 void card_twin_clear(CardCopy *c, const void *, uint32_t) { __atomic_add_fetch(&c->asked, 1, __ATOMIC_RELAXED); }
 bool card_twin_is_set(CardCopy *c, uint32_t) { __atomic_add_fetch(&c->asked, 1, __ATOMIC_RELAXED); return true; }
 bool card_twin_stale(CardCopy *, uint32_t) { return false; }
+void card_copy_prepare(CardCopy *) {}
+void card_copy_queue(CardCopy *c, bool) { if (c) __atomic_add_fetch(&c->asked, 1, __ATOMIC_RELAXED); }
 
 extern "C" {
 uint64_t mk_now_ns(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1000000000ull + t.tv_nsec; }
@@ -59,6 +81,8 @@ int mk_thread_start(mk_thread_fn *fn, void *arg)
 uint64_t nvc_display_second(void) { return 0; }
 int nvc_display_flip(int) { return -1; }
 int nvc_display_flip_pending(void) { return -1; }
+void nvc_perf_frame(void) {}
+int mk_vsnprintf(char *b, size_t n, const char *f, va_list a) { return vsnprintf(b, n, f, a); }
 }
 
 static std::atomic<bool> over;
@@ -66,6 +90,27 @@ static void *asks(void *task)
 {
     uint64_t state;
     while (!over) { scan_twin(task, 7, AGPU_TWIN_QUERY, nullptr, 0, 0, 0, &state); scan_twin_gone(task); }
+    return nullptr;
+}
+/* drawings of the surface that is shown: some end, some never do, and then the frame waits its 100 ms */
+static void *draws(void *task)
+{
+    uint64_t state;
+    for (uint64_t seq = 1; !over; seq++) {
+        scan_twin(task, 7, AGPU_TWIN_BUSY, nullptr, seq, 0, 0, &state);
+        usleep(20);
+        if (seq % 5000) scan_twin(task, 7, AGPU_TWIN_IDLE, nullptr, seq, 0, 0, &state);
+    }
+    return nullptr;
+}
+static void *turns(void *)
+{
+    char b[512];
+    for (unsigned i = 0; !over; i++) {
+        scan_hold(i % 8 != 7); scan_queue(i & 1); scan_measure(i & 2);
+        for (uint32_t k = 0; scan_gap_line(k, b, sizeof b); k++) {}
+        usleep(50);
+    }
     return nullptr;
 }
 
@@ -83,10 +128,22 @@ int main()
     CHECK(scan_twin(server, 7, AGPU_TWIN_QUERY, nullptr, 0, 0, 0, &state) == kIOReturnSuccess);
     CHECK(scan_twin(other, 7, AGPU_TWIN_QUERY, nullptr, 0, 0, 0, &state) == kIOReturnNotPrivileged);
 
-    pthread_t t[2];
-    for (pthread_t &x : t) pthread_create(&x, nullptr, asks, server);
+    /* a drawing over a second: ended after all, or lost? The log has to tell these apart */
+    ScanPipe *slow = scan_create(nullptr, lit, 64, 16, 256, 143981);
+    auto says = [&](uint32_t op, uint64_t seq) { CHECK(scan_twin(server, 7, op, nullptr, seq, 0, 0, &state) == kIOReturnSuccess); };
+    says(AGPU_TWIN_BUSY, 1); says(AGPU_TWIN_IDLE, 1);
+    CHECK(slow && slow->drawMaxNs && !slow->endless && !slow->endedLate);
+    says(AGPU_TWIN_BUSY, 2); says(AGPU_TWIN_BUSY, 3); says(AGPU_TWIN_BUSY, 4);
+    usleep(1050000);
+    says(AGPU_TWIN_IDLE, 2); says(AGPU_TWIN_IDLE, 3);
+    CHECK(slow->endless == 3 && slow->endedLate == 2);
+    scan_destroy(slow);
+
+    pthread_t t[4];
+    void *(*const does[4])(void *) = { asks, asks, draws, turns };
+    for (int i = 0; i < 4; i++) pthread_create(&t[i], nullptr, does[i], server);
     for (int i = 0; i < 3000; i++) {
-        ScanPipe *p = scan_create(lit, 64, 16, 256);
+        ScanPipe *p = scan_create(nullptr, lit, 64, 16, 256, 143981);
         IOMemoryDescriptor *md = OSTypeAlloc(IOMemoryDescriptor);
         md->bytes = (uint8_t *)calloc(1, sizeof lit);
         md->length = sizeof lit;

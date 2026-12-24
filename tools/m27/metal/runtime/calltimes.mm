@@ -5,6 +5,8 @@
 // caller. Swapping the return address instead of calling the IMP keeps stack arguments where the method expects them,
 // so one stub serves every signature. Only for measurements: an exception thrown through a timed method would not
 // unwind past its exit stub, and the stubs cost about a hundred nanoseconds a call (logged at start).
+// ANATHEMA_METAL_CALLS=1 (environment, test programs) uses the same stubs to log every call with its nesting, what it
+// returned and every object method that gave nil, and covers what our classes inherit from Metal's own too.
 #import <Foundation/Foundation.h>
 #include <objc/runtime.h>
 #include <mach/mach_time.h>
@@ -17,11 +19,11 @@
 #include "calltimes.h"
 #include "vk.h"
 
-static constexpr uint32_t kStubs = 1536, kDepth = 128;
+static constexpr uint32_t kStubs = 4096, kDepth = 128;
 
 extern "C" char ana_tr_stubs[], ana_tr_exit_stub[];
 extern "C" IMP ana_tr_enter(uint32_t id, uint64_t *slot);
-extern "C" uint64_t ana_tr_exit(void);
+extern "C" uint64_t ana_tr_exit(uint64_t rax);
 
 // stub i: r11d = i, then the common entry. 16 bytes apart, so stub i is at ana_tr_stubs + 16 * i.
 // entry: rsp + 8 is the 16-aligned frame base; all argument registers (rdi..r9, rax for varargs, r10, xmm0-7) are kept.
@@ -31,7 +33,7 @@ __asm__(".text\n"
         ".private_extern _ana_tr_stubs\n"
         "_ana_tr_stubs:\n"
         ".set ana_i, 0\n"
-        ".rept 1536\n"
+        ".rept 4096\n"
         ".p2align 4\n"
         "movl $ana_i, %r11d\n"
         "jmp Lana_tr_common\n"
@@ -88,6 +90,7 @@ __asm__(".text\n"
         "movq %rdx, 8(%rsp)\n"
         "movdqu %xmm0, 16(%rsp)\n"
         "movdqu %xmm1, 32(%rsp)\n"
+        "movq %rax, %rdi\n"
         "call _ana_tr_exit\n"
         "movq %rax, 72(%rsp)\n"
         "movq 0(%rsp), %rax\n"
@@ -109,9 +112,11 @@ struct AnaCallThread {
 	uint64_t lastExit = 0, maxGap = 0, maxGapDone = UINT64_MAX;
 };
 
-bool gCallTimes;
+bool gCallTimes, gLogCalls;
 static IMP gImp[kStubs];
 static const char *gName[kStubs];
+static bool gObj[kStubs]; // returns an object
+
 static std::atomic<uint64_t> gAll[kStubs], gOutN[kStubs], gOutT[kStubs];
 static std::atomic<uint64_t> gLastDone{0};
 static thread_local AnaCallThread *tl;
@@ -138,15 +143,23 @@ extern "C" __attribute__((used, visibility("hidden"))) IMP ana_tr_enter(uint32_t
 		t->curStart.store(now, std::memory_order_relaxed);
 		t->calls.fetch_add(1, std::memory_order_relaxed);
 	}
+	if (gLogCalls) {
+		Dl_info by = {};
+		dladdr((void *)*slot, &by);
+		const char *file = by.dli_fname && strrchr(by.dli_fname, '/') ? strrchr(by.dli_fname, '/') + 1 : "?";
+		anaLog("call %*s%s < %s %s", t->depth * 2, "", gName[id], file, by.dli_sname ?: "");
+	}
 	t->st[t->depth++] = {*slot, now, id};
 	*slot = (uint64_t)ana_tr_exit_stub;
 	return gImp[id];
 }
 
-extern "C" __attribute__((used, visibility("hidden"))) uint64_t ana_tr_exit(void)
+extern "C" __attribute__((used, visibility("hidden"))) uint64_t ana_tr_exit(uint64_t rax)
 {
 	AnaCallThread *t = tl;
 	const AnaCallThread::Frame f = t->st[--t->depth];
+	if (gLogCalls && (gObj[f.id] || rax))
+		anaLog("call %*s%s %s 0x%llx", t->depth * 2, "", gObj[f.id] && !rax ? "NIL from" : "=", gName[f.id], (unsigned long long)rax);
 	if (t->depth == 0) {
 		const uint64_t now = mach_absolute_time(), d = now - f.t0;
 		t->in.fetch_add(d, std::memory_order_relaxed);
@@ -260,7 +273,8 @@ static double probe(AnaCallProbe *p)
 __attribute__((constructor)) static void anaCallTimesInit(void)
 {
 	NSDictionary *pl = [NSDictionary dictionaryWithContentsOfFile:@"/Library/Preferences/net.summyt.anathema.metal.plist"];
-	if (![pl[@"CallTimes"] isKindOfClass:[NSNumber class]] || ![pl[@"CallTimes"] boolValue]) return;
+	gLogCalls = getenv("ANATHEMA_METAL_CALLS");
+	if (!gLogCalls && (![pl[@"CallTimes"] isKindOfClass:[NSNumber class]] || ![pl[@"CallTimes"] boolValue])) return;
 	mach_timebase_info_data_t tb;
 	mach_timebase_info(&tb);
 	gTick = (double)tb.numer / tb.denom / 1e9;
@@ -276,6 +290,16 @@ __attribute__((constructor)) static void anaCallTimesInit(void)
 	unsigned nc = 0;
 	uint32_t n = 0;
 	const char **names = objc_copyClassNamesForImage(di.dli_fname, &nc);
+	auto skipped = [&](const char *sel) { return std::any_of(std::begin(skip), std::end(skip), [&](const char *s) { return !strcmp(s, sel); }); };
+	auto add = [&](Class shown, char kind, Method m) {
+		char *name = nullptr, type[8] = {};
+		asprintf(&name, "%c[%s %s]", kind, class_getName(shown), sel_getName(method_getName(m)));
+		method_getReturnType(m, type, sizeof type);
+		gName[n] = name;
+		gObj[n] = type[0] == '@';
+		gImp[n] = method_getImplementation(m);
+		return (IMP)(ana_tr_stubs + 16 * n++);
+	};
 	for (unsigned c = 0; c < nc; c++) {
 		Class cls = objc_getClass(names[c]);
 		if (!cls) continue;
@@ -284,14 +308,18 @@ __attribute__((constructor)) static void anaCallTimesInit(void)
 			unsigned nm = 0;
 			Method *ms = class_copyMethodList(k, &nm);
 			for (unsigned j = 0; j < nm && n < kStubs; j++) {
-				const char *sel = sel_getName(method_getName(ms[j]));
-				if (std::any_of(std::begin(skip), std::end(skip), [&](const char *s) { return !strcmp(s, sel); })) continue;
-				char *name = nullptr;
-				asprintf(&name, "%c[%s %s]", k == cls ? '-' : '+', names[c], sel);
-				gName[n] = name;
-				gImp[n] = method_getImplementation(ms[j]);
-				method_setImplementation(ms[j], (IMP)(ana_tr_stubs + 16 * n));
-				n++;
+				if (!skipped(sel_getName(method_getName(ms[j])))) method_setImplementation(ms[j], add(cls, k == cls ? '-' : '+', ms[j]));
+			}
+			free(ms);
+		}
+		// what we inherit: our own copy of the method in our class, so that Apple's class stays as it is
+		for (Class k = class_getSuperclass(cls); gLogCalls && k && strstr(class_getName(k), "MTL"); k = class_getSuperclass(k)) {
+			unsigned nm = 0;
+			Method *ms = class_copyMethodList(k, &nm), own;
+			for (unsigned j = 0; j < nm && n < kStubs; j++) {
+				SEL sel = method_getName(ms[j]);
+				own = class_getInstanceMethod(cls, sel);
+				if (own == ms[j] && !skipped(sel_getName(sel))) class_addMethod(cls, sel, add(k, '-', ms[j]), method_getTypeEncoding(ms[j]));
 			}
 			free(ms);
 		}

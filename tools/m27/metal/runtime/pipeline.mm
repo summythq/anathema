@@ -92,6 +92,8 @@ static std::vector<uint8_t> bytesOf(id bc)
 	return v;
 }
 
+void anaDumpShader(const std::string &name, const std::vector<uint8_t> &air, const std::vector<uint32_t> &spv); // render.mm
+
 @implementation AnaComputePipeline {
 	air2spv::KernelInfo _info;
 	AnaMemRef _const;
@@ -131,6 +133,7 @@ static std::vector<uint8_t> bytesOf(id bc)
 		if (error) *error = anaError(MTLLibraryErrorDomain, MTLLibraryErrorUnsupported, @"%@: %s", fn.name, err.c_str());
 		return nil;
 	}
+	anaDumpShader(_entry, air, spv);
 	if (!(_samplers = anaConstSamplers(d, _info, _samplerSlots))) {
 		if (error) *error = anaError(MTLLibraryErrorDomain, MTLLibraryErrorInternal, @"%@: constexpr samplers", fn.name);
 		return nil;

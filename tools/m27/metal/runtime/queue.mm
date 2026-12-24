@@ -1257,6 +1257,7 @@ static std::atomic<long> gLiveCommandBuffers{0}, gMadeCommandBuffers{0};
 			[sig.first raiseTo:sig.second];
 	}
 	_gEnd = hostTime();
+	_vk->collectLater();
 	{ // the slowest command buffer of the process so far, with where its time went
 		static std::atomic<uint32_t> slowest{100};
 		uint32_t ms = (uint32_t)((_gEnd - _kEnd) * 1000), was = slowest;

@@ -5,6 +5,23 @@ NVIDIA's own open kernel modules (620.70.06) and GSP firmware under a macOS OS l
 
 m1guelkx started it on a GTX 1650. Anyone may continue on this branch.
 
+## Start here (24 December 2026)
+
+| Branch | What | State |
+|---|---|---|
+| merged into `main` as `a02c4feb` (PR #464) | Metal for single programs, with the results | passed on the GTX 1650 |
+| `agent/nvclean-turing-desktop`, with `main` of 24 December (`6ee4424a`) merged in, PR #474 | hardware cursor, vertical blank, interrupt guard; desktop drawn by the card | **all of it passed on the GTX 1650, the desktop drawn by the card included** (24 December, build `96e1b1663713`, [docs/DESKTOP-TU116.md](docs/DESKTOP-TU116.md)): a moving window at 76 frames a second. Now for macOS 26C62: [docs/26C62.md](docs/26C62.md) |
+| `agent/partition-install`, PR #400 | installing into a partition | not part of the driver; its own guide is `docs/partition-install.md` |
+
+Next steps, in this order:
+
+1. macOS 26C62 ([docs/26C62.md](docs/26C62.md)): what is new there has run in host tests and QEMU only.
+2. **Do not boot a desktop collection older than `bdb574dc781c`.** `6b929466` is missing in them: IOKit's own lock around a connection's calls made a thread that maps a buffer wait for one asleep in `SYNC_WAIT`, and the program hung for good.
+3. More speed for moving windows has to come from WindowServer's own work, about 10 ms of processor time for a frame ([docs/FRAME-TIMES.md](docs/FRAME-TIMES.md)). `nvc_pipequeue=1` and `nvc_boost` did not help on the card and stay off.
+4. Not tried on the card's desktop: `nvc_vbl=0`, `nvc_60hz=1`, sleep, long use.
+5. **Mind the pair of loader and AnathemaAMFI.** `main` as of 23 December (`084301ec`, the trust cache) is merged here, in the source only: the files staged that night were linked before it, with the older
+   AnathemaAMFI. The new loader refuses such a collection. The loader on the test PC's stick is older, too, so they fit together. Whoever renews the one has to link and renew the other in the same step.
+
 ## Result so far
 
 **It lights a GTX 1650 at its native mode, 1920x1080 at 144 Hz, and macOS reaches the desktop.** On the card so far:
@@ -20,6 +37,10 @@ m1guelkx started it on a GTX 1650. Anyone may continue on this branch.
 | `0115a4f4c01d`, the same file | the same | **a program's own GPU work, through the user client: `agpu-smoke` basics 46/46, limits 44/44, speed 38/38**, 22 December. The boot before it panicked after 42.7 s (below) |
 | `e8c5e9b21160`, linked without the IOHIDFamily override | `e239e358`, `agent/nvclean-turing-gpu` with `main` | desktop, lit at 7.713 s, and **every part of `agpu-smoke` but `fault`, 168 of 168, `race` for the first time; NVK 33 of 33**, 22 December (below) |
 | `e8c5e9b21160` with `AnathemaMetalNub`, `anametal=1` | the same, `agent/nvclean-turing-metal` | desktop, lit at 7.440 s, and **Metal for single programs, 150 of 150**, 23 December (03:01 UTC), first try (below) |
+| `60f97b309ce9`, the cursor collection | `agent/nvclean-turing-desktop` | desktop on the normal line with **the hardware cursor**: smooth, also while a window is dragged, 23 December ([docs/CURSOR.md](docs/CURSOR.md)) |
+| `cc6a23a24767`, the normal-line collection | `206f588`, `agent/nvclean-turing-desktop` | desktop, three boots, 23 December: the vertical blank comes from the card, 11672 short jobs a second without a wrong one, 86464 interrupt calls and no storm ([docs/VBLANK.md](docs/VBLANK.md)); with `card/m` windows stay visible while they are dragged; with `card/w` the pointer is smooth without the hardware cursor, too |
+| `bdb574dc781c`, both collections | `8171c37a`, `agent/nvclean-turing-desktop` | **the desktop drawn by the card, Liquid Glass included**, 23 December: two boots on the normal line, then three lines with `nvc_pipe=1` (copy by the processor, by the card, with flips), every test passed, no Xid ([docs/DESKTOP-TU116.md](docs/DESKTOP-TU116.md)) |
+| `96e1b1663713`, one collection for both desktops | `agent/nvclean-turing-desktop` | two boots, 24 December, both passed: a moving window at 76.2 frames a second on the card's desktop (54.5 before), no jumps seen, no Xid; the plain desktop with 67,904 short jobs, none wrong ([docs/FRAME-TIMES.md](docs/FRAME-TIMES.md)) |
 | `0d8fa2cccc49` | `8f003cdb`, PR #334 | all four boots of [docs/TU116-SMOKE.md](docs/TU116-SMOKE.md): GSP only with 0 of 4 words wrong in the BAR1 test, and the display at 15.2 and 15.4 s, the last one after 45 s without power |
 
 **On the GTX 1650, by the driver's own tests, each with its data checked, one boot each:** a channel, a semaphore, copies, a compute program; then a 3D clear, copies in blocks,
@@ -69,10 +90,31 @@ in pieces, RM gets no mapping for it, and the start ends with the boot screen's 
 
 - `tools/nvk/build.sh`, then `tools/metal/build.sh`: the folder `metal` for the stick (`i` installs, `m` tests) and the kext for the collection.
 - The boot is the tested driver `e8c5e9b21160` plus that kext, with ` anametal=1` added to the boot line. Way back: the collection and line without them. The installed files do nothing there.
-- **The test window ran at 15.6 frames a second**, with 63.7 ms of each frame spent waiting for a free picture (`nextDrawable`), while the card draws the same size offscreen in 0.73 ms. The card waits; the desktop's
-  processor-drawn compositor is the likely reason, to be measured.
+- **The test window ran at 15.6 frames a second**, with 63.7 ms of each frame spent waiting for a free picture (`nextDrawable`), while the card draws the same size offscreen in 0.73 ms. In QEMU that wait has nothing to do with the window's size,
+  the copying or who draws the desktop, only with the pace at which macOS takes frames ([docs/DESKTOP-TU116.md](docs/DESKTOP-TU116.md)); the missing vertical blank interrupt is the first suspect, not proven.
 
-**Next:** a desktop drawn by the card.
+**Next:** a desktop drawn by the card (below).
+
+## The hardware cursor (23 December 2026, branch `agent/nvclean-turing-desktop`)
+
+The pointer has its own plane on the card: [docs/CURSOR.md](docs/CURSOR.md), `src/kext/cursor.cpp`, `cursor_start` in `src/nvos/kms.c`, `nvc_kapi_cursor` in `src/rm/kapi_mem.c`; host check `tools/cursorcheck`.
+On by default on Turing, `nvc_cursor=0` turns it off. **Passed on the GTX 1650, one boot, 23 December: smooth, 5704 moves, none late, longest call 18 us.** It touches the stop order in one place: `cursor_stop()` at the start of
+`nvc_display_stop`. The user client is untouched.
+
+## The vertical blank, the interrupt guard, the vanishing window (23 December 2026, same branch)
+
+**All three passed on the GTX 1650, normal line, 23 December.** macOS does not listen to the vertical blank there, so the test window stayed at 12.2 frames a second; the card line, where it matters, has not run.
+
+- [docs/VBLANK.md](docs/VBLANK.md): `src/kext/vblank.cpp`, `vblpace.h`, `irqguard.h`; `nvc_vblank_start/stop` in `src/nvos/kms.c`, `nvc_kapi_vblank` in `src/rm/kapi_mem.c`; host check `tools/blankcheck.cpp`. `nvc_vbl=0` turns it off, `nvc_vbl=2` leaves only the timer.
+  **For destinal: the stop order is touched in one more place**, `nvc_vblank_stop()` at the start of `nvc_display_stop`, before `cursor_stop()`; and `NVCleanGPU::interrupt`, `setUpInterrupt`, `end` and `free` in `src/kext/gpu.cpp` have the new guard. The user client is untouched.
+- [docs/WINDOW-DRAG.md](docs/WINDOW-DRAG.md): a window vanishes while it is dragged. The cause is a WindowManager translated by an old `m27aot` (fixed in `main` by `9d77d5b3`), not NVClean. A new translation cures it in QEMU, on the normal line and on the card line; `card/m` installs it.
+  The translated file is made from macOS: only on the test PC, never here. `card/w` is another matter: four QuartzCore switches that only cost speed.
+
+## The desktop drawn by the card on TU116 (23 December 2026, same branch)
+
+[docs/DESKTOP-TU116.md](docs/DESKTOP-TU116.md) has all of it: what changes on the disk and why, the installer with its guard, the check of every class and method in the display path for Turing, and what was tested where.
+`tools/desktop/build.sh` makes the folder `card` for the stick. **Not on a card yet.** Boot order: the cursor alone (normal line); then `nvc_pipe=1 anametal=1 anaiop=1 kernel_stack_pages=8`; then also
+`nvc_pipecopy=1`; then also `nvc_pipeflip=1`.
 
 **For whoever rebases on this (destinal's GA10x work):** `regs.h`, `nv.c`, `gpuclient.cpp` and `gpulimit.cpp` are exactly `main`'s, and so is the race test in `agpu-smoke.c`. What differs from
 `main` in the other files of that work, and why it has to:

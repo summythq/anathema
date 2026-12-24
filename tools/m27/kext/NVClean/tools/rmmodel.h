@@ -54,7 +54,7 @@ static struct dma { NvHandle client, hDma; int mem; NvU64 va, off, size; int sno
 static struct chan {
     NvHandle client, h;
     int sched, dead, userd, err;
-    NvU32 token, get, entries, at;      /* at: where in the push at get it goes on */
+    NvU32 engine, token, get, entries, at;      /* at: where in the push at get it goes on */
     int waiting;
     NvU64 gpfifo;
 } chans[NCHAN];
@@ -68,8 +68,11 @@ nvc_dev *nvc_the_dev = &dev;
 int model_turing;                       /* 2: Ampere, which differs from Turing in its classes only */
 #define CHAN_CLASS (model_turing == 2 ? 0xc56fu : model_turing ? 0xc46fu : 0xca6fu)
 #define PARTNER NV2080_ENGINE_TYPE_COPY2     /* not COPY0: a fallback shows */
+#define OWN_CE NV2080_ENGINE_TYPE_COPY4      /* the first with a runlist of its own */
+int model_own_copies, model_no_own_copy;     /* channels made on it; the card has none */
 static NvU32 strayReg;
 static NvU32 doorbellReg, boot0Reg = 0x1b6000a1;
+volatile int model_light_copies;       /* pictures copied to where the kernel has the lit surface (cardcopy.cpp) */
 int model_dumps;       /* stuck channels reported to the end */
 int model_ops, model_fail_op, model_interrupts, model_hang, model_bad_copy, model_bad_program, model_old_data;
 int model_lenient, model_ignored;       /* gpumodel.h */
@@ -298,12 +301,17 @@ static NvU32 allocObject(nvidia_kernel_rmapi_ops_t *o, int kernel)
         if (i == NCHAN || !userd || !err) return NV_ERR_INVALID_ARGUMENT;
         tokensGiven |= 1u << i;
         chans[i] = (struct chan){ .client = c, .h = h, .userd = userd->mem, .err = err->mem, .token = 0x10000u + (NvU32)i + 1,
-                                  .entries = cp->gpFifoEntries, .gpfifo = cp->gpFifoOffset };
+                                  .entries = cp->gpFifoEntries, .gpfifo = cp->gpFifoOffset, .engine = cp->engineType };
+        CHECK(cp->engineType == NV2080_ENGINE_TYPE_GR0 || cp->engineType == OWN_CE || (model_fail_op && cp->engineType == NV2080_ENGINE_TYPE_COPY5));
+        if (cp->engineType == OWN_CE) model_own_copies++;
         __builtin_memset(&engines[i], 0, sizeof(engines[i]));
         engines[i].who = &chans[i];
         channelPriv = kernelClient(c);
     }
-    if ((cls & 0xff) == 0xb5) CHECK(((NVB0B5_ALLOCATION_PARAMETERS *)p)->engineType == PARTNER || model_fail_op);
+    if ((cls & 0xff) == 0xb5) {         /* the graphics channel's partner, or on a channel for that engine */
+        struct chan *on = chanOf(c, parent);
+        CHECK(((NVB0B5_ALLOCATION_PARAMETERS *)p)->engineType == (on && on->engine != NV2080_ENGINE_TYPE_GR0 ? on->engine : PARTNER) || model_fail_op);
+    }
     if (!(x = add(c, h, parent, cls, m))) return NV_ERR_NO_MEMORY;
     if (cls == NV50_MEMORY_VIRTUAL) { x->va = mp->offset; x->size = mp->size; x->sparse = !!(mp->flags & NVOS32_ALLOC_FLAGS_SPARSE); x->pages = pages; }
     return 0;
@@ -336,6 +344,16 @@ static NvU32 control(NvHandle c, NvHandle h, NvU32 cmd, void *p)
         NV2080_CTRL_GPU_GET_ENGINE_PARTNERLIST_PARAMS *l = p;
         if (l->partnershipClassId != CHAN_CLASS) return NV_ERR_NOT_SUPPORTED;
         l->numPartners = 1; l->partnerList[0] = PARTNER;
+        break; }
+    case NV2080_CTRL_CMD_GPU_GET_ENGINES_V2: {
+        static const NvU32 k[] = { NV2080_ENGINE_TYPE_GR0, NV2080_ENGINE_TYPE_COPY2, NV2080_ENGINE_TYPE_COPY3, NV2080_ENGINE_TYPE_COPY4, NV2080_ENGINE_TYPE_COPY5, NV2080_ENGINE_TYPE_NVDEC0 };
+        NV2080_CTRL_GPU_GET_ENGINES_V2_PARAMS *l = p;
+        for (l->engineCount = 0; l->engineCount < sizeof(k) / 4 - (model_no_own_copy ? 3 : 0); l->engineCount++) l->engineList[l->engineCount] = k[l->engineCount];
+        break; }
+    case NV2080_CTRL_CMD_CE_GET_CAPS_V2: {
+        NV2080_CTRL_CE_GET_CAPS_V2_PARAMS *l = p;
+        CHECK(l->ceEngineType >= NV2080_ENGINE_TYPE_COPY0 && l->ceEngineType <= NV2080_ENGINE_TYPE_COPY9);
+        l->capsTbl[0] = l->ceEngineType < NV2080_ENGINE_TYPE_COPY4;            /* GRCE */
         break; }
     case NVB06F_CTRL_CMD_GET_CHANNEL_HW_STATE: case NV906F_CTRL_CMD_GET_MMU_FAULT_INFO: CHECK(ch); break;
     case NV208F_CTRL_CMD_FIFO_GET_CHANNEL_STATE:
@@ -410,7 +428,7 @@ static void rm(nvidia_kernel_rmapi_ops_t *o, int kernel)
         break; }
     case NV04_DUP_OBJECT: {
         struct obj *x = find(o->params.dupObject.hClientSrc, o->params.dupObject.hObjectSrc);
-        CHECK(x && x->mem && kernel && kernelClient(o->params.dupObject.hClient) == 1);
+        CHECK(x && x->mem && kernel && kernelClient(o->params.dupObject.hClient) >= 0);     /* a program's memory into the kernel's client, the lit surface or a twin into the copy channel's */
         CHECK(find(o->params.dupObject.hClient, o->params.dupObject.hParent));
         if ((*st = failDup) || !x) break;
         mems[x->mem].refs++;
@@ -455,6 +473,7 @@ void NV_API_CALL nvc_rm_user_op(void *ops) { rm(ops, 0); }
 /* one look at the doorbell and at the channels that wait; nonzero if there was something to do */
 int model_gpu(void)
 {
+    if (__atomic_load_n(&model_hang, __ATOMIC_RELAXED)) return 0;      /* a ring stays: the card comes to it later */
     NvU32 token = __atomic_exchange_n(&doorbellReg, 0, __ATOMIC_ACQ_REL);
     int waiting = 0, rung = 0;
     for (int i = 0; i < NCHAN; i++) waiting |= __atomic_load_n(&chans[i].waiting, __ATOMIC_RELAXED);
@@ -497,8 +516,39 @@ int model_gpu(void)
 /* ---- stand-ins for the kext --------------------------------------------------------------------------------------------- */
 int nvc_mock(void) { return 0; }
 int nvc_bar1_taken(void) { return 0; }
-/* kms.c is not part of this model: nothing is lit */
-int nvc_display_memory(uint32_t *hClient, uint32_t *hMem, uint64_t *size) { (void)hClient; (void)hMem; (void)size; return 0; }
+/* kms.c is not part of this model: nothing is lit, unless a check lights it: a memory of a client of the modesetting core's own */
+#define LIT_CLIENT 0xd15c0001u
+#define LIT_MEM    0xd15c0002u
+static int litMem;
+NvU8 *model_light(NvU64 size)            /* 0: dark again */
+{
+    NvU8 *va = NULL;
+    model_enter();
+    if (!size) { struct obj *o = find(LIT_CLIENT, LIT_MEM); if (o) drop(o, 0); litMem = 0; }
+    else for (int i = 1; i < NMEM && !va; i++) if (!mems[i].refs && size <= sizeof(vram[0])) {
+        mems[i] = (struct mem){ .refs = 1, .vram = 1, .size = size, .va = vram[i] };
+        add(LIT_CLIENT, LIT_MEM, LIT_CLIENT, NV01_MEMORY_LOCAL_USER, i);
+        va = vram[litMem = i];
+    }
+    model_leave();
+    return va;
+}
+int nvc_display_memory(uint32_t *hClient, uint32_t *hMem, uint64_t *size)
+{
+    if (!litMem) return 0;
+    *hClient = LIT_CLIENT; *hMem = LIT_MEM; *size = mems[litMem].size;
+    return 1;
+}
+/* where a byte that a program's connection has mapped at va is: what its GPU would write to */
+NvU8 *model_bytes(NvU64 va)
+{
+    NvU8 *p = NULL;
+    model_enter();
+    for (int i = 0; i < NOBJ && !p; i++)
+        if (dmas[i].size && va >= dmas[i].va && va < dmas[i].va + dmas[i].size && mems[dmas[i].mem].vram && dmas[i].mem != litMem) p = memAt(dmas[i].mem, dmas[i].off + (va - dmas[i].va));
+    model_leave();
+    return p;
+}
 NvU32 NV_API_CALL nvc_rm_chan_state(NvHandle hClient, NvHandle hChannel, NvBool ramfc, nvc_chan_state *s)
 {
     struct chan *ch;

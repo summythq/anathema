@@ -391,7 +391,7 @@ static void keepTwinned(const std::shared_ptr<AnaImage> &im)
 	// one layout for the image's whole life; new textures read as zero (deterministic, like new buffers). A reused one is
 	// in that layout already and is overwritten from its buffer before any use
 	AnaStepTimer clearStep(anaStepClear());
-	if (!reused) vk->immediate([&](VkCommandBuffer cb) {
+	const auto clear = [&](VkCommandBuffer cb) {
 		VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
 		b.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
 		b.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
@@ -410,7 +410,10 @@ static void keepTwinned(const std::shared_ptr<AnaImage> &im)
 		}
 		VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT};
 		vk->vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
-	});
+	};
+	// nobody has to wait for it: every command buffer that uses the image is submitted after it. (WindowServer makes a
+	// texture in nearly every frame, and the wait was for all the GPU still had to do, the frame before included.)
+	if (!reused) vk->later(clear, img);
 	_img = img;
 	if (surf) {
 		std::lock_guard<std::mutex> g(gSurfaceImagesLock);

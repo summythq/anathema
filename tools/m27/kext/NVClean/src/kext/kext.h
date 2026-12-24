@@ -5,9 +5,11 @@
 #include <IOKit/IOService.h>
 #include <IOKit/IOWorkLoop.h>
 #include <IOKit/IOInterruptEventSource.h>
+class IOTimerEventSource;
 #include <IOKit/pci/IOPCIDevice.h>
 #include <pexpert/pexpert.h>
 #include "../mk.h"
+#include "irqguard.h"
 
 void mk_init(void);
 void mk_maps_init(void);
@@ -66,6 +68,10 @@ public:
     // The GPU user client (gpuclient.cpp, AnathemaGPU.h): type AGPU_CLIENT_TYPE once the GPU is up.
     IOReturn newUserClient(task_t owningTask, void *securityID, UInt32 type, OSDictionary *properties,
                            IOUserClient **handler) override;
+    // Switches for measuring while the desktop runs, for the administrator only (IORegistryEntrySetCFProperty):
+    // NVCleanMeasure true, then false: the property NVCleanMeasured says where the time went (scantimes.h) and at which performance levels.
+    // NVCleanHold, NVCleanCopyQueue, NVCleanBoost: nvc_pipehold, nvc_pipequeue and nvc_boost until the next start of macOS.
+    IOReturn setProperties(OSObject *properties) override;
 
 private:
     IOPCIDevice *pci;
@@ -78,10 +84,12 @@ private:
     volatile bool ended;
     bool setUpInterrupt();
     static void interrupt(OSObject *owner, IOInterruptEventSource *src, int count);
-    // interrupt-storm guard (on the interrupt thread only)
-    uint64_t irqWindowNs, irqTraceNs;
-    uint32_t irqOurs, irqNotOurs, irqWindowNotOurs;
-    bool irqStopped;
+    // the interrupt and its guard (irqguard.h), on the interrupt's work loop only
+    IrqGuard guard;
+    IOTimerEventSource *irqTimer;       // while the interrupt is switched off: looks for the card's work, and tries it again
+    uint64_t irqTraceNs, irqTellNs;
+    static void irqLook(OSObject *owner, IOTimerEventSource *t);
+    void tellIrq(uint64_t now);
     static void thread(void *arg);
     static void progress(void *ctx, const char *stage, int done, int ok);
 };

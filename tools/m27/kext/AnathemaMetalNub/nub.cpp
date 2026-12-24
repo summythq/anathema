@@ -33,6 +33,12 @@ bool AnathemaMetalNub::start(IOService *provider)
 	uint32_t metal = 0;
 	// only 1: 2 (a device for every program) is for images whose display path composites with Metal
 	if (!PE_parse_boot_argn("anametal", &metal, sizeof metal) || metal != 1) return false;
+	// nvc_pipe=1: NVClean offers the card to AnathemaGA, which names the plugin once the display is lit. WindowServer must not find this one before
+	uint32_t pipe = 0;
+	if (PE_parse_boot_argn("nvc_pipe", &pipe, sizeof pipe) && pipe) {
+		IOLog("anathema-mnub: nvc_pipe is on: the card's own accelerator names the Metal plugin\n");
+		return false;
+	}
 	// built against MacKernelSDK's headers, not this kernel's: with other sizes our fields would lie in the family's
 	if (IOAccelerator::metaClass->getClassSize() != sizeof(IOAccelerator) || IOService::metaClass->getClassSize() != sizeof(IOService)) {
 		IOLog("anathema-mnub: IOAccelerator is 0x%x bytes in this kernel, 0x%x in our headers: not starting\n",

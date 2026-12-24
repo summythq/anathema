@@ -3,6 +3,7 @@
 // queue, buffer memory with device addresses, the timeline that orders every submission, one-shot submissions.
 #pragma once
 #include <map>
+#include <memory>
 #define VK_NO_PROTOTYPES 1
 #include <vulkan/vulkan.h>
 #include <atomic>
@@ -159,6 +160,13 @@ public:
 	void givePool(VkCommandPool p);
 	// runs `rec` in a command buffer and waits for it (zeroing Private memory, small copies)
 	bool immediate(const std::function<void(VkCommandBuffer)> &rec);
+	// the same without the wait: for work whose outcome only later submissions need (one queue, in order, each begins with
+	// a barrier). keep lives until the GPU is through
+	bool later(const std::function<void(VkCommandBuffer)> &rec, std::shared_ptr<void> keep);
+	void collectLater();                       // gives back what later() held and the GPU has finished
+	struct Later { uint64_t value; VkCommandPool pool; std::shared_ptr<void> keep; };
+	std::vector<Later> laters;
+	std::mutex laterLock;
 
 private:
 	bool init(std::string &why);
