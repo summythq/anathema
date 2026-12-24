@@ -69,7 +69,7 @@ const OVERRIDES: [&str; 5] = [
 ];
 /// Prebuilt kexts the assets may carry. Each one found is linked into the collection with its bundle id as a root; a stick
 /// for hardware that needs none of them just leaves them out. (asset folder, bundle id)
-pub const OPTIONAL_KEXTS: [(&str, &str); 13] = [
+pub const OPTIONAL_KEXTS: [(&str, &str); 15] = [
     ("AnathemaUSBMap.kext", "net.summyt.anathema.usbmap"),
     ("AnathemaGbE.kext", "net.summyt.anathema.gbe"),
     ("AnathemaEM.kext", "net.summyt.anathema.em"),
@@ -86,6 +86,10 @@ pub const OPTIONAL_KEXTS: [(&str, &str); 13] = [
     // Wi-Fi, one of the two (both match the same cards): a real Wi-Fi interface, or a plain Ethernet one to try a card
     ("AnxWiFi80211.kext", IO80211_DRIVER),
     ("AnathemaWiFi.kext", "net.summyt.anathema.wifi"),
+    // the NVIDIA display driver, and the device Metal programs find: only in a collection made for a PC that tries them
+    // (tools/m27/kext/NVClean/docs/26C62.md); no release bundle carries them
+    ("NVClean.kext", "net.summyt.anathema.nvclean"),
+    ("AnathemaMetalNub.kext", "net.summyt.anathema.metalnub"),
 ];
 /// Our network drivers: any one of them in the assets adds Apple's networking stack. GbE and EM match the same Intel
 /// cards, so a bundle carries one of the two.
