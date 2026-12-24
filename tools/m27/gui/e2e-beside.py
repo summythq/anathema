@@ -308,6 +308,29 @@ class Run:
             self.proc.wait()
 
 
+def which_system(run, mac=True):
+    """With another system in the PC, "Install…" first asks which one starts. Answers it, when it is asked, and goes on to
+    the last question. Returns whether it was asked."""
+    d = run.d
+    asked = False
+    for _ in range(60):
+        if d.state()["ui"]["dialog"] != "Which":
+            break
+        # "macOS", or "macOS. Pick … in the boot menu when you want it."
+        tick = next((w for w in d.widgets() if w["kind"] == "tick" and (w["label"] == "macOS" or w["label"].startswith("macOS. Pick"))), None)
+        if tick is None:
+            time.sleep(1)
+            continue
+        asked = True
+        run.shot("which")
+        if mac:
+            d.click(x=tick["x"] + 12, y=tick["y"] + tick["h"] / 2)
+            time.sleep(0.5)
+        d.click("Continue")
+        time.sleep(2.8)
+    return asked
+
+
 def region_tick(d, word):
     return next(w for w in d.widgets() if w["kind"] in ("tick", "check", "choice", "radio") and word in w["label"])
 
@@ -340,6 +363,7 @@ def beside(a):
         run.shot("disk-beside-chosen")
         d.click("Install…")
         time.sleep(2.8)
+        which_system(run)
         run.shot("beside-confirm")
         asked = d.state()["ui"].get("dialog_drive") or {}
         if asked.get("serial") != "OTHEROS000001" or asked.get("deletes") != []:
@@ -484,6 +508,7 @@ def stop_then_start_over(a, whole, cut=None):
         run.shot("drive")
         d.click("Install…")
         time.sleep(2.8)
+        which_system(run)
         run.shot("question")
         d.click("Install next to it" if not whole else "Erase and install")
         run.account("e2e-" + secrets.token_hex(5))
@@ -591,6 +616,7 @@ def swapped(a, whole=True):
                 time.sleep(1)
         d.click("Install…")
         time.sleep(2.8)
+        which_system(run)
         run.shot("question")
         r1 = qmp.cmd("device_del", id="nv0")
         time.sleep(6)

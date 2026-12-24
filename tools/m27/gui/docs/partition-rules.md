@@ -118,8 +118,14 @@ applies to the place that results.
   and last MiB of every section that stays hold what they held before the first write. Otherwise it stops there. The rest
   of those sections isn't read: that no write can reach them is checked before the first one.
 
-- Afterwards the PC starts what the person chose to start, and every other system still starts. How that is done isn't part
-  of these rules; that it is so has to be seen in a VM, with other systems that really start, before a release.
+- Afterwards the PC starts what the person chose to start, and every other system still starts. How that is done is the
+  start menu's business (`chooser`, `bootmove.rs`); that it is so has to be seen in a VM, with other systems that really
+  start, before a release.
+- A system whose partition was deleted leaves the start menu and the boot list (`gone.rs`). Its files on an EFI system
+  partition stay: that partition is never written. It counts as gone only with proof: the loader's own `grub.cfg` names a
+  file system that was deleted and is nowhere else, or, where it names none, no partition of any drive is left that could
+  hold such a system. Any doubt keeps it. After a power cut nobody remembers what was deleted: nothing is taken out of the
+  boot list then, and a loader that finds nothing is only chosen for the menu when there is no other.
 
 ## 7. Everything else gets a reason
 

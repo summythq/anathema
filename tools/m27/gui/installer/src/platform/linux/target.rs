@@ -3,6 +3,7 @@
 
 use super::disks::{self, part_name};
 use crate::efi;
+use crate::gone::{self, Gone, Holds, Left};
 use crate::gpt::{self, *};
 use crate::model::*;
 use crate::offer;
@@ -435,7 +436,18 @@ fn dev_of(disk: &str, n: u32) -> PathBuf {
 /// Checks the drive is still the one that was chosen, lays out the three partitions (wiping the drive, or only adding
 /// them beside what is there) and mounts the encrypted build area.
 pub fn prepare(disk: &Disk, layout: Layout, place: &Place, progress: Progress, note: Note) -> Result<Target, DriveError> {
-    prepare_on(&ThisPc, disk, layout, place, progress, note)
+    // looked at while what goes is still there to be read; nothing is written by looking
+    let gone = gone_of(disk, place);
+    let dead = scan(disk, place, &gone).1;
+    let installs = old_installations(disk, place);
+    let target = prepare_on(&ThisPc, disk, layout, place, progress, note)?;
+    for l in &dead {
+        note(&format!("{} starts nothing now that its system is deleted: it is left out of the start menu and the boot list (its files stay)", l.path));
+    }
+    forget_dead(&dead, &gone, &installs, note);
+    REMOVED_FIRST.store(!dead.is_empty(), std::sync::atomic::Ordering::Relaxed);
+    *GONE.lock().unwrap() = Some((target.unique[0], gone));
+    Ok(target)
 }
 
 /// The last look before the first write, and the drive opened for writing. Nothing is written here.
@@ -986,7 +998,8 @@ pub fn write_system(target: &Target, out: &Path, progress: &(dyn Fn(u64, u64) + 
     unsafe { libc::sync() };
     // with another system in this PC the loader goes to its own path: a firmware makes an entry of its own for a drive
     // that has a file at the removable path, and many put that entry first
-    let other = scan(&target.disk, &target.place);
+    let gone = gone_for(target.unique[0]);
+    let other = scan(&target.disk, &target.place, &gone).0;
     // the boot entries, minutes from now, have to fit the files written here
     *BESIDE.lock().unwrap() = Some((target.unique[0], other.clone()));
     if !matches!(other, Scan::None) {
@@ -1008,6 +1021,9 @@ pub fn write_system(target: &Target, out: &Path, progress: &(dyn Fn(u64, u64) + 
         fs::write(Path::new(mnt).join("anathema/start.cfg"), settings).map_err(err("the start menu's settings"))?;
         unsafe { libc::sync() };
         note("another system is in this PC: the start menu is in place of the loader, and starts what was chosen");
+        if !gone.is_nothing() {
+            fs::write(Path::new(mnt).join("anathema").join(GONE_FILE), gone.to_text()).map_err(err("the note of what was deleted"))?;
+        }
     }
     note(&format!("boot files written: {} (the loader is not named yet)", human_size(bytes)));
     Ok(())
@@ -1183,7 +1199,7 @@ fn boot_next(target: &Target, esp: &gpt::Entry, note: Note) {
     let ours = crate::bootmove::Esp { number: esp.number, first_lba: esp.first, sectors: esp.last + 1 - esp.first, unique: target.unique[0] };
     // what the files on the boot partition were written for. Looking again could give another answer (a drive plugged in
     // or gone since), and an entry for a start menu that is not there starts nothing
-    let other = BESIDE.lock().unwrap().clone().filter(|(id, _)| *id == target.unique[0]).map(|(_, s)| s).unwrap_or_else(|| scan(&target.disk, &target.place));
+    let other = BESIDE.lock().unwrap().clone().filter(|(id, _)| *id == target.unique[0]).map(|(_, s)| s).unwrap_or_else(|| scan(&target.disk, &target.place, &gone_for(target.unique[0])).0);
     let result = with_efivars(|vars| {
         // what was there before, for anyone who has to put it back by hand: the log is copied to the USB drive
         for line in efi::snapshot(vars) {
@@ -1191,7 +1207,12 @@ fn boot_next(target: &Target, esp: &gpt::Entry, note: Note) {
         }
         match &other {
             // an entry for a partition that has just been erased names nothing any more
-            Scan::None => Some(efi::add_entry_among(vars, &ours.option(efi::LOADER_PATH), target.unique[0], Some(&present_partitions()))),
+            Scan::None => Some(match efi::add_entry_among(vars, &ours.option(efi::LOADER_PATH), target.unique[0], Some(&present_partitions())) {
+                // the system that was deleted left its boot partition behind, with a loader at the removable path that
+                // a firmware may still try. With no other system in the PC, macOS goes first
+                BootEntry::OnceOnly { number, .. } if REMOVED_FIRST.load(std::sync::atomic::Ordering::Relaxed) && efi::put_first(vars, number) => BootEntry::Listed { number },
+                entry => entry,
+            }),
             Scan::Named(o) => {
                 let asked = *CHOSEN.lock().unwrap();
                 match efi::arrange(vars, &ours.option(efi::OWN_PATH), target.unique[0], &o.loader, asked == Start::MacOs) {
@@ -1240,6 +1261,106 @@ pub fn last_outcome() -> Option<Outcome> {
     OUTCOME.lock().unwrap().clone()
 }
 
+/// A system on a partition that stays on the drive was found to be deleted, and its entries were taken out.
+static REMOVED_FIRST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// What goes with this installation, seen while it was still there, for the boot partition with this id.
+static GONE: std::sync::Mutex<Option<([u8; 16], Gone)>> = std::sync::Mutex::new(None);
+
+fn gone_for(boot_partition: [u8; 16]) -> Gone {
+    GONE.lock().unwrap().clone().filter(|(id, _)| *id == boot_partition).map(|(_, g)| g).unwrap_or_default()
+}
+
+/// Every partition of every drive that the installer can list, as what it is to a system. `each` gets the drive, the
+/// partition, its entry in a GPT, the drive open for reading, and for NTFS whether Windows was found in it.
+fn each_partition(drives: &[Disk], mut each: impl FnMut(&Disk, &Part, Option<&gpt::Entry>, &File, Option<bool>)) -> bool {
+    let mut all_read = true;
+    for d in drives.iter().filter(|d| d.refusal != Some(crate::model::Refusal::BootMedium)) {
+        let Ok(dev) = File::open(dev_of_disk(&d.id)) else {
+            all_read = false;
+            continue;
+        };
+        all_read &= !d.unrecognised && !gpt::has_4k_table(&dev);
+        let entries = gpt::entries_to_look_at(&dev, d.size / SECTOR);
+        for p in &d.parts {
+            let e = entries.iter().find(|e| e.number == p.number);
+            let windows = if p.fs == "NTFS" { crate::ntfs::windows_in(&dev, p.start, p.size) } else { None };
+            each(d, p, e, &dev, windows);
+        }
+    }
+    all_read
+}
+
+/// What deleting these partitions, or erasing the drive, takes away. Read before anything is written.
+fn gone_of(target: &Disk, place: &Place) -> Gone {
+    let mut gone = Gone::default();
+    each_partition(&disks::list(), |d, p, e, dev, windows| {
+        let goes = d.id == target.id && match place {
+            Place::Whole => true,
+            Place::Beside(r) | Place::Instead(r) => r.gone.contains(&p.number),
+        };
+        if !goes {
+            return;
+        }
+        // one that an interrupted installation had begun on says nothing any more about what it was
+        let held = if p.given_up { Holds { windows: true, linux: true } } else { gone::may_have_held(&p.fs, windows) };
+        gone.held.windows |= held.windows;
+        gone.held.linux |= held.linux;
+        gone.ids.extend(gone::id_at(dev, p.start, &p.fs));
+        gone.partitions.extend(e.map(|e| e.unique));
+    });
+    gone
+}
+
+/// What is left once that has happened: everything else, of every drive.
+fn left_after(target: &Disk, place: &Place, gone: &Gone) -> Left {
+    let mut left = Left::default();
+    let all_read = each_partition(&disks::list(), |d, p, e, dev, windows| {
+        if d.id == target.id && matches!(place, Place::Whole) || e.is_some_and(|e| gone.partitions.contains(&e.unique)) {
+            return;
+        }
+        let could = gone::could_hold(e.map_or("", |e| e.kind.as_str()), &p.fs, windows, p.blank, p.size);
+        left.could_hold.windows |= could.windows;
+        left.could_hold.linux |= could.linux;
+        left.ids.extend(gone::id_at(dev, p.start, &p.fs));
+        left.hidden |= (could.windows || could.linux) && matches!(p.fs.as_str(), "" | "BitLocker" | "LVM" | "encrypted (LUKS)");
+    });
+    if !all_read {
+        left.could_hold = Holds { windows: true, linux: true };
+        left.hidden = true;
+    }
+    left
+}
+
+/// Our boot partitions of installations whose macOS goes now: their entries would start nothing.
+fn old_installations(target: &Disk, place: &Place) -> Vec<[u8; 16]> {
+    let Some(region) = place.region() else { return vec![] };
+    let ours = |p: &Part| p.name == NAME_MACOS;
+    if !target.parts.iter().any(|p| ours(p) && region.gone.contains(&p.number)) || target.parts.iter().any(|p| ours(p) && !region.gone.contains(&p.number)) {
+        return vec![];
+    }
+    let Ok(dev) = File::open(dev_of_disk(&target.id)) else { return vec![] };
+    gpt::entries_to_look_at(&dev, target.size / SECTOR).iter().filter(|e| e.name == NAME_ESP).map(|e| e.unique).collect()
+}
+
+/// Takes what was deleted out of the boot list. Every entry is in the log before it goes.
+fn forget_dead(dead: &[efi::Loader], gone: &Gone, installs: &[[u8; 16]], note: Note) {
+    let folders: Vec<([u8; 16], String)> = dead.iter().filter_map(|l| gone::folder(&l.path).map(|f| (l.unique, f))).collect();
+    let present = present_partitions();
+    let vanished: Vec<[u8; 16]> = gone.partitions.iter().filter(|p| !present.contains(p)).copied().collect();
+    if folders.is_empty() && vanished.is_empty() && installs.is_empty() {
+        return;
+    }
+    with_efivars(|vars| {
+        for line in efi::snapshot(vars) {
+            note(&format!("before removing what was deleted: {line}"));
+        }
+        for n in efi::remove_dead(vars, &folders, &vanished).into_iter().chain(efi::remove_ours(vars, installs)) {
+            note(&format!("boot entry Boot{n:04X} started something that was deleted, and was removed"));
+        }
+    });
+}
+
 /// What `write_system` found, for the boot partition with this id.
 static BESIDE: std::sync::Mutex<Option<([u8; 16], Scan)>> = std::sync::Mutex::new(None);
 
@@ -1265,6 +1386,9 @@ fn mbr_may_start(sector: &[u8]) -> bool {
     sector.len() >= 512 && sector[510..512] == [0x55, 0xaa] && sector[446..510].chunks_exact(16).any(|p| (p[0] == 0x80 && p[4] != 0) || p[4] == 0xef)
 }
 
+/// The rank of a loader for whose system no partition is to be seen (`gone::finds_nothing`): behind every other.
+const LAST: usize = 100;
+
 /// Loader files that say which system they are, most telling first.
 const KNOWN: &[(&str, &str, &str)] = &[
     // first: where OpenCore is, it is usually what the PC starts, and it starts the others
@@ -1281,7 +1405,10 @@ const KNOWN: &[(&str, &str, &str)] = &[
 
 /// Looks, read only, for another system's loader on every boot partition that will still be there: not the installer's
 /// drive, not ours, and not anything on a drive that is being erased whole.
-fn scan(target: &Disk, place: &Place) -> Scan {
+fn scan(target: &Disk, place: &Place, gone: &Gone) -> (Scan, Vec<efi::Loader>) {
+    let left = left_after(target, place, gone);
+    // loaders whose system was deleted: their files stay, as everything on a boot partition does
+    let mut dead: Vec<efi::Loader> = vec![];
     let mut unclear: Option<(String, bool)> = None;
     // every loader there is, with its place in KNOWN
     let mut found: Vec<(usize, Found)> = vec![];
@@ -1326,9 +1453,20 @@ fn scan(target: &Disk, place: &Place) -> Scan {
             }
             let there = |p: &str| fs::metadata(at.join(p)).is_ok_and(|m| m.len() > 0);
             let before = found.len();
+            // the bytes of the deleted systems' loaders: a copy of one at the removable path is nobody's either
+            let mut dead_files: Vec<Vec<u8>> = vec![];
             let mut add = |rank: usize, system: &str, label: &str, path: String| {
                 let loader = efi::Loader { label: label.to_string(), partition: e.number, first_lba: e.first, sectors: e.sectors, unique: e.unique, path, mbr: e.mbr };
-                found.push((rank, Found { name: format!("{system} on {}", d.friendly()), on: d.friendly(), loader }));
+                let dir = gone::folder(&loader.path);
+                let config = dir.as_ref().and_then(|dir| fs::read(at.join("EFI").join(dir).join("grub.cfg")).ok()).map(|b| String::from_utf8_lossy(&b).into_owned());
+                let deleted = !gone.is_nothing() && dir.as_ref().is_some_and(|dir| gone::starts_nothing(dir, config.as_deref(), gone, &left));
+                let rank = if dir.as_ref().is_some_and(|dir| gone::finds_nothing(dir, config.as_deref(), &left)) { rank + LAST } else { rank };
+                if deleted {
+                    dead_files.extend(fs::read(at.join(loader.path.trim_start_matches('\\').replace('\\', "/"))).ok());
+                    dead.push(loader);
+                } else {
+                    found.push((rank, Found { name: format!("{system} on {}", d.friendly()), on: d.friendly(), loader }));
+                }
             };
             // several systems can share one boot partition
             for (i, (path, system, label)) in KNOWN.iter().enumerate().filter(|(_, k)| there(k.0)) {
@@ -1340,7 +1478,7 @@ fn scan(target: &Disk, place: &Place) -> Scan {
                     add(KNOWN.len(), &label, &label, path);
                 }
             }
-            if found.len() == before && fs::read(at.join("EFI/BOOT/BOOTX64.EFI")).is_ok_and(|b| !crate::bootmove::is_our_loader(&b)) {
+            if found.len() == before && fs::read(at.join("EFI/BOOT/BOOTX64.EFI")).is_ok_and(|b| !crate::bootmove::is_our_loader(&b) && !dead_files.contains(&b)) {
                 unclear.get_or_insert_with(|| (d.friendly(), false));
             }
             let _ = run("umount", &[&at.display().to_string()]);
@@ -1349,17 +1487,20 @@ fn scan(target: &Disk, place: &Place) -> Scan {
     found.sort_by_key(|(rank, _)| *rank);
     // the one this PC starts now stays the one it starts. Only when the boot order leads to none of them does it matter
     // which one we know best
-    let loaders: Vec<efi::Loader> = found.iter().map(|(_, f)| f.loader.clone()).collect();
+    // one whose system is not to be seen is asked for only when there is nothing else
+    let seen = found.iter().filter(|(rank, _)| *rank < LAST).count();
+    let loaders: Vec<efi::Loader> = found.iter().take(if seen > 0 { seen } else { found.len() }).map(|(_, f)| f.loader.clone()).collect();
     let first = with_efivars(|vars| efi::started_first(vars, &loaders)).flatten().unwrap_or(0);
-    match (found.into_iter().nth(first), unclear) {
+    let other = match (found.into_iter().nth(first), unclear) {
         (Some((_, f)), _) => Scan::Named(Box::new(f)),
         (None, Some((on, old))) => Scan::Unclear(on, old),
         (None, None) => Scan::None,
-    }
+    };
+    (other, dead)
 }
 
 pub fn other_system(disk: &Disk, place: &Place) -> OtherSystem {
-    match scan(disk, place) {
+    match scan(disk, place, &gone_of(disk, place)).0 {
         Scan::None => OtherSystem::None,
         Scan::Named(f) => OtherSystem::Named { name: f.name, on: f.on },
         Scan::Unclear(on, old) => OtherSystem::Unclear { on, old },
@@ -1476,7 +1617,10 @@ pub fn boot_move_plan(disk: &Disk) -> Result<BootMovePlan, String> {
     if !Path::new(EFIVARS).is_dir() {
         return Err("This PC started in BIOS (“legacy”) mode, so its boot settings can’t be reached. Start the installer in UEFI mode.".into());
     }
-    let (at_fallback, at_own) = with_esp(disk, false, |root, _| Ok(crate::bootmove::places(root)))?;
+    let (at_fallback, at_own, gone) = with_esp(disk, false, |root, _| {
+        let (a, b) = crate::bootmove::places(root);
+        Ok((a, b, gone_noted(root)))
+    })?;
     if !at_fallback && !at_own {
         return Err(format!("This installer can’t be sure the start-up file on {} is Anathema’s. {BY_HAND}", disk.friendly()));
     }
@@ -1484,7 +1628,7 @@ pub fn boot_move_plan(disk: &Disk) -> Result<BootMovePlan, String> {
     let list = with_efivars(efi::boot_list).unwrap_or_default();
     // beside: our drive is not being erased, and our own partition is left out by its name
     let any = Region { start: 0, size: 0, gone: vec![] };
-    match scan(disk, &Place::Beside(any)) {
+    match scan(disk, &Place::Beside(any), &gone).0 {
         Scan::Named(f) => Ok(BootMovePlan { list, can_go_back: !at_fallback, other: Some(f.name.clone()), unclear: None, found: vec![mine, format!("Also found: {}.", f.name)] }),
         Scan::Unclear(on, old) => Ok(BootMovePlan { list, can_go_back: !at_fallback, other: None, unclear: Some((on.clone(), old)), found: vec![mine, crate::model::unread_line(&on, old)] }),
         Scan::None if !at_fallback => Ok(BootMovePlan { list, can_go_back: true, other: None, unclear: None, found: vec![mine, "No other system was found on this PC.".into()] }),
@@ -1521,7 +1665,7 @@ pub fn start_macos_once(disk: &Disk, note: Note) -> Result<(), String> {
 pub fn boot_move(disk: &Disk, start: Option<Start>, note: Note) -> Result<String, String> {
     let any = Region { start: 0, size: 0, gone: vec![] };
     let other = match start {
-        Some(_) => match scan(disk, &Place::Beside(any)) {
+        Some(_) => match scan(disk, &Place::Beside(any), &with_esp(disk, false, |root, _| Ok(gone_noted(root)))?).0 {
             Scan::None => return Err(format!("The other system’s start-up file was not found. {BY_HAND}")),
             found => found,
         },
@@ -1543,6 +1687,13 @@ pub fn boot_move(disk: &Disk, start: Option<Start>, note: Note) -> Result<String
         Some(o) => crate::model::start_text(&o, &vendor_name()),
         None => "Done. This drive can start macOS by itself again, and your PC may start macOS first.".into(),
     })
+}
+
+/// What the installation deleted, as it noted it on our boot partition.
+const GONE_FILE: &str = "gone.txt";
+
+fn gone_noted(root: &Path) -> Gone {
+    fs::read_to_string(root.join("anathema").join(GONE_FILE)).map(|t| Gone::from_text(&t)).unwrap_or_default()
 }
 
 fn vendor_name() -> String {

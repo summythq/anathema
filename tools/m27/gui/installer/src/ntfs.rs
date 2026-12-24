@@ -192,6 +192,17 @@ fn asleep(v: &Volume, number: u64) -> Option<bool> {
 
 /// Looks into the NTFS volume that begins at `start` of `f` and is `size` bytes long.
 pub fn look(f: &File, start: u64, size: u64) -> Look {
+    look_far(f, start, size).0
+}
+
+/// Whether there is a Windows folder at the top; None when the look did not get that far.
+pub fn windows_in(f: &File, start: u64, size: u64) -> Option<bool> {
+    let (l, read) = look_far(f, start, size);
+    read.then_some(l.windows)
+}
+
+/// The look, and whether the top folder was read.
+fn look_far(f: &File, start: u64, size: u64) -> (Look, bool) {
     let volume = || -> Option<Volume> {
         let mut b = [0u8; 512];
         f.read_exact_at(&mut b, start).ok()?;
@@ -213,14 +224,16 @@ pub fn look(f: &File, start: u64, size: u64) -> Look {
         }
         Some(v)
     };
-    let Some(v) = volume() else { return Look::default() };
+    let Some(v) = volume() else { return (Look::default(), false) };
     let label = v.file(3).and_then(|f| match attribute(&f, VOLUME_NAME)? {
         Attr::Here(b) => Some(String::from_utf16_lossy(&b.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect::<Vec<_>>())),
         _ => None,
     });
-    let names = root_folder(&v).unwrap_or_default();
+    let root = root_folder(&v);
+    let read = root.is_some();
+    let names = root.unwrap_or_default();
     let number = |name: &str| names.iter().find(|(x, _)| x == name).map(|(_, i)| *i);
-    Look { label: label.unwrap_or_default().trim().to_string(), windows: number("windows").is_some(), asleep: number("hiberfil.sys").and_then(|i| asleep(&v, i)).unwrap_or(false) }
+    (Look { label: label.unwrap_or_default().trim().to_string(), windows: number("windows").is_some(), asleep: number("hiberfil.sys").and_then(|i| asleep(&v, i)).unwrap_or(false) }, read)
 }
 
 #[cfg(test)]

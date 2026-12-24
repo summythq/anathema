@@ -7,13 +7,14 @@
 MBR and an empty one, looks at each on the screen, and compares every byte of all of them before and after: looking must
 change nothing. The others install where a section was: they mark it, read the plan, type the word, install, start the drive once,
 and compare every byte of every section that stays, sector 0, the table's other entries and a second drive:
-  windows     the big section of a Windows-like drive (full, nothing free)
+  windows     the big section of a Windows-like drive (full, nothing free): Windows leaves the boot list, macOS starts
   bitlocker   the same, locked
-  two-linux   the second of two Linux systems; the first stays
-  full        two sections side by side on a drive without free space, two others stay
-  cuts        two-linux, but the PC loses power three times on the way
-With --other-loader the other system has a boot entry of its own, first in the list: the list must stay as it was, with ours
-behind it, and after the one start of macOS the PC must start the other system again.
+  two-linux   the second of two Linux systems, "which starts" left as it is: the second leaves the start menu and the boot
+              list, the first starts
+  full        two sections side by side on a drive without free space, two others stay; macOS is chosen to start first, and
+              the system that stays can still be started
+  cuts        two-linux with macOS chosen, but the PC loses power three times on the way
+With --other-loader the other system is started by a program of ours, to see which system the PC really starts.
 Never point this at real disks: it makes its own sparse files and refuses names that exist.
 """
 import argparse
@@ -26,6 +27,7 @@ import struct
 import subprocess
 import sys
 import time
+import uuid
 from importlib.machinery import SourceFileLoader
 from pathlib import Path
 
@@ -40,6 +42,14 @@ ESP_T, LINUX_T = eb.ESP_T, eb.LINUX_T
 MSR_T = "E3C9E316-0B5C-4DB8-817D-F92DF00215AE"
 DATA_T = "EBD0A0A2-B9E5-4433-87C0-68B6B72699C7"
 WINRE_T = "DE94BBA4-06D1-4D40-A16A-BFD50179D6AC"
+
+
+# where each system keeps its boot loader
+LOADERS = {"Microsoft": "Microsoft/Boot/bootmgfw.efi", "ubuntu": "ubuntu/shimx64.efi", "fedora": "fedora/shimx64.efi", "debian": "debian/shimx64.efi"}
+
+
+def entry_file(folder):
+    return "\\EFI\\" + LOADERS[folder].replace("/", "\\")
 
 
 def make_drive(path, size, parts):
@@ -59,7 +69,9 @@ def fill(path, sections):
             note = Path(str(path) + ".note")
             note.write_bytes(os.urandom(100000))
             loader = OTHER_LOADER or note
-            for put, to in ((note, what[4:] + "/data.bin"), (loader, "other/loader.efi"), (loader, "BOOT/BOOTX64.EFI")):
+            if what[4:] == "Microsoft":
+                subprocess.run(["mmd", "-i", fat, "::EFI/Microsoft/Boot"], check=True, env=ENV)
+            for put, to in ((note, what[4:] + "/data.bin"), (loader, LOADERS[what[4:]]), (loader, "BOOT/BOOTX64.EFI")):
                 subprocess.run(["mcopy", "-i", fat, str(put), "::EFI/" + to], check=True, env=ENV)
             note.write_text(f"{what[4:]} on {Path(path).stem}\n")
             subprocess.run(["mcopy", "-i", fat, str(note), "::EFI/other/name.txt"], check=True, env=ENV)
@@ -150,13 +162,13 @@ def raw_entries(path):
     return [e[i * 128:(i + 1) * 128] for i in range(128)]
 
 
-def other_first(a, disk):
+def other_first(a, disk, folder):
     """Firmware settings in which the other system has its own entry and is first, as on the PC it was installed on."""
     vars_ = a.out / "firmware-vars-before.fd"
     shutil.copyfile(a.ovmf_vars, vars_)
     number = next(i for i, r in enumerate(raw_entries(disk)) if r[:16] == eb.guid_bytes(ESP_T)) + 1
     r = raw_entries(disk)[number - 1]
-    nv.add(vars_, "Boot0000", nv.load_option("The other system", number, *struct.unpack_from("<QQ", r, 32), r[16:32], "\\EFI\\other\\loader.efi"))
+    nv.add(vars_, "Boot0000", nv.load_option("The other system", number, *struct.unpack_from("<QQ", r, 32), r[16:32], entry_file(folder)))
     nv.add(vars_, "BootOrder", struct.pack("<H", 0))
     a.ovmf_vars = str(vars_)
 
@@ -201,7 +213,7 @@ def file_systems(disk):
     return out
 
 
-def ask_and_confirm(run, marks, numbers, unwritten=None):
+def ask_and_confirm(run, marks, numbers, expect, unwritten=None):
     """From the drive screen to the running installation: mark, read the plan, type the word."""
     d = run.d
     run.pick_drive("DELETE0000001")
@@ -219,6 +231,8 @@ def ask_and_confirm(run, marks, numbers, unwritten=None):
         unwritten()
     d.click("Install…")
     time.sleep(2.8)
+    if eb.which_system(run, expect == "mac") != (expect != "gone"):
+        raise SystemExit("which system starts was " + ("asked although none is left" if expect == "gone" else "not asked"))
     asked = d.state()["ui"].get("dialog_drive") or {}
     if asked.get("serial") != "DELETE0000001" or sorted(asked.get("deletes") or []) != sorted(numbers) or not asked.get("asks_for_a_word"):
         raise SystemExit(f"not the question that was expected: {asked}")
@@ -253,14 +267,6 @@ def save_log(run):
     (run.out / f"{run.name}.log").write_text("".join(f"{l['t']:9.1f} {l['source']:9} {l['text']}\n" for l in run.d.call("logs", since=0)["lines"]))
 
 
-def order_checks(before, after):
-    """The firmware's list of what to start: as it was, and our entry behind everything else."""
-    ours = [n for n in after["order"] if after["entries"].get(n, {}).get("label") == "Anathema"]
-    rest = [n for n in after["order"] if n not in ours]
-    return {"start order: as it was, apart from our entry": rest == before["order"] and all(after["entries"].get(n) == before["entries"].get(n) for n in rest),
-            "start order: our entry is there once, at the end": len(ours) == 1 and after["order"][-1:] == ours}
-
-
 def other_starts(a, disk, by, vars_, name):
     """Starts the PC with both drives, as the firmware's entries say: which system comes up?"""
     stock = argparse.Namespace(ovmf_code=a.ovmf_code, ovmf_vars=str(vars_))
@@ -278,13 +284,47 @@ def other_starts(a, disk, by, vars_, name):
     return next((l.split("STARTED:")[1].strip() for l in text.splitlines() if "OTHER SYSTEM STARTED:" in l), None)
 
 
-def check_starts(a, disk, by, password, run, before_order, compare, checks, result):
+def start_settings(disk):
+    """The start menu's settings on our boot partition, None when there are none."""
+    first = next(e[2] for e in eb.read_table(disk)[3] if e[4] == "Anathema EFI")
+    r = subprocess.run(["mtype", "-i", f"{disk}@@{first * 512}", "::anathema/start.cfg"], capture_output=True, text=True, env=ENV)
+    return r.stdout if r.returncode == 0 else None
+
+
+def check_starts(a, disk, by, password, run, before_order, compare, checks, result, expect, folder, deleted=None):
+    """What the firmware and the start menu hold after the installation, and which system the PC really starts.
+    `expect`: "gone", nothing but macOS is left; "mac" or "other", which of the two was chosen to start. `folder`: of the
+    other system's loader. `deleted`: the folder of a system that was deleted."""
     after = nv.entries(run.nvram)
     result["start entries"] = {"before": before_order, "after": after}
-    checks.update(order_checks(before_order, after))
+    file = lambda n: (after["entries"].get(n, {}).get("file") or "").lower()
+    order = after["order"]
+    ours = [n for n in order if after["entries"].get(n, {}).get("label") == "Anathema"]
+    theirs = [n for n in after["entries"] if file(n) == entry_file(folder).lower()]
+    checks["our entry is in the start order, once"] = len(ours) == 1
+    if deleted:
+        checks["the deleted system is not in the boot list"] = not any(f"\\{deleted.lower()}\\" in file(n) for n in after["entries"])
+    settings = result["start settings"] = start_settings(disk)
+    if expect == "gone":
+        checks["no start menu for a system that is gone"] = settings is None
+        checks["macOS is first, there being no other system"] = order[:1] == ours[:1]
+    else:
+        checks["the system that stays has its entry"] = len(theirs) >= 1
+        if not ours or not theirs:
+            return
+        chosen = "macos" if expect == "mac" else "other"
+        checks["the start menu names the system that stays"] = bool(settings) and f"path={entry_file(folder)}" in settings and f"default={chosen}" in settings
+        checks["the start order is the one chosen"] = order[:2] == [ours[0], theirs[0]] if expect == "mac" else order[0] == theirs[0] and order[-1] == ours[0]
+    rest = lambda o: [n for n in o if n not in ours and n not in theirs and after["entries"].get(n)]
+    checks["the rest of the start order is as it was"] = rest(order) == rest(before_order["order"])
     vars_ = a.out / "firmware-vars-after-install.fd"
     shutil.copyfile(run.nvram, vars_)
     if a.skip_boot:
+        return
+    if expect == "other":
+        if OTHER_LOADER:
+            result["the first start"] = other_starts(a, disk, by, vars_, "first-start")
+            checks["the first start is the system that stays"] = result["the first start"] == f"{folder} on disk"
         return
     try:
         eb.boot_other(a, disk, by, password, vars_, by_entries=True)
@@ -293,16 +333,26 @@ def check_starts(a, disk, by, password, run, before_order, compare, checks, resu
         checks["the first start is macOS, to the login window"], result["start"] = False, str(e)
     # the other system's boot files too: macOS must not write a loader into an EFI partition that isn't its own
     compare("macOS started")
-    if OTHER_LOADER:
-        result["the second start"] = other_starts(a, disk, by, a.out / "boot-vars.fd", "second-start")
-        checks["the second start is the other system"] = result["the second start"] == result["the start before"]
+    if not OTHER_LOADER:
+        return
+    again = a.out / "boot-vars.fd"
+    if expect == "mac":
+        # as the person does who picks it in the boot menu
+        nv.add(again, "BootNext", struct.pack("<H", theirs[0]))
+    result["the second start"] = other_starts(a, disk, by, again, "second-start")
+    if expect == "mac":
+        checks["the system that stays still starts"] = result["the second start"] == f"{folder} on disk"
+    else:
+        checks["the second start is not the deleted system"] = result["the second start"] is None
 
 
-def delete(a, name, disk, marks):
+def delete(a, name, disk, marks, expect, folder, deleted=None):
     """marks: a piece of the label of every section to tick, and its number."""
     out, by, numbers = a.out, a.out / "bystander.raw", [n for _, n in marks]
     eb.e2e.make_bystander(by, 150)
-    other_first(a, disk)
+    if expect == "gone":
+        no_windows_on(by)
+    other_first(a, disk, folder)
     look = look_at(disk, by, numbers)
     before, sound = look(), {n: c for n, c in file_systems(disk).items() if n not in numbers}
     password = "e2e-" + secrets.token_hex(5)
@@ -315,7 +365,7 @@ def delete(a, name, disk, marks):
     try:
         run.to_disk_screen()
         before_order = nv.entries(run.nvram)
-        ask_and_confirm(run, marks, numbers, lambda: compare("before the question"))
+        ask_and_confirm(run, marks, numbers, expect, lambda: compare("before the question"))
         run.account(password)
         to_the_end(run, result, checks)
     finally:
@@ -325,7 +375,7 @@ def delete(a, name, disk, marks):
     checks["our two partitions are there, once"] = names.count("Anathema EFI") == 1 and names.count("Anathema macOS") == 1 and "Anathema build" not in names
     checks["what stays is sound"] = all(file_systems(disk).get(n) == 0 for n in sound)
     if checks["installed"]:
-        check_starts(a, disk, by, password, run, before_order, compare, checks, result)
+        check_starts(a, disk, by, password, run, before_order, compare, checks, result, expect, folder, deleted)
     finish(a, name, {**result, "names": names, "checks": checks})
 
 
@@ -335,7 +385,7 @@ def cuts(a):
     disk, by, marks = a.out / "disk.raw", a.out / "bystander.raw", [("157 GB", 3)]
     two_linux_drive(disk)
     eb.e2e.make_bystander(by, 150)
-    other_first(a, disk)
+    other_first(a, disk, "debian")
     look = look_at(disk, by, [3])
     before, checks, result = look(), {}, {"cuts": []}
     compare = lambda when: checks.update({f"{when}: {k} as before": v == before[k] for k, v in look().items()})
@@ -377,7 +427,7 @@ def cuts(a):
             if raw_entries(disk)[2] == old:
                 if n:
                     result["cuts"][-1].setdefault("offered", "the same plan")
-                ask_and_confirm(run, marks, [3])
+                ask_and_confirm(run, marks, [3], "mac")
             else:
                 # the deleted section is free space now, and installing there deletes nothing
                 tick = next(w for w in d.widgets() if w["kind"] == "tick" and "empty space" in w["label"].lower())
@@ -385,6 +435,7 @@ def cuts(a):
                 time.sleep(1)
                 d.click("Install…")
                 time.sleep(2.8)
+                eb.which_system(run)
                 run.shot("question")
                 d.click("Install next to it")
             if when is None:
@@ -410,34 +461,56 @@ def cuts(a):
         compare(f"cut {n + 1}" if when else "installed")
     checks["what stays is sound"] = file_systems(disk).get(2) == 0
     if checks.get("installed"):
-        result["the start before"] = "ubuntu on disk"
-        check_starts(a, disk, by, password, run, before_order, compare, checks, result)
+        # after a cut nobody remembers what was deleted: its entry may stay, but it is not the one the menu starts
+        check_starts(a, disk, by, password, run, before_order, compare, checks, result, "mac", "debian")
     finish(a, "cuts", {**result, "checks": checks})
 
 
 def windows(a):
     windows_like(a.out / "disk.raw", 200)
-    delete(a, "windows", a.out / "disk.raw", [("Windows files, 2", 3)])
+    delete(a, "windows", a.out / "disk.raw", [("Windows files, 2", 3)], "gone", "Microsoft", "Microsoft")
 
 
 def bitlocker(a):
     windows_like(a.out / "disk.raw", 200, "bitlocker")
-    delete(a, "bitlocker", a.out / "disk.raw", [("locked with BitLocker", 3)])
+    delete(a, "bitlocker", a.out / "disk.raw", [("locked with BitLocker", 3)], "gone", "Microsoft", "Microsoft")
 
 
 def two_linux_drive(path):
-    make_drive(path, 300 * GIB, [(ESP_T, 1, 512, "EFI", "esp:ubuntu"), (LINUX_T, 513, 100_000, "first", "ext4"), (LINUX_T, 100_513, 150_000, "second", "ext4")])
+    """Debian and Ubuntu on one drive with a shared EFI partition, each with the grub.cfg that names its own file system."""
+    make_drive(path, 300 * GIB, [(ESP_T, 1, 512, "EFI", "esp:debian"), (LINUX_T, 513, 100_000, "first", "ext4"), (LINUX_T, 100_513, 150_000, "second", "ext4")])
+    fat = f"{path}@@{MIB}"
+    subprocess.run(["mmd", "-i", fat, "::EFI/ubuntu"], check=True, env=ENV)
+    subprocess.run(["mcopy", "-i", fat, str(OTHER_LOADER or __file__), "::EFI/ubuntu/shimx64.efi"], check=True, env=ENV)
+    for folder, at in (("debian", 513 * MIB), ("ubuntu", 100_513 * MIB)):
+        with open(path, "rb") as f:
+            f.seek(at + 1024 + 104)
+            ident = str(uuid.UUID(bytes=f.read(16)))
+        cfg = Path(str(path) + ".cfg")
+        cfg.write_text(f"search.fs_uuid {ident} root\nset prefix=($root)/boot/grub\n")
+        subprocess.run(["mcopy", "-i", fat, str(cfg), f"::EFI/{folder}/grub.cfg"], check=True, env=ENV)
+        cfg.unlink()
+
+
+def no_windows_on(path):
+    """The second drive made plainly a Linux data drive: with an NTFS that can't be read it could be home to the Windows
+    that is deleted, and then, rightly, nothing of Windows is taken away."""
+    with open(path, "r+b") as f:
+        f.seek(411648 * 512 + 3)
+        f.write(bytes(8))
+        f.seek(411648 * 512 + 1080)
+        f.write(b"\x53\xef")
 
 
 def two_linux(a):
     two_linux_drive(a.out / "disk.raw")
-    delete(a, "two-linux", a.out / "disk.raw", [("157 GB", 3)])
+    delete(a, "two-linux", a.out / "disk.raw", [("157 GB", 3)], "other", "debian", "ubuntu")
 
 
 def full(a):
     total = 250 * 1024
     make_drive(a.out / "disk.raw", 250 * GIB, [(ESP_T, 1, 512, "EFI", "esp:fedora"), (LINUX_T, 513, 60_000, "root", "ext4"), (LINUX_T, 60_513, 70_000, "home", "ext4"), (DATA_T, 130_513, 60_000, "data", "ntfs"), (LINUX_T, 190_513, total - 190_514, "more", "ext4")])
-    delete(a, "full", a.out / "disk.raw", [("73 GB", 3), ("Windows files", 4)])
+    delete(a, "full", a.out / "disk.raw", [("73 GB", 3), ("Windows files", 4)], "mac", "fedora")
 
 
 def finish(a, name, result):

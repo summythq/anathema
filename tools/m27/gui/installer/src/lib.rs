@@ -11,6 +11,7 @@ pub mod core;
 pub mod debug;
 pub mod efi;
 pub mod eta;
+pub mod gone;
 pub mod gpt;
 pub mod group;
 pub mod keymap;
