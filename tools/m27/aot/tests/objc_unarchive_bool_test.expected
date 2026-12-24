@@ -1,0 +1,7 @@
+value          ok
+value, size    ok
+values         ok
+array          ok
+struct         ok
+its own        ok
+not a bool     ok

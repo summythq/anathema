@@ -784,6 +784,9 @@ pub fn menu_bar(t: &mut Tree) -> Result<()> {
     // the same wait by another way: Control Center, calaccessd, communicationtrustd, CMFSyncAgent, dasd (see guest/apply.sh)
     t.say("== CMFSyncAgent off: Control Center waits for it");
     t.off(&format!("{LA}/com.apple.cmfsyncagent.plist"))?;
+    // Apple's updates are blocked (above in apply): with softwareupdated off it asked launchd for it twice a second for good
+    t.say("== SoftwareUpdateNotificationManager off for every account");
+    t.off(&format!("{LA}/com.apple.SoftwareUpdateNotificationManager.plist"))?;
     // it needs Apple's repair frameworks, which no x86 cache has, and called a NULL import at every login
     t.say("== mobilerepaird off for every account");
     t.off(&format!("{LA}/com.apple.mobilerepaird.plist"))?;
@@ -839,7 +842,13 @@ pub fn apply(t: &mut Tree, cfg: &Cfg, now: f64) -> Result<()> {
     remove_panic_on_crash(t)?;
     t.say("== fix5/fix68, fix7");
     // the crash reporters (ReportCrash, ReportCrash.Root, osanalyticshelper) used to be in this list: they stay on
-    for j in ["AirPlayXPCHelper", "analyticsd", "audioanalyticsd", "ecosystemanalyticsd", "icloud.searchpartyd", "mobileassetd", "security.cryptexd", "watchdogd", "wifianalyticsd"] {
+    for j in ["AirPlayXPCHelper", "analyticsd", "audioanalyticsd", "ecosystemanalyticsd", "icloud.searchpartyd", "security.cryptexd", "watchdogd", "wifianalyticsd"] {
+        t.off(&ld(&format!("com.apple.{j}.plist")))?;
+    }
+    t.say("== no EndpointSecurity kext: endpointsecurityd and xprotectd only fail to start");
+    // both end when they don't find its driver, and launchd started them again every 30 and 10 seconds for good. On again
+    // once the kext collection has EndpointSecurity.kext
+    for j in ["endpointsecurity.endpointsecurityd", "security.xprotectd"] {
         t.off(&ld(&format!("com.apple.{j}.plist")))?;
     }
     system_fixes(t, cfg.autologin)?;
@@ -1369,11 +1378,14 @@ mod tests {
         t.put(&cmf, b"x", 0o644).unwrap();
         let siri = format!("{LA}/com.apple.siriactionsd.plist");
         t.put(&siri, b"x", 0o644).unwrap();
+        let updates = format!("{LA}/com.apple.SoftwareUpdateNotificationManager.plist");
+        t.put(&updates, b"x", 0o644).unwrap();
         let repair = format!("{LA}/com.apple.mobilerepaird.plist");
         t.put(&repair, b"x", 0o644).unwrap();
         let find_my = format!("{LA}/com.apple.icloud.searchpartyuseragent.plist");
         t.put(&find_my, b"x", 0o644).unwrap();
         menu_bar(&mut t).unwrap();
+        assert!(!t.exists(&updates) && t.exists(&format!("{updates}.off")));
         assert!(!t.exists(&cmf) && t.exists(&format!("{cmf}.off")));
         assert!(!t.exists(&repair) && t.exists(&format!("{repair}.off")));
         assert!(!t.exists(&find_my) && t.exists(&format!("{find_my}.off")));

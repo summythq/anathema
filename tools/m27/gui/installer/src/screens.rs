@@ -245,6 +245,10 @@ impl App {
             }
             (NetPhase::Offline, _) => {
                 match &n.problem {
+                    _ if n.missing_words(false).is_some() => {
+                        let (title, text) = n.missing_words(false).unwrap_or_default();
+                        w::notice(ui, Tone::Warn, title, &text, |_| {});
+                    }
                     Some(p) => {
                         w::notice(ui, Tone::Warn, "Not connected yet.", p, |_| {});
                     }
@@ -270,7 +274,7 @@ impl App {
         };
         w::para(ui, Type::Body, INK2, line);
         // an iPhone on the USB cable that is not sharing yet: it waits for an answer on its own screen
-        if wired.iter().any(|i| i.driver == "ipheth" && !i.carrier) {
+        if n.phase != NetPhase::Offline && wired.iter().any(|i| i.driver == "ipheth" && !i.carrier) {
             w::notice(ui, Tone::Note, "An iPhone is connected by USB.", "Unlock it and tap Trust on its screen, then switch on Personal Hotspot in its Settings. Its connection is used as soon as it shares it.", |_| {});
         }
         if !wired.is_empty() {
@@ -963,7 +967,7 @@ impl App {
             (Some(StageState::Active), _) if st.is_some_and(|s| s.total > 0) => running(&stage_detail(st.unwrap())),
             _ => before.clone(),
         };
-        w::notice_reserved(ui, &line, &[&failed, &done, &before, &running("000.0 GB of 000.0 GB")]);
+        w::notice_reserved(ui, &line, &[&failed, &done, &before, &running(&format!("000.0 GB of 000.0 GB{SEP}000.0 MB/s"))]);
     }
 
     // ---- region ----------------------------------------------------------------------------------------------
@@ -1215,7 +1219,10 @@ impl App {
                 w::text(ui, Type::State, INK, line);
             }
         }
-        let no_net = i.phase == Phase::Running && i.active().is_some_and(|s| s.note == crate::backend::NO_NET);
+        // the connection is seen to be gone long before the download gives up on it
+        let away = self.snap.net.phase != NetPhase::Online && self.snap.media.is_none();
+        let waits = |s: &crate::model::Stage| s.note == crate::backend::NO_NET || (away && s.id == "download");
+        let no_net = i.phase == Phase::Running && (i.active().is_some_and(waits) || i.step_time.as_deref() == Some(crate::backend::STANDS_STILL));
         if i.phase != Phase::Stopped {
             w::progress(ui, Some(i.fraction), failed);
             // Step {n} of {m}  /  {done} of {total}  /  {percent}%: the parts that are not known are left out
@@ -1250,7 +1257,8 @@ impl App {
             w::notice(ui, Tone::Warn, "This PC is running on its battery.", "Plug in the power adapter. If the battery runs out, the installation has to start again.", |_| {});
         }
         if no_net {
-            w::notice(ui, Tone::Note, "Waiting for the internet connection.", "It goes on by itself as soon as the connection is back. Everything done so far is kept.", |_| {});
+            let (title, text) = self.snap.net.missing_words(true).unwrap_or(("Waiting for the internet connection.", "It goes on by itself as soon as the connection is back.".into()));
+            w::notice(ui, Tone::Note, title, &format!("{text} Everything downloaded so far is kept. A cable or Wi-Fi works too."), |_| {});
         }
         if (no_net || (failed && i.failure.as_ref().is_some_and(|f| matches!(f.code.as_str(), "fetch" | "network")))) && w::link(ui, "Network settings").clicked() {
             self.go(Screen::Network);
@@ -1320,6 +1328,10 @@ impl App {
         w::para(ui, Type::Title, INK2, format!("It took {}.{on} Your login on the new system is “{user}”.", spoken_duration(i.elapsed)));
         w::text(ui, Type::SysLabel, MUTED, self.snap.versions.plain_line());
         w::rule(ui);
+        // above the steps: whoever restarts without scrolling down has to have seen it
+        if let Some(t) = i.outcome.as_ref().and_then(|_| locked_windows(&self.snap.disks)) {
+            w::notice(ui, Tone::Note, "", t, |_| {});
+        }
         ui.scope(|ui| {
             ui.spacing_mut().item_spacing.y = S8;
             if i.disk.as_ref().is_some_and(|d| d.bus == Bus::Usb) {
@@ -1447,10 +1459,20 @@ pub fn stage_detail(st: &Stage) -> String {
         "bytes" if st.id == "translate" => format!("{:.0} % of the programs", st.done as f64 * 100.0 / st.total as f64),
         "bytes" => {
             let f = |b: u64| if st.total >= 1_000_000_000 { format!("{:.1} GB", b as f64 / 1e9) } else { format!("{:.0} MB", b as f64 / 1e6) };
-            format!("{} of {}", f(st.done), f(st.total))
+            let speed = st.rate.filter(|_| st.id == "download" && st.state == StageState::Active && st.note.is_empty()).map(|r| format!("{SEP}{}", speed(r))).unwrap_or_default();
+            format!("{} of {}{speed}", f(st.done), f(st.total))
         }
         "binaries" => format!("{} of {} programs", thousands(st.done), thousands(st.total)),
         unit => format!("{} of {} {unit}", thousands(st.done), thousands(st.total)),
+    }
+}
+
+/// How fast it comes, as people read it off a download.
+fn speed(bytes_a_second: f64) -> String {
+    match bytes_a_second / 1e6 {
+        m if m >= 10.0 => format!("{m:.0} MB/s"),
+        m if m >= 0.1 => format!("{m:.1} MB/s"),
+        m => format!("{:.0} KB/s", m * 1e3),
     }
 }
 

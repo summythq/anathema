@@ -526,9 +526,10 @@ pub const EARLY_VM_PATCHES: &[Patch] = &[
     },
 ];
 
-// opt-in (xargs.txt has anxcsrint=1), applied after AMFI_STANDIN_PATCHES since it rewrites its csrctl stub.
-// 27's SecurityAgent accepts any caller when csr_check(CSR_ALLOW_APPLE_INTERNAL) passes, so our ad-hoc
-// loginwindow gets in while SecurityAgent stays Apple-signed, which authd requires.
+// opt-in (boot argument anx_apple_internal=1; the old name anxcsrint=1 is in every installed xargs.txt and does nothing now), applied after AMFI_STANDIN_PATCHES since it rewrites its csrctl stub. Off by
+// default, for tests: it tells every program that this is a Mac inside Apple (os_variant_allows_internal_security_policies),
+// which also sends mobileassetd to servers that only exist there, so no dictionary, voice or other asset ever arrives.
+// It dates from 3 December, when a loginwindow of our own had to get past SecurityAgent's check of its caller.
 pub const CSR_INTERNAL_PATCHES: &[Patch] = &[Patch {
     va: 0xffff_ff80_007c_05db,
     expect: &[0xba, 0x02, 0x00, 0x00, 0x00],
@@ -648,6 +649,24 @@ pub fn patch_xhci_intx(kext_blob: &mut [u8]) -> usize {
         return 1;
     }
     hits.len().max(index_sites.len()).max(2)
+}
+
+/// Leaves `CoreAnalyticsHub` closed when its site matches exactly once in `xkc.bin`; returns the hit count. analyticsd is
+/// off here, so nobody fetches the kernel's events: open, the hub queues them, looks for a client every 500 ms for good and
+/// logs each try, which takes over the kernel log. Closed, it turns events away.
+pub fn patch_analytics_hub(kext_blob: &mut [u8]) -> usize {
+    // end of CoreAnalyticsHub::start in the 27.3 KDK (26C60): movb $1, 0x140(%rbx); leaq (string), %rdi
+    const SIG: [u8; 10] = [0xc6, 0x83, 0x40, 0x01, 0x00, 0x00, 0x01, 0x48, 0x8d, 0x3d];
+    let hits: Vec<usize> = kext_blob
+        .windows(SIG.len())
+        .enumerate()
+        .filter(|(_, w)| *w == SIG)
+        .map(|(i, _)| i)
+        .collect();
+    if hits.len() == 1 {
+        kext_blob[hits[0] + 6] = 0;
+    }
+    hits.len()
 }
 
 /// Patches `tsc_init`'s `mov rcx, [rip + ...]` to `mov ecx, tsc_ratio; nop; nop`.

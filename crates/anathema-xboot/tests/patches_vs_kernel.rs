@@ -268,7 +268,7 @@ fn apply_lists(img: &mut [u8], lists: &[&[Patch]]) -> Vec<String> {
 #[test]
 fn every_patch_applies_in_loader_order() {
     let Some(mut img) = kernel_image() else { return };
-    // kernel with a kext collection (the normal case): NOKEXT_PATCHES not wanted, csr internal wanted (anxcsrint=1)
+    // kernel with a kext collection (the normal case): NOKEXT_PATCHES not wanted, csr internal wanted (anx_apple_internal=1)
     let bad = apply_lists(
         &mut img,
         &[

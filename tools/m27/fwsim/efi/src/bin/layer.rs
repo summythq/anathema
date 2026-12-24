@@ -16,7 +16,7 @@ use fwsim_efi::*;
 use uefi::boot;
 use uefi::prelude::*;
 use uefi::proto::loaded_image::LoadedImage;
-use uefi::runtime::{self, ResetType};
+use uefi::runtime::{self, ResetType, VariableAttributes};
 
 const NETWORK: &str = "UEFI: IP";
 
@@ -120,6 +120,35 @@ mod clock {
     }
 }
 
+/// Says each time a program writes the menu's lasting note, so that realmenu.py can count: the PC keeps it in flash.
+mod writes {
+    use super::*;
+    use core::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+    use uefi::table::system_table_raw;
+    use uefi_raw::table::runtime::RuntimeServices;
+    use uefi_raw::Guid;
+
+    const WATCHED: &uefi::CStr16 = uefi::cstr16!("AnathemaCameBack");
+    static REAL: AtomicUsize = AtomicUsize::new(0);
+    type SetVariable = unsafe extern "efiapi" fn(*const u16, *const Guid, VariableAttributes, usize, *const u8) -> Status;
+
+    unsafe extern "efiapi" fn set_variable(name: *const u16, vendor: *const Guid, a: VariableAttributes, size: usize, data: *const u8) -> Status {
+        if size > 0 && uefi::CStr16::from_ptr(name.cast()) == WATCHED {
+            say!("WRITE {WATCHED}");
+        }
+        let real: SetVariable = core::mem::transmute(REAL.load(Relaxed));
+        real(name, vendor, a, size, data)
+    }
+
+    pub fn install() {
+        unsafe {
+            let rt = system_table_raw().unwrap().as_ref().runtime_services.cast::<RuntimeServices>();
+            REAL.store((*rt).set_variable as usize, Relaxed);
+            (*rt).set_variable = set_variable;
+        }
+    }
+}
+
 struct Pc {
     quirks: Vec<String>,
     d: Drives,
@@ -136,6 +165,7 @@ fn main() -> Status {
     let plan: Vec<char> = args.next().unwrap_or("l").chars().collect();
     let cold = args.next() == Some("cold");
     let mut pc = Pc { quirks, d: Drives::new() };
+    writes::install();
 
     // OVMF's own setup program is not something a board lists between the systems
     for n in entries() {

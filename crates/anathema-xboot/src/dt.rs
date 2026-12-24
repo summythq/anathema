@@ -266,6 +266,13 @@ pub fn usb_map_node(controllers: &[(u32, Vec<MapPort>)]) -> Vec<u8> {
     node(&[("name", b"anathema-usb\0")], &kids)
 }
 
+/// The `anathema-start-drive` node: the NVMe drive AnathemaACPIPlatform calls built-in (see builtin.rs). `pci-path` is
+/// the number of the root bus, then device and function of every bridge on the way and of the drive's controller.
+pub fn start_drive_node(root_bus: u8, hops: &[u8]) -> Vec<u8> {
+    let path = [&[root_bus], hops].concat();
+    node(&[("name", b"anathema-start-drive\0"), ("pci-path", &path)], &[])
+}
+
 /// Sets `/defaults/sleep-disabled = 1` (u32) in a tree from `build_device_tree`, 40 bytes more. IOPMrootDomain reads it
 /// with PE_get_default at boot complete and then refuses idle and demand sleep (kPMConfigPreventSystemSleep). The
 /// kernel's `test_sleep_in_vm` boot argument undoes it. The property goes into the `defaults` node that is there: the

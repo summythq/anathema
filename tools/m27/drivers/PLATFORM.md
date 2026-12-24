@@ -97,6 +97,7 @@ rights. Everything else faults as before.
   that left the stack 8 bytes off: those are logged apart ("stack off by 8, likely a translator bug", with image and offset).
   Test runs should use 2, so that such bugs still crash.
 - Not covered: VEX forms (`vmovaps`), `fxsave`, `cmpxchg16b`, MMX destinations, `fs:`/`gs:` operands.
+  Nor instructions that cpuid does not list although the processor has them (a hypervisor can hide GFNI, for example): a stub must never fault in the kernel.
 - What a program can do with it: nothing it could not do by itself. The instruction is read once into the kernel's own copy and only that copy is
   decoded, so another thread that rewrites it changes nothing half-way. Memory is reached with `copyin`/`copyout` only: kernel, unmapped and read-only
   addresses are refused and the program gets the fault it got before. The arithmetic is a fixed stub per instruction, chosen by CPUID, with
@@ -106,6 +107,8 @@ rights. Everything else faults as before.
 - Tests: `ssealign/tests/run.sh` (x86_64 Linux) compares every instruction with the processor, runs the kernel side against hostile programs in a made-up
   address space, takes each guard out once and expects a test to fail (`mutate.py`), and fuzzes the decoder. `cpu_test.c` and `in_macos.c` do the
   same against the running kernel.
+  `tests/encodings.h` lists every legacy encoding with 16 bytes or more in memory from Intel's and AMD's manuals: ours, left alone, good for any address. The decoder is
+  held against it on every processor; an encoding that a newer processor adds is printed as `NEW:` and fails nothing.
 
 ## Laptops
 

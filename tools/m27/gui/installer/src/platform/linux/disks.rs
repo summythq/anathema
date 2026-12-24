@@ -183,6 +183,9 @@ pub fn probe(f: &File, off: u64) -> (String, String) {
     if at(3, b"-FVE-FS-") {
         return fs("BitLocker", String::new());
     }
+    if at(3, b"ReFS\0\0\0\0") {
+        return fs("ReFS", String::new());
+    }
     if at(3, b"EXFAT   ") {
         return fs("exFAT", String::new());
     }
@@ -687,6 +690,7 @@ mod tests {
         let cases: Vec<(&str, Box<dyn FnOnce(&mut Vec<u8>)>)> = vec![
             ("NTFS", Box::new(|b| b[3..11].copy_from_slice(b"NTFS    "))),
             ("BitLocker", Box::new(|b| b[3..11].copy_from_slice(b"-FVE-FS-"))),
+            ("ReFS", Box::new(|b| b[3..11].copy_from_slice(b"ReFS\0\0\0\0"))),
             ("APFS", Box::new(|b| b[32..36].copy_from_slice(b"NXSB"))),
             ("ext4", Box::new(|b| {
                 b[1080..1082].copy_from_slice(&0xEF53u16.to_le_bytes());

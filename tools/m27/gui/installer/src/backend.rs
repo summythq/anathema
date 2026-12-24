@@ -34,6 +34,8 @@ pub enum Cmd {
     OtherLook(Disk, Place),
     /// which system should start when the PC is turned on
     StartChoice(Start),
+    /// which of several systems the person uses: for the drive list (a place) or for changing it later
+    OtherPick(Disk, Option<Place>, usize),
     /// restart, with macOS asked for this once
     StartMacos(Disk),
     InstallAccount(Account),
@@ -275,6 +277,7 @@ fn run(sh: &Arc<Shared>, cmd: Cmd) {
         Cmd::EraseUnfinished(disk) => guarded(&sh.busy_install, || erase_unfinished(sh, disk)),
         Cmd::BootPlan(disk) => guarded(&sh.busy_install, || {
             sh.set(|s| s.boot_move = BootMove::Looking);
+            sh.platform.pick_other(None);
             let r = sh.platform.boot_move_plan(&disk);
             if let Err(e) = &r {
                 sh.log("warn", format!("put my other system first: {e}"));
@@ -297,7 +300,22 @@ fn run(sh: &Arc<Shared>, cmd: Cmd) {
                 s.boot_move = r.map(BootMove::Done).unwrap_or_else(BootMove::Failed);
             });
         }),
+        Cmd::OtherPick(disk, place, index) => {
+            sh.platform.pick_other(Some(index));
+            sh.log("info", format!("which system this PC uses was chosen: number {}", index + 1));
+            match place {
+                Some(place) => {
+                    let found = sh.platform.other_system(&disk, &place);
+                    sh.set(|s| s.other = found);
+                }
+                None => {
+                    let r = sh.platform.boot_move_plan(&disk);
+                    sh.set(|s| s.boot_move = r.map(BootMove::Plan).unwrap_or_else(BootMove::Failed));
+                }
+            }
+        }
         Cmd::OtherLook(disk, place) => {
+            sh.platform.pick_other(None);
             sh.set(|s| s.other = OtherSystem::Looking);
             let found = sh.platform.other_system(&disk, &place);
             sh.log("info", format!("other systems: {found:?}"));
@@ -370,7 +388,7 @@ fn refresh_ifaces(sh: &Shared) -> Vec<Iface> {
     let ifs = sh.platform.ifaces();
     let changed = {
         let s = sh.state.lock().unwrap();
-        s.net.ifaces.len() != ifs.len() || s.net.ifaces.iter().zip(&ifs).any(|(a, b)| a.name != b.name || a.carrier != b.carrier)
+        s.net.ifaces.len() != ifs.len() || s.net.ifaces.iter().zip(&ifs).any(|(a, b)| a.name != b.name || a.carrier != b.carrier || a.index != b.index)
     };
     if changed {
         let i2 = ifs.clone();
@@ -386,6 +404,7 @@ fn offline(sh: &Shared, problem: Option<String>) {
     sh.set(|s| {
         s.net.phase = NetPhase::Offline;
         s.net.active = None;
+        s.net.lost = None;
         s.net.apple = Reach::Unknown;
         s.net.problem = problem;
     });
@@ -395,13 +414,25 @@ fn online(sh: &Arc<Shared>, iface: &str, ip: Ipv4, manual: bool) {
     sh.log("info", format!("network: {iface} is up at {} (router {}, DNS {}){}", ip.address, ip.gateway, ip.dns, if manual { ", set by hand" } else { "" }));
     // one connection at a time: whatever was used before lets go of its address, and whatever is still being asked for
     // one stops, or its late answer would take over
-    for i in sh.platform.ifaces().iter().filter(|i| i.name != iface) {
+    let ifaces = sh.platform.ifaces();
+    for i in ifaces.iter().filter(|i| i.name != iface) {
         sh.platform.release(&i.name);
     }
+    let used = ifaces.iter().find(|i| i.name == iface);
+    let index = used.map_or(0, |i| i.index);
+    let via = used.map(|i| match i.kind {
+        IfKind::Wired => Lost::Cable,
+        IfKind::Wifi => Lost::Wifi(sh.state.lock().unwrap().net.wifi.connected.clone()),
+        IfKind::Tether if i.driver == "ipheth" => Lost::Iphone,
+        IfKind::Tether => Lost::Phone,
+    });
     sh.net_tried.lock().unwrap().clear();
     sh.set(|s| {
         s.net.phase = NetPhase::Online;
         s.net.active = Some(iface.to_string());
+        s.net.active_index = index;
+        s.net.via = via;
+        s.net.lost = None;
         s.net.ip = ip;
         s.net.manual = manual;
         s.net.problem = None;
@@ -716,13 +747,33 @@ fn kernel_watch(sh: &Arc<Shared>) {
 /// Follows cables being plugged in and pulled out and a Wi-Fi network going and coming back, so the user never has to
 /// press "try again" for that. A router that restarts brings the link back long before it hands out addresses: after the
 /// one attempt somebody waits for, the question stays open, and an answer that comes later is taken then.
+/// True the first time an interface (by the kernel's number, so a phone plugged in again counts anew) is seen.
+fn first_sight(seen: &mut std::collections::HashSet<u32>, i: &Iface) -> bool {
+    seen.insert(i.index)
+}
+
 fn net_watch(sh: &Arc<Shared>) {
     // settings by hand are used again when their link comes back
     let mut by_hand: Option<(String, Ipv4)> = None;
+    let mut seen: std::collections::HashSet<u32> = Default::default();
     loop {
         std::thread::sleep(Duration::from_secs(2));
+        // An adapter or a phone that was plugged in just now is switched off, and one that is off shows no link. (Before
+        // this, a phone that was unplugged and plugged in again was never seen again.) An iPhone's is told to ask the
+        // phone for one only while it is on.
+        for i in refresh_ifaces(sh).iter().filter(|i| i.kind != IfKind::Wifi && !i.up) {
+            // an interface that stays down is switched on at every look, but it appeared once
+            if first_sight(&mut seen, i) {
+                sh.log("info", format!("network: {} appeared ({})", i.name, i.driver));
+            }
+            sh.platform.link_up(&i.name);
+        }
         let ifs = refresh_ifaces(sh);
-        let (phase, active, ip, manual, wifi_known) = { let s = sh.state.lock().unwrap(); (s.net.phase.clone(), s.net.active.clone(), s.net.ip.clone(), s.net.manual, s.net.wifi.iface.is_some()) };
+        let (phase, active, index, ip, manual, wifi_known, had_phone) = { let s = sh.state.lock().unwrap(); (s.net.phase.clone(), s.net.active.clone(), s.net.active_index, s.net.ip.clone(), s.net.manual, s.net.wifi.iface.is_some(), s.net.phone) };
+        let phone = sh.platform.phone();
+        if phone != had_phone {
+            sh.set(|s| s.net.phone = phone);
+        }
         // a Wi-Fi adapter that appears later (a USB one plugged in, a driver that took its time) is scanned at once
         if phase == NetPhase::Offline && !wifi_known && ifs.iter().any(|i| i.kind == IfKind::Wifi) {
             sh.log("info", "network: a Wi-Fi adapter appeared");
@@ -752,9 +803,15 @@ fn net_watch(sh: &Arc<Shared>) {
                 if let Some(a) = &active {
                     by_hand = manual.then(|| (a.clone(), ip));
                 }
-                let gone = active.as_ref().is_some_and(|a| !linked(a));
-                if gone && !sh.busy_net.load(Ordering::SeqCst) {
+                // unplugged and plugged in again between two looks, it has the same name and is another interface
+                let same = active.as_ref().and_then(|a| ifs.iter().find(|i| &i.name == a)).filter(|i| i.index == index);
+                if same.is_none_or(|i| !i.carrier) && active.is_some() && !sh.busy_net.load(Ordering::SeqCst) {
+                    if let Some(a) = active.as_ref().filter(|_| same.is_none()) {
+                        // what still asks for an address there would take the connection over if the name came back
+                        sh.platform.release(a);
+                    }
                     offline(sh, Some("The network connection was lost.".into()));
+                    sh.set(|s| s.net.lost = s.net.via.clone());
                 }
             }
             _ => {}
@@ -1071,6 +1128,8 @@ const ASK_AGAIN: Duration = Duration::from_secs(30);
 const GIVE_UP: Duration = Duration::from_secs(600);
 /// `Stage::note` while a stage waits for the internet connection.
 pub const NO_NET: &str = "waiting for the internet connection";
+/// `Install::step_time` while a download has not moved for half a minute.
+pub const STANDS_STILL: &str = "Waiting for the download. The time will show when it moves again.";
 
 impl Run<'_> {
     /// `core`, and when it ends because the network went away, again as soon as that is back. The core keeps what it
@@ -1537,7 +1596,7 @@ fn ticker(run: &Run, done: &AtomicBool) {
                     eta::StepTime::Unknown => None,
                     eta::StepTime::Left(words) => Some(format!("{} left in this step", words)),
                     eta::StepTime::Waiting if copying => Some("Waiting for the USB drive. The time will show when it moves again.".into()),
-                    eta::StepTime::Waiting => Some("Waiting for the download. The time will show when it moves again.".into()),
+                    eta::StepTime::Waiting => Some(STANDS_STILL.into()),
                 }
             });
             let (left, rough, fraction) = est.update(&mut i.stages, now);
@@ -1562,7 +1621,17 @@ fn ticker(run: &Run, done: &AtomicBool) {
 
 #[cfg(test)]
 mod tests {
-    use super::most_likely_stops;
+    use super::{first_sight, most_likely_stops};
+
+    #[test]
+    fn an_interface_that_stays_down_appears_once() {
+        use crate::model::{Iface, IfKind};
+        let mut seen = Default::default();
+        let mk = |index| Iface { name: "usb0".into(), kind: IfKind::Wired, carrier: false, driver: "x".into(), up: false, index };
+        assert!(first_sight(&mut seen, &mk(7)));
+        assert!(!first_sight(&mut seen, &mk(7)), "the second look two seconds later");
+        assert!(first_sight(&mut seen, &mk(9)), "plugged in again: another interface under the same name");
+    }
 
     #[test]
     fn low_power_and_12th_to_14th_generation_processors_get_the_warning() {

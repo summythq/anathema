@@ -103,8 +103,8 @@ fn applies_like_apply_sh() {
     put(&tree, "System/Library/dyld/dyld_shared_cache_x86_64", b"stock cache");
     put(&tree, "System/Library/dyld/dyld_shared_cache_x86_64.03", b"stock cache");
     fs::create_dir_all(tree.join("Library")).unwrap();
-    let off = ["PerfPowerServices", "centaurid", "corerepaird", "iomfb_bics_daemon", "iomfb_fdr_loader", "appleh13camerad", "peakpowermanagerd"];
-    for j in off.iter().chain(&["ReportCrash.Root", "osanalytics.osanalyticshelper"]) {
+    let off = ["PerfPowerServices", "centaurid", "corerepaird", "iomfb_bics_daemon", "iomfb_fdr_loader", "appleh13camerad", "peakpowermanagerd", "endpointsecurity.endpointsecurityd", "security.xprotectd"];
+    for j in off.iter().chain(&["ReportCrash.Root", "osanalytics.osanalyticshelper", "mobileassetd"]) {
         put(&tree, &format!("{ld}/com.apple.{j}.plist"), &bin(&dict(vec![("Label", Value::String(j.to_string()))])));
     }
     put(&tree, "System/Library/LaunchAgents/com.apple.ReportCrash.plist", b"x");
@@ -197,6 +197,8 @@ fn applies_like_apply_sh() {
     }
     assert!(tree.join(format!("{ld}/com.apple.ReportCrash.Root.plist")).exists());
     assert!(tree.join(format!("{ld}/com.apple.osanalytics.osanalyticshelper.plist")).exists());
+    // dictionaries, voices, Siri's and the trust store's updates come through it
+    assert!(tree.join(format!("{ld}/com.apple.mobileassetd.plist")).exists());
     assert!(tree.join("System/Library/LaunchAgents/com.apple.ReportCrash.plist").exists());
     // left on, it stops the menu bar clock
     assert!(tree.join("System/Library/LaunchAgents/com.apple.cmfsyncagent.plist.off").exists());

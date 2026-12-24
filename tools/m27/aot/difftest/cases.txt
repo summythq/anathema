@@ -39,6 +39,7 @@
 ../tests/objc_msgsend_pointer_test.m flags="-O1 -framework Foundation -framework AppKit"
 ../tests/objc_packed_test.m flags="-O2 -framework Foundation -framework AppKit" lib=objc_packed_lib.m:libpk.dylib
 ../tests/objc_super_test.m flags="-O1 -framework AppKit"
+../tests/objc_unarchive_bool_test.m flags="-O1 -fobjc-arc -framework Foundation"
 ../tests/regarg_test.m flags="-O2 -fno-objc-arc -framework Foundation"
 ../tests/variadic_gen_test.m flags="-O2 -fobjc-arc -framework AppKit -framework SystemConfiguration"
 ../tests/variadic_long_test.m flags="-O2 -fobjc-arc -framework Foundation"

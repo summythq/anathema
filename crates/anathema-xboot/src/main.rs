@@ -53,7 +53,7 @@ mod uefi_app {
     };
     use core::fmt::Write;
     use anathema_xboot::patches::{
-        apply_dyn_patch_in_buf, apply_patch_in_buf, cpuid_family_model, intel_needs_cpuid_spoof, amd_topology, amd_topology_patches, AmdTopology, build_amd_cpuid_spoof_cave, patch_jmp_rel32, patch_pci_10bit_tags, patch_xhci_intx,
+        apply_dyn_patch_in_buf, apply_patch_in_buf, cpuid_family_model, intel_needs_cpuid_spoof, amd_topology, amd_topology_patches, AmdTopology, build_amd_cpuid_spoof_cave, patch_analytics_hub, patch_jmp_rel32, patch_pci_10bit_tags, patch_xhci_intx,
         commpage_enter_blob_fits, loadkexts_blob_fits, patch_tsc_ratio_site,
         relocate_marker_cave_in_place, relocate_placeholder, COMMPAGE_ENTER_PLACEHOLDER,
         LOADKEXTS_PLACEHOLDER, MARKER_CAVE_MAX, Patch, PatchOutcome, AMD_BACK_PA, AMD_CAVE_PA, AMD_PATCHES,
@@ -1136,6 +1136,39 @@ mod uefi_app {
             }
         }
         None
+    }
+
+    /// The device tree node of the drive the loader was started from, if macOS should call it built-in; else why not.
+    fn builtin_drive(args: &str) -> Result<Vec<u8>, &'static str> {
+        use anathema_xboot::builtin;
+        use uefi::proto::media::block::BlockIO;
+        if !builtin::wanted(args) {
+            return Err("anxinternal=0 is set");
+        }
+        let own = protocol::<uefi::proto::loaded_image::LoadedImage>(boot::image_handle()).and_then(|i| i.device());
+        let own = own.map(path_bytes).unwrap_or_default();
+        let drive = twin::drive_path(&own).0;
+        let mut parts = Vec::new();
+        for h in boot::find_handles::<BlockIO>().unwrap_or_default() {
+            let path = path_bytes(h);
+            // only its own drive is read
+            if let Some(io) = protocol::<BlockIO>(h).filter(|io| twin::drive_path(&path).0 == drive && io.media().is_media_present()) {
+                let apfs = twin::identify("start drive", &mut Partition(io), &mut String::new()).is_some();
+                parts.push((path, apfs));
+            }
+        }
+        let pci = boot::find_handles::<PciIoLocation>().unwrap_or_default();
+        let function = |path: &[u8]| protocol::<PciIoLocation>(*pci.iter().find(|&&h| path_bytes(h) == path)?);
+        let place = builtin::choose(&own, &parts, |bridge| {
+            let mut pio = function(bridge)?;
+            let me: *mut PciIoLocation = &mut *pio;
+            builtin::port(|offset| {
+                let mut v = 0u32;
+                unsafe { ((*me).pci_read)(me, 2, offset as u32, 1, &mut v) }.is_success().then_some(v)
+            })
+        })?;
+        let (root_bus, ..) = function(&place.first).and_then(|mut f| pci_location(&mut f)).ok_or("its PCI address is unknown")?;
+        Ok(anathema_xboot::dt::start_drive_node(root_bus, &place.hops))
     }
 
     // the machine's uuid (IOPlatformUUID): the board's, else one made once and kept in NVRAM. It used to be random at
@@ -2288,7 +2321,7 @@ mod uefi_app {
             }
             None => args,
         };
-        let want_csr_internal = args.split_whitespace().any(|a| a == "anxcsrint=1");
+        let want_csr_internal = args.split_whitespace().any(|a| a == "anx_apple_internal=1");
         // \anathema\xwatchdog: panic this many seconds after the kernel starts, for runs that stall without one
         // \anathema\xwatchdog-try: the same, but only on a test boot, so an unattended test that hangs still ends in a
         // panic, a report and a reset back to the stable files. Both need \anathema\xreport (the log area hooks).
@@ -2406,6 +2439,10 @@ mod uefi_app {
             } else {
                 let _ = writeln!(kext_note, "amd: pci 10-bit tag site found {} times, not patched", hits);
             }
+        }
+        let hits = patch_analytics_hub(&mut kext_blob);
+        if hits != 1 {
+            println!("analytics hub site found {} times, not patched: it will fill the kernel log", hits);
         }
         // xhcis with a single interrupt vector only signal interrupter 0, where apple's driver expects transfer
         // events on interrupters 1-7: make the driver use the INTx pin, which ORs all interrupters
@@ -2819,6 +2856,15 @@ mod uefi_app {
         });
         println!("{}", sleep_note.trim_end());
         let mut dt = dt;
+        let drive_note = match builtin_drive(&args) {
+            Ok(node) => {
+                anathema_xboot::dt::add_child(&mut dt, node);
+                String::from("start drive: built-in for macOS\n")
+            }
+            Err(why) => alloc::format!("start drive: left as macOS sees it, {why}\n"),
+        };
+        print!("{}", drive_note);
+        com1(&drive_note);
         if force_nosleep {
             anathema_xboot::dt::add_sleep_disabled(&mut dt);
         }
@@ -3165,6 +3211,7 @@ mod uefi_app {
         }
         hw.push_str(&kext_note);
         hw.push_str(&sleep_note);
+        hw.push_str(&drive_note);
         hw.push_str(&s3_note);
         if let Ok(mm) = boot::memory_map(MemoryType::LOADER_DATA) {
             hw.push_str(&alloc::format!("memory map entries: {}\n", mm.entries().count()));

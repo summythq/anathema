@@ -47,13 +47,13 @@ public static class CmdQuote
     }
 
     /// <summary>
-    /// The parameters for <c>cmd.exe</c>: <c>/c ""exe" arg arg &gt; "out""</c>. The outer pair of quotes is the one
+    /// The parameters for <c>cmd.exe</c>: <c>/d /c ""exe" arg arg &gt; "out""</c>. <c>/d</c>: without the commands the registry may hold for every start of cmd. The outer pair of quotes is the one
     /// cmd removes, so the inner quoting survives.
     /// </summary>
     public static string CmdParameters(string exe, IEnumerable<string> args, string outputFile)
     {
         var sb = new StringBuilder();
-        sb.Append("/c \"");
+        sb.Append("/d /c \"");
         sb.Append(Arg(exe));
         foreach (var a in args)
         {

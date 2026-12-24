@@ -2,18 +2,42 @@ use crate::readat::ReadAt;
 use anyhow::{bail, ensure, Context, Result};
 use reqwest::blocking::{Client, Response};
 use reqwest::{header, StatusCode};
-use std::io;
+use std::io::{self, Read as _};
 use std::sync::Mutex;
 use std::time::Duration;
 
 const ATTEMPTS: u32 = 6;
 
+/// How long an answer may stand still. When a network goes away with its adapter (a phone that is unplugged), nothing
+/// ever tells the connections that were open on it, and they would wait for as long as they are let.
+const SILENCE: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 30 });
+
+/// The time limit holds for the wait for an answer and for each read of one ([`body`]), not for a whole download: a slow
+/// line that moves is left alone.
 pub fn client() -> Result<Client> {
     Ok(Client::builder()
         .connect_timeout(Duration::from_secs(20))
-        .timeout(Duration::from_secs(600))
+        .timeout(SILENCE)
         .user_agent("anathema-media/0.1")
         .build()?)
+}
+
+/// The body of an answer, piece by piece. `seen` is told of every piece as it arrives.
+fn body(mut r: Response, seen: &mut dyn FnMut(usize)) -> Result<Vec<u8>> {
+    let mut out = Vec::with_capacity(r.content_length().unwrap_or(0).min(64 << 20) as usize);
+    let mut buf = vec![0u8; 64 << 10];
+    loop {
+        match r.read(&mut buf) {
+            Ok(0) => return Ok(out),
+            Ok(n) => {
+                out.extend_from_slice(&buf[..n]);
+                seen(n);
+            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            // reqwest hides its own error inside: what failed here is always the network
+            Err(e) => return Err(e).context(Unanswered("the answer broke off".into())),
+        }
+    }
 }
 
 pub fn get_bytes(client: &Client, url: &str) -> Result<Vec<u8>> {
@@ -22,8 +46,8 @@ pub fn get_bytes(client: &Client, url: &str) -> Result<Vec<u8>> {
         if attempt > 0 {
             std::thread::sleep(Duration::from_secs((1u64 << attempt).min(20)));
         }
-        match client.get(url).send().and_then(|r| r.error_for_status()).and_then(|r| r.bytes()) {
-            Ok(b) => return Ok(b.to_vec()),
+        match client.get(url).send().and_then(|r| r.error_for_status()).map_err(Into::into).and_then(|r| body(r, &mut |_| {})) {
+            Ok(b) => return Ok(b),
             Err(e) => last = Some(e),
         }
     }
@@ -98,7 +122,7 @@ impl std::error::Error for Changed {}
 /// One attempt at bytes `start..=end`. Apple's CDN ignores If-Range (a changed file would come back as a 206 of
 /// the new bytes) but honours If-Match with a 412, so the ETag is pinned with If-Match. It also answers a
 /// multi-range request with the first range only, so every 206 must carry exactly the Content-Range asked for.
-fn try_range(client: &Client, url: &str, start: u64, end: u64, etag: Option<&str>) -> Result<Vec<u8>> {
+fn try_range(client: &Client, url: &str, start: u64, end: u64, etag: Option<&str>, seen: &mut dyn FnMut(usize)) -> Result<Vec<u8>> {
     let mut req = client
         .get(url)
         .header(header::ACCEPT_ENCODING, "identity")
@@ -122,19 +146,32 @@ fn try_range(client: &Client, url: &str, start: u64, end: u64, etag: Option<&str
             return Err(Changed(url.split('?').next().unwrap_or(url).to_string()).into());
         }
     }
-    let b = r.bytes()?;
+    let b = body(r, seen)?;
     ensure!(b.len() as u64 == end - start + 1, "short range {} of {}", b.len(), end - start + 1);
-    Ok(b.to_vec())
+    Ok(b)
 }
 
 /// Bytes `start..=end`, retried up to six times; a changed file ([`Changed`]) is not retried.
 pub fn fetch_range(client: &Client, url: &str, start: u64, end: u64, etag: Option<&str>) -> Result<Vec<u8>> {
+    fetch_range_seen(client, url, start, end, etag, &|_| {})
+}
+
+/// [`fetch_range`], telling `seen` how many bytes arrived, as they do; those of an attempt that failed are taken back.
+fn fetch_range_seen(client: &Client, url: &str, start: u64, end: u64, etag: Option<&str>, seen: &dyn Fn(i64)) -> Result<Vec<u8>> {
     let mut last = None;
     for attempt in 0..ATTEMPTS {
         if attempt > 0 {
             backoff(attempt);
         }
-        match try_range(client, url, start, end, etag) {
+        let mut came = 0;
+        let r = try_range(client, url, start, end, etag, &mut |n| {
+            came += n as i64;
+            seen(n as i64);
+        });
+        if r.is_err() {
+            seen(-came);
+        }
+        match r {
             Ok(v) => return Ok(v),
             Err(e) if e.is::<Changed>() => return Err(e),
             Err(e) => last = Some(e),
@@ -148,11 +185,22 @@ pub const RETRY_BLOCK: u64 = 4 << 20;
 
 /// Bytes `start..=end` as requests of at most [`RETRY_BLOCK`], each retried on its own.
 pub fn fetch_blocks(client: &Client, url: &str, start: u64, end: u64, etag: Option<&str>) -> Result<Vec<u8>> {
+    fetch_blocks_seen(client, url, start, end, etag, &|_| {})
+}
+
+/// [`fetch_blocks`], telling `seen` how many bytes arrived, as they do. After an error all of them are taken back.
+pub fn fetch_blocks_seen(client: &Client, url: &str, start: u64, end: u64, etag: Option<&str>, seen: &dyn Fn(i64)) -> Result<Vec<u8>> {
     let mut out = Vec::with_capacity((end - start + 1) as usize);
     let mut at = start;
     while at <= end {
         let stop = (at + RETRY_BLOCK - 1).min(end);
-        out.extend(fetch_range(client, url, at, stop, etag)?);
+        match fetch_range_seen(client, url, at, stop, etag, seen) {
+            Ok(v) => out.extend(v),
+            Err(e) => {
+                seen(-(out.len() as i64));
+                return Err(e);
+            }
+        }
         at = stop + 1;
     }
     Ok(out)
@@ -289,7 +337,7 @@ impl ReadAt for Remote {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::{Read as _, Write as _};
+    use std::io::Write as _;
     use std::sync::Arc;
 
     #[test]
@@ -362,6 +410,39 @@ mod tests {
         let r = Remote::open(c, &url).unwrap();
         assert_eq!(r.len(), d.len() as u64);
         assert_eq!(r.read_vec(50_000, 3000).unwrap(), &d[50_000..53_000]);
+    }
+
+    /// A network adapter that is pulled out leaves its connections open and silent. (They were waited for ten minutes.)
+    #[test]
+    fn a_silent_answer_is_given_up_and_asked_for_again_and_a_slow_one_is_not() {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/f", l.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let mut open = vec![];
+            for (n, c) in l.incoming().enumerate() {
+                let mut c = c.unwrap();
+                let mut b = [0u8; 4096];
+                let _ = c.read(&mut b);
+                let _ = c.write_all(b"HTTP/1.1 206 Partial Content\r\ncontent-range: bytes 0-9/10\r\ncontent-length: 10\r\n\r\nabcd");
+                if n > 0 {
+                    // slower altogether than the longest silence, but never silent for that long
+                    for p in [&b"ef"[..], b"gh", b"ij"] {
+                        std::thread::sleep(SILENCE / 2);
+                        let _ = c.write_all(p);
+                    }
+                }
+                open.push(c);
+            }
+        });
+        let t = std::time::Instant::now();
+        let (now, most) = (std::cell::Cell::new(0i64), std::cell::Cell::new(0i64));
+        let got = fetch_blocks_seen(&client().unwrap(), &url, 0, 9, None, &|n| {
+            now.set(now.get() + n);
+            most.set(most.get().max(now.get()));
+        });
+        assert_eq!(got.unwrap(), b"abcdefghij");
+        assert_eq!((now.get(), most.get()), (10, 10), "what the broken attempt brought is not counted twice");
+        assert!(t.elapsed() < SILENCE * 4, "{:?}", t.elapsed());
     }
 
     #[test]

@@ -6,7 +6,7 @@
 #   XKC         the kext collection from kcbuild.py (an empty file boots, but the kernel then panics in
 #               generatePlatformUUID: g_crypto_funcs is only set once the corecrypto kext has started)
 #   XCP*, XMARK crates/anathema-setup/assets/xcp*.bin and tools/m27/debian/xmark-273.bin
-#   XARGS_FILE  optional, becomes /anathema/xargs.txt (e.g. add anxcsrint=1)
+#   XARGS_FILE  optional, becomes /anathema/xargs.txt (e.g. add serial=3)
 # 27.3 smoke test: mkesp_mac.sh /tmp/s.img ... && WAIT=150 tools/qemu/xrun_esp.sh /tmp/s.img   (QCPU=EPYC-Rome for the AMD patch set)
 set -e
 OUT=$1; shift

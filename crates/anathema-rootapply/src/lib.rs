@@ -578,11 +578,16 @@ impl Applier {
             "com.apple.audioanalyticsd",
             "com.apple.ecosystemanalyticsd",
             "com.apple.icloud.searchpartyd",
-            "com.apple.mobileassetd",
             "com.apple.security.cryptexd",
             "com.apple.watchdogd",
             "com.apple.wifianalyticsd",
         ] {
+            self.off(&format!("{ld}/{j}.plist"))?;
+        }
+
+        // both end when they don't find its driver, and launchd started them again every 30 and 10 seconds for good
+        say("== no EndpointSecurity kext: endpointsecurityd and xprotectd only fail to start");
+        for j in ["com.apple.endpointsecurity.endpointsecurityd", "com.apple.security.xprotectd"] {
             self.off(&format!("{ld}/{j}.plist"))?;
         }
 

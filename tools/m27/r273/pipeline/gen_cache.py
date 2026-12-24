@@ -42,6 +42,7 @@ DISPATCH = '/usr/lib/system/libdispatch.dylib'
 OBJC = '/usr/lib/libobjc.A.dylib'
 SPD = '/System/Library/PrivateFrameworks/SpotlightDaemon.framework/Versions/A/SpotlightDaemon'
 DISPLAY_STATE = '__ZL32get_current_display_system_statev'
+SW_CAPTURE = '__ZN12CompositorSW20CreateCaptureSurfaceE6CGRectjj13WSPixelFormatfbP12CGColorSpacejy'
 EXF = '/System/Library/Frameworks/ExtensionFoundation.framework/Versions/A/ExtensionFoundation'
 PKIT = '/System/Library/PrivateFrameworks/PlugInKit.framework/Versions/A/PlugInKit'
 ASI = '/System/Library/PrivateFrameworks/AppleSystemInfo.framework/Versions/A/AppleSystemInfo'
@@ -63,6 +64,15 @@ PATCHES = [
     (TCC, '_TCCAccessLaunchDisclosurePromptIfNeeded', 0x0, '554889e5', 'c34889e5', 'fix273o TCCAccessLaunchDisclosurePromptIfNeeded -> ret'),
     (XPC, '__xpc_objc_main', 0xe0, '85c07510', '85c0eb10', 'fix273y libxpc _xpc_objc_main sandbox_check trap skipped'),
     (SL, '__XSecureCursorPositionTakeAssertion', 0x5e, '84c0742e', '84c0eb2e', 'fix273cs SkyLight XSecureCursorPositionTakeAssertion always refused (a UserNotificationCenter alert took it and then every app activation was denied)'),
+    # Without a graphics driver the window server copies the screen by processor. A capture that asks for extended range
+    # (Digital Color Meter always does) gets WSPixelFormat 7, half float, which that code cannot draw into:
+    # WSCompositeDestinationCreateWithIOSurface aborted the window server and the person was back at the login window.
+    # Here the software surface is made 4 (BGRA8) instead. The same 30 bytes set the same arguments as before, with one
+    # store shorter, to make room. The second patch gives the IOSurface the format the surface remembers.
+    (SL, SW_CAPTURE, 0x4e, '31c04889442428c7442420000000004889df4489f64589fe4489ea4489f9',
+     '31c04889442428894424204889df4489f64489ea4489f980f9077502b104',
+     'fix273hf SkyLight software screen capture has no half float: ask for BGRA8'),
+    (SL, SW_CAPTURE, 0xd0, '4489f2', '8b5350', 'fix273hf SkyLight software capture IOSurface takes the format the surface holds'),
     # x86_64 CoreSpotlight has no -[CSSearchQueryContext compiledRankingFactsConfiguration] (arm64 does): skip the one send
     (SPD, '-[SPCoreSpotlightTask _makeSIQueryWithQueryString:queryContext:]', 0x147f, '41ffd748898370010000',
      '31c09048898370010000', 'fix273sq SpotlightDaemon unimplemented compiledRankingFactsConfiguration send -> nil'),

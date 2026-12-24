@@ -106,8 +106,12 @@ say "removed _PanicOnCrash from $n plists"
 
 say "== fix5/fix68: daemons that crash in QEMU (the crash reporters stay on, as in m27_apply.rs)"
 for j in com.apple.AirPlayXPCHelper com.apple.analyticsd com.apple.audioanalyticsd \
-	com.apple.ecosystemanalyticsd com.apple.icloud.searchpartyd com.apple.mobileassetd \
+	com.apple.ecosystemanalyticsd com.apple.icloud.searchpartyd \
 	com.apple.security.cryptexd com.apple.watchdogd com.apple.wifianalyticsd; do off $LD/$j.plist; done
+
+# both end when they don't find its driver, and launchd started them again every 30 and 10 seconds for good
+say "== no EndpointSecurity kext: endpointsecurityd and xprotectd only fail to start"
+for j in com.apple.endpointsecurity.endpointsecurityd com.apple.security.xprotectd; do off $LD/$j.plist; done
 
 # m27_apply.rs system_fixes: what makes the desktop work without hand fixes
 H=$MP/System/Library/Audio/Plug-Ins/HAL/MacAudio.driver

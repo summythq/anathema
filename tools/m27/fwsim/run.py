@@ -111,9 +111,9 @@ LAYOUTS = ["one", "two", "two-ours-first"]
 
 SECTOR, MIB = 512, 2048
 ESP_TYPE = uuid.UUID("c12a7328-f81f-11d2-ba4b-00a0c93ec93b").bytes_le
-FIRST = {"other": 1 * MIB, "ours": 10 * MIB, "tahoe": 10 * MIB}
+FIRST = {"other": 1 * MIB, "stale": 1 * MIB, "ours": 10 * MIB, "tahoe": 10 * MIB}
 SIZE = 8 * MIB
-GUID = {"other": uuid.UUID(int=0x11111111111141118111111111111111).bytes_le, "ours": uuid.UUID(int=0x22222222222242228222222222222222).bytes_le, "tahoe": uuid.UUID(int=0x44444444444444448444444444444444).bytes_le}
+GUID = {"other": uuid.UUID(int=0x11111111111141118111111111111111).bytes_le, "stale": uuid.UUID(int=0x55555555555545558555555555555555).bytes_le, "ours": uuid.UUID(int=0x22222222222242228222222222222222).bytes_le, "tahoe": uuid.UUID(int=0x44444444444444448444444444444444).bytes_le}
 
 
 def sh(*cmd, **kw):

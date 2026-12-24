@@ -2,6 +2,7 @@
 //! area, the finished volume and boot files. Each step checks what it is about to write to.
 
 use super::disks::{self, part_name};
+use crate::bcd::{self, Behind};
 use crate::efi;
 use crate::gpt::{self, *};
 use crate::model::*;
@@ -796,7 +797,8 @@ pub fn write_system(target: &Target, out: &Path, progress: &(dyn Fn(u64, u64) + 
     unsafe { libc::sync() };
     // with another system in this PC the loader goes to its own path: a firmware makes an entry of its own for a drive
     // that has a file at the removable path, and many put that entry first
-    let other = scan(&target.disk, &target.place);
+    let other = settled(scan(&target.disk, &target.place));
+    SCAN_NOTES.lock().unwrap().iter().for_each(|l| note(l));
     // the boot entries, minutes from now, have to fit the files written here
     *BESIDE.lock().unwrap() = Some((target.unique[0], other.clone()));
     if !matches!(other, Scan::None) {
@@ -813,7 +815,7 @@ pub fn write_system(target: &Target, out: &Path, progress: &(dyn Fn(u64, u64) + 
         let settings = match &other {
             Scan::Named(o) => crate::bootmove::settings(&o.loader, &o.name, *CHOSEN.lock().unwrap() == Start::MacOs),
             Scan::Unclear(on, old) => crate::bootmove::unread_settings(on, *old, *CHOSEN.lock().unwrap() == Start::MacOs),
-            Scan::None => unreachable!(),
+            Scan::None | Scan::Several(_) => unreachable!(),
         };
         fs::write(Path::new(mnt).join("anathema/start.cfg"), settings).map_err(err("the start menu's settings"))?;
         unsafe { libc::sync() };
@@ -993,13 +995,14 @@ fn boot_next(target: &Target, esp: &gpt::Entry, note: Note) {
     let ours = crate::bootmove::Esp { number: esp.number, first_lba: esp.first, sectors: esp.last + 1 - esp.first, unique: target.unique[0] };
     // what the files on the boot partition were written for. Looking again could give another answer (a drive plugged in
     // or gone since), and an entry for a start menu that is not there starts nothing
-    let other = BESIDE.lock().unwrap().clone().filter(|(id, _)| *id == target.unique[0]).map(|(_, s)| s).unwrap_or_else(|| scan(&target.disk, &target.place));
+    let other = BESIDE.lock().unwrap().clone().filter(|(id, _)| *id == target.unique[0]).map(|(_, s)| s).unwrap_or_else(|| settled(scan(&target.disk, &target.place)));
     let result = with_efivars(|vars| {
         // what was there before, for anyone who has to put it back by hand: the log is copied to the USB drive
         for line in efi::snapshot(vars) {
             note(&format!("before the boot entry: {line}"));
         }
         match &other {
+            Scan::Several(_) => unreachable!("settled"),
             // an entry for a partition that has just been erased names nothing any more
             Scan::None => Some(efi::add_entry_among(vars, &ours.option(efi::LOADER_PATH), target.unique[0], Some(&present_partitions()))),
             Scan::Named(o) => {
@@ -1059,12 +1062,22 @@ struct Found {
     name: String,
     on: String,
     loader: efi::Loader,
+    /// its place in `KNOWN`
+    rank: usize,
+    /// Windows' own list of what to start (its BCD file), kept only long enough to tell a left-over one
+    bcd: Option<Vec<u8>>,
+    /// the drive with the files this Windows starts, when its BCD names one that is there
+    files_on: Option<String>,
+    /// what is there isn't recognised, so it may be this Windows or not
+    unread: bool,
 }
 
 #[derive(Clone)]
 enum Scan {
     None,
     Named(Box<Found>),
+    /// more than one could be the one this PC uses: the person says which
+    Several(Vec<Found>),
     /// a drive with nothing the menu can start; true: it was read and holds an old system
     Unclear(String, bool),
 }
@@ -1094,7 +1107,7 @@ const KNOWN: &[(&str, &str, &str)] = &[
 fn scan(target: &Disk, place: &Place) -> Scan {
     let mut unclear: Option<(String, bool)> = None;
     // every loader there is, with its place in KNOWN
-    let mut found: Vec<(usize, Found)> = vec![];
+    let mut found: Vec<Found> = vec![];
     let all = disks::list();
     // two drives that would be called the same are told apart by their serial numbers
     let name = |d: &Disk| crate::model::drive_name(&all, d);
@@ -1141,7 +1154,9 @@ fn scan(target: &Disk, place: &Place) -> Scan {
             let before = found.len();
             let mut add = |rank: usize, system: &str, label: &str, path: String| {
                 let loader = efi::Loader { label: label.to_string(), partition: e.number, first_lba: e.first, sectors: e.sectors, unique: e.unique, path, mbr: e.mbr };
-                found.push((rank, Found { name: format!("{system} on {}", name(d)), on: name(d), loader }));
+                let windows = rank == efi::WINDOWS && !e.mbr;
+                let bcd = windows.then(|| fs::read(at.join("EFI/Microsoft/Boot/BCD")).ok()).flatten();
+                found.push(Found { name: format!("{system} on {}", name(d)), on: name(d), loader, rank, bcd, files_on: None, unread: false });
             };
             // several systems can share one boot partition
             for (i, (path, system, label)) in KNOWN.iter().enumerate().filter(|(_, k)| there(k.0)) {
@@ -1159,15 +1174,166 @@ fn scan(target: &Disk, place: &Place) -> Scan {
             let _ = run("umount", &[&at.display().to_string()]);
         }
     }
-    found.sort_by_key(|(rank, _)| *rank);
-    // the one this PC starts now stays the one it starts. Only when the boot order leads to none of them does it matter
-    // which one we know best
-    let loaders: Vec<efi::Loader> = found.iter().map(|(_, f)| f.loader.clone()).collect();
-    let first = with_efivars(|vars| efi::started_first(vars, &loaders)).flatten().unwrap_or(0);
-    match (found.into_iter().nth(first), unclear) {
-        (Some((_, f)), _) => Scan::Named(Box::new(f)),
-        (None, Some((on, old))) => Scan::Unclear(on, old),
-        (None, None) => Scan::None,
+    found.sort_by_key(|f| f.rank);
+    let mut notes = vec![];
+    // Windows installations that are there: asked only when there is more than one Windows to tell apart
+    let behind: Vec<Behind> = if found.iter().filter(|f| f.rank == efi::WINDOWS).count() > 1 {
+        let Volumes { windows, unread, all_read } = windows_volumes(target, place);
+        if !all_read {
+            notes.push("a drive could not be read: no Windows is called gone".to_string());
+        }
+        let ids = |of: &[([u8; 16], String)]| -> Vec<[u8; 16]> { of.iter().map(|(id, _)| *id).collect() };
+        let (present, odd) = (ids(&windows), ids(&unread));
+        found
+            .iter_mut()
+            .map(|f| {
+                let Some(bcd) = f.bcd.take() else { return Behind::Unknown };
+                let named = bcd::partitions(&bcd);
+                let on = |of: &[([u8; 16], String)]| of.iter().find(|(id, _)| named.contains(id)).map(|(_, drive)| drive.clone());
+                f.files_on = on(&windows).or_else(|| on(&unread));
+                f.unread = on(&windows).is_none() && f.files_on.is_some();
+                match bcd::behind(&bcd, &present, &odd) {
+                    // it could be on the drive that was not read
+                    Behind::Gone if !all_read => Behind::Unknown,
+                    known => known,
+                }
+            })
+            .collect()
+    } else {
+        vec![Behind::Unknown; found.len()]
+    };
+    // the one this PC starts now stays the one it starts
+    let loaders: Vec<efi::Loader> = found.iter().map(|f| f.loader.clone()).collect();
+    let ranks: Vec<usize> = found.iter().map(|f| f.rank).collect();
+    let (seen, first) = with_efivars(|vars| efi::seen(vars, &loaders, &ranks, &behind)).unwrap_or_else(|| (ranks.iter().zip(&behind).map(|(r, b)| efi::Seen { rank: *r, behind: *b, listed: false }).collect(), None));
+    for (i, f) in found.iter().enumerate() {
+        notes.push(format!("found {} (partition {}, {}), in the boot order: {}, its Windows: {:?}{}", f.name, f.loader.partition, f.loader.path, seen[i].listed, behind[i], if f.unread {
+            "; its partition is there, what is on it is not recognised"
+        } else if efi::left_over(&seen, i) { "; left over from a Windows that is gone, not offered" } else { "" }));
+    }
+    let picked = PICKED.lock().unwrap().clone();
+    let result = match efi::the_one(&seen, first, KNOWN.len()) {
+        _ if found.is_empty() => unclear.map_or(Scan::None, |(on, old)| Scan::Unclear(on, old)),
+        Ok(i) => Scan::Named(Box::new(found.swap_remove(i))),
+        Err(which) => {
+            let mut several: Vec<Found> = which.into_iter().map(|i| found[i].clone()).collect();
+            number_the_same_names(&mut several);
+            match several.iter().find(|f| picked.as_ref() == Some(&f.key())) {
+                Some(f) => Scan::Named(Box::new(f.clone())),
+                None => Scan::Several(several),
+            }
+        }
+    };
+    *SCAN_NOTES.lock().unwrap() = notes;
+    result
+}
+
+/// What `scan` saw, for the log.
+static SCAN_NOTES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+/// The one the person chose where there were several, and the ones that were offered last.
+static PICKED: std::sync::Mutex<Option<([u8; 16], String)>> = std::sync::Mutex::new(None);
+static OFFERED: std::sync::Mutex<Vec<([u8; 16], String)>> = std::sync::Mutex::new(Vec::new());
+
+/// `index` into the last `OtherSystem::Several`; None forgets the choice, so that it is asked again.
+pub fn pick_other(index: Option<usize>) {
+    *PICKED.lock().unwrap() = index.and_then(|i| OFFERED.lock().unwrap().get(i).cloned());
+}
+
+/// The partitions a Windows could start from, with their drive's name as `scan` gives it (the two are compared).
+struct Volumes {
+    windows: Vec<([u8; 16], String)>,
+    /// what is on them isn't recognised
+    unread: Vec<([u8; 16], String)>,
+    all_read: bool,
+}
+
+impl Volumes {
+    /// A recovery partition does not count: a left-over BCD can still name one.
+    fn add(&mut self, dev: &File, entries: Vec<gpt::Entry>, drive: &str) {
+        const RECOVERY: &str = "DE94BBA4-06D1-4D40-A16A-BFD50179D6AC";
+        for e in entries.into_iter().filter(|e| e.kind != ESP_GUID && e.kind != RECOVERY) {
+            match holds(dev, e.first * SECTOR) {
+                Ok(Holds::Windows) => self.windows.push((e.unique, drive.to_string())),
+                Ok(Holds::Unread) => self.unread.push((e.unique, drive.to_string())),
+                Ok(Holds::Other) => {}
+                Err(_) => self.all_read = false,
+            }
+        }
+    }
+}
+
+/// Of every partition that will still be there.
+fn windows_volumes(target: &Disk, place: &Place) -> Volumes {
+    let mut found = Volumes { windows: vec![], unread: vec![], all_read: true };
+    let all = disks::list();
+    for d in all.iter().filter(|d| !(d.id == target.id && matches!(place, Place::Whole))) {
+        let Ok(dev) = File::open(dev_of_disk(&d.id)) else {
+            found.all_read = false;
+            continue;
+        };
+        let entries = gpt::entries_to_look_at(&dev, d.size / SECTOR);
+        let mut first = [0u8; 512];
+        let first = dev.read_exact_at(&mut first, 0).is_ok().then_some(first);
+        found.all_read &= table_was_read(first.as_ref(), !entries.is_empty(), gpt::has_4k_table(&dev), !d.parts.is_empty() || d.unrecognised);
+        found.add(&dev, entries, &crate::model::drive_name(&all, d));
+    }
+    found
+}
+
+/// Whether every partition of a drive that a BCD could name is known. A drive with an old MBR table has none with such
+/// ids; any other one with something on it and no table that was read could have the one that seems to be missing.
+fn table_was_read(first_sector: Option<&[u8; 512]>, gpt: bool, large_sectors: bool, something: bool) -> bool {
+    let Some(first) = first_sector else { return false };
+    let kinds = [446 + 4, 462 + 4, 478 + 4, 494 + 4].map(|at| first[at]);
+    let old_table = first[510..] == [0x55, 0xaa] && kinds.iter().any(|k| *k != 0) && !kinds.contains(&0xee);
+    !large_sectors && (gpt || old_table || !something)
+}
+
+/// What a partition says about a Windows whose configuration names it.
+#[derive(Debug, PartialEq)]
+enum Holds {
+    /// a file system Windows starts from, or one locked by BitLocker
+    Windows,
+    /// nothing, or a file system Windows doesn't start from: whatever Windows was there is gone
+    Other,
+    /// something not recognised: a Windows encrypted by another program, or a file system this version doesn't know
+    Unread,
+}
+
+fn holds(dev: &File, at: u64) -> std::io::Result<Holds> {
+    let mut start = [0u8; 4096];
+    dev.read_exact_at(&mut start, at)?;
+    Ok(match disks::probe(dev, at).0.as_str() {
+        "NTFS" | "BitLocker" | "ReFS" => Holds::Windows,
+        "" if start.iter().any(|b| *b != 0) => Holds::Unread,
+        _ => Holds::Other,
+    })
+}
+
+fn number_the_same_names(several: &mut [Found]) {
+    let names: Vec<String> = several.iter().map(|f| f.name.clone()).collect();
+    for (i, f) in several.iter_mut().enumerate() {
+        if names.iter().filter(|n| **n == names[i]).count() > 1 {
+            f.name = format!("{} ({})", names[i], names[..=i].iter().filter(|n| **n == names[i]).count());
+        }
+    }
+}
+
+impl Found {
+    fn key(&self) -> ([u8; 16], String) {
+        (self.loader.unique, self.loader.path.clone())
+    }
+    /// The line it is offered with.
+    fn line(&self) -> String {
+        crate::model::system_line(&self.name, self.files_on.as_deref().filter(|files| *files != self.on), self.unread)
+    }
+}
+
+/// `scan` where nobody can be asked any more: several that were not chosen from are left alone, and the menu asks.
+fn settled(scan: Scan) -> Scan {
+    match scan {
+        Scan::Several(s) => Scan::Unclear(s.first().map(|f| f.on.clone()).unwrap_or_default(), false),
+        other => other,
     }
 }
 
@@ -1205,6 +1371,10 @@ pub fn other_system(disk: &Disk, place: &Place) -> OtherSystem {
         Scan::None => OtherSystem::None,
         Scan::Named(f) => OtherSystem::Named { name: f.name, on: f.on },
         Scan::Unclear(on, old) => OtherSystem::Unclear { on, old },
+        Scan::Several(s) => {
+            *OFFERED.lock().unwrap() = s.iter().map(Found::key).collect();
+            OtherSystem::Several(s.iter().map(Found::line).collect())
+        }
     }
 }
 
@@ -1327,9 +1497,13 @@ pub fn boot_move_plan(disk: &Disk) -> Result<BootMovePlan, String> {
     // beside: our drive is not being erased, and our own partition is left out by its name
     let any = Region { start: 0, size: 0, partition: None };
     match scan(disk, &Place::Beside(any)) {
-        Scan::Named(f) => Ok(BootMovePlan { list, can_go_back: !at_fallback, other: Some(f.name.clone()), unclear: None, found: vec![mine, format!("Also found: {}.", f.name)] }),
-        Scan::Unclear(on, old) => Ok(BootMovePlan { list, can_go_back: !at_fallback, other: None, unclear: Some((on.clone(), old)), found: vec![mine, crate::model::unread_line(&on, old)] }),
-        Scan::None if !at_fallback => Ok(BootMovePlan { list, can_go_back: true, other: None, unclear: None, found: vec![mine, "No other system was found on this PC.".into()] }),
+        Scan::Several(s) => {
+            *OFFERED.lock().unwrap() = s.iter().map(Found::key).collect();
+            Ok(BootMovePlan { list, can_go_back: !at_fallback, other: None, unclear: None, several: s.iter().map(Found::line).collect(), found: vec![mine] })
+        }
+        Scan::Named(f) => Ok(BootMovePlan { several: vec![], list, can_go_back: !at_fallback, other: Some(f.name.clone()), unclear: None, found: vec![mine, format!("Also found: {}.", f.name)] }),
+        Scan::Unclear(on, old) => Ok(BootMovePlan { several: vec![], list, can_go_back: !at_fallback, other: None, unclear: Some((on.clone(), old)), found: vec![mine, crate::model::unread_line(&on, old)] }),
+        Scan::None if !at_fallback => Ok(BootMovePlan { several: vec![], list, can_go_back: true, other: None, unclear: None, found: vec![mine, "No other system was found on this PC.".into()] }),
         Scan::None => Err("No other system was found on this PC, so there is nothing to put first. Nothing was changed.".into()),
     }
 }
@@ -1365,7 +1539,11 @@ pub fn boot_move(disk: &Disk, start: Option<Start>, note: Note) -> Result<String
     let other = match start {
         Some(_) => match scan(disk, &Place::Beside(any)) {
             Scan::None => return Err(format!("The other system’s start-up file was not found. {BY_HAND}")),
-            found => found,
+            Scan::Several(_) => return Err("Choose which system you use first. Nothing was changed.".into()),
+            found => {
+                SCAN_NOTES.lock().unwrap().iter().for_each(|l| note(l));
+                found
+            }
         },
         None => Scan::None,
     };
@@ -1394,6 +1572,64 @@ fn vendor_name() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_partition_that_certainly_holds_no_windows_makes_one_gone() {
+        const DATA: &str = "EBD0A0A2-B9E5-4433-87C0-68B6B72699C7";
+        const RECOVERY: &str = "DE94BBA4-06D1-4D40-A16A-BFD50179D6AC";
+        let random: Vec<u8> = (0..512u32).map(|i| (i * 167 + 13) as u8).collect();
+        let at_3 = |mark: &[u8]| [&[0; 3][..], mark].concat();
+        // what is there, the kind of partition, and what a configuration that names it means
+        let parts: Vec<(&str, &str, usize, Vec<u8>, Behind)> = vec![
+            ("NTFS", DATA, 0, at_3(b"NTFS    "), Behind::There),
+            ("BitLocker", DATA, 0, at_3(b"-FVE-FS-"), Behind::There),
+            ("ReFS", DATA, 0, at_3(b"ReFS\0\0\0\0"), Behind::There),
+            ("encrypted by another program", DATA, 0, random.clone(), Behind::Unknown),
+            ("Linux", DATA, 1080, vec![0x53, 0xef], Behind::Gone),
+            ("empty", DATA, 0, vec![], Behind::Gone),
+            ("recovery", RECOVERY, 0, at_3(b"NTFS    "), Behind::Gone),
+            ("a recovery partition not recognised", RECOVERY, 0, random, Behind::Gone),
+        ];
+        const EACH: u64 = 256;
+        let path = std::env::temp_dir().join(format!("anathema-holds-{}", std::process::id()));
+        let dev = OpenOptions::new().read(true).write(true).create(true).truncate(true).open(&path).unwrap();
+        let _ = fs::remove_file(&path);
+        dev.set_len(parts.len() as u64 * EACH * SECTOR).unwrap();
+        let mut entries = vec![];
+        for (i, (_, kind, offset, bytes, _)) in parts.iter().enumerate() {
+            let first = i as u64 * EACH;
+            dev.write_all_at(bytes, first * SECTOR + *offset as u64).unwrap();
+            entries.push(gpt::Entry { number: i as u32 + 1, kind: kind.to_string(), unique: [i as u8 + 1; 16], first, last: first + EACH - 1, name: String::new() });
+        }
+        let mut v = Volumes { windows: vec![], unread: vec![], all_read: true };
+        v.add(&dev, entries.clone(), "drive");
+        assert!(v.all_read);
+        let ids = |of: &[([u8; 16], String)]| of.iter().map(|(id, _)| *id).collect::<Vec<_>>();
+        for (i, (what, .., want)) in parts.iter().enumerate() {
+            assert_eq!(bcd::behind(&bcd::tests::windows_on([i as u8 + 1; 16]), &ids(&v.windows), &ids(&v.unread)), *want, "{what}");
+        }
+        // past the end of the drive: not read, so nothing is called gone
+        entries[0].first = 1 << 30;
+        v.add(&dev, entries, "drive");
+        assert!(!v.all_read);
+    }
+
+    #[test]
+    fn a_drive_whose_table_was_not_read_could_hold_the_missing_windows() {
+        let mbr = |kinds: [u8; 4]| {
+            let mut s = [0u8; 512];
+            s[510..].copy_from_slice(&[0x55, 0xaa]);
+            (0..4).for_each(|i| s[446 + 16 * i + 4] = kinds[i]);
+            s
+        };
+        assert!(table_was_read(Some(&mbr([0xee, 0, 0, 0])), true, false, true), "a GPT");
+        assert!(table_was_read(Some(&mbr([7, 0, 0, 0])), false, false, true), "an old table has no such ids");
+        assert!(table_was_read(Some(&[0; 512]), false, false, false), "an empty drive");
+        assert!(!table_was_read(Some(&mbr([0xee, 0, 0, 0])), false, false, true), "a GPT that is damaged");
+        assert!(!table_was_read(Some(&[7; 512]), false, false, true), "something else");
+        assert!(!table_was_read(Some(&mbr([0xee, 0, 0, 0])), false, true, true), "large sectors");
+        assert!(!table_was_read(None, false, false, false), "the drive did not answer");
+    }
 
     #[test]
     fn a_linux_that_starts_in_bios_mode_from_a_gpt_drive_is_not_missed() {
