@@ -7,6 +7,7 @@
 #   W/bundle-build/src   the checkout          W/from-mac/          build-mac.sh's out folder (kexts and rt)
 #   W/cache/             InstallAssistant.pkg, its sha256, the accepted license, kdk
 #   W/old-bundle.tar.gz  a release bundle, for Anathema.app and M27Installer.app
+#   SWEEP_TOOLS  folder of the sweep's vm.py (first-start.py)
 #   MUSL_GCC  a musl gcc (build-linux.sh)      BUILDRUN, VMRUN  optional commands that queue a build or a VM
 # Result: W/disk.raw (read-only), W/vars.fd, W/password, W/key, W/bundle-main-<commit>.tar.gz
 set -euo pipefail

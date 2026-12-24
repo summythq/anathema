@@ -5,8 +5,8 @@ from pathlib import Path
 
 W = Path(sys.argv[1]).resolve()
 os.environ["SWEEP_DIR"] = str(W / "run"); os.environ["SWEEP_INSTALL"] = str(W)
-# vm.py of the app sweep (tools/m27/sweep, branch agent/macos-sweep until it is merged)
-sys.path.insert(0, os.environ.get("SWEEP_TOOLS", str(Path(__file__).resolve().parents[2] / "sweep")))
+# SWEEP_TOOLS: the folder with the app sweep's vm.py (tools/m27/sweep, branch agent/macos-sweep until merged)
+sys.path.insert(0, os.environ["SWEEP_TOOLS"])
 import vm
 vm.PORT, vm.HTTP = 47610, 47611
 R = W / "run"; R.mkdir(exist_ok=True); vm.SHOTS = R / "shots"
