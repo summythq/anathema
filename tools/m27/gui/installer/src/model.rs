@@ -970,6 +970,8 @@ pub struct Install {
     pub full_name: String,
     pub peak_ram_mib: u64,
     pub peak_scratch_mib: u64,
+    /// what is downloaded stays on the drive over a restart
+    pub kept: bool,
     /// what the installer is doing about heat (full speed when nothing)
     pub cooling: crate::cooling::Cooling,
     /// the reading nearest its limit, for the debug port
@@ -987,7 +989,7 @@ pub struct Install {
 
 impl Default for Install {
     fn default() -> Self {
-        Install { phase: Phase::Idle, stages: vec![], elapsed: 0.0, eta: None, eta_rough: true, step_time: None, fraction: 0.0, waiting_for_account: false, failure: None, disk: None, user: String::new(), full_name: String::new(), peak_ram_mib: 0, peak_scratch_mib: 0, cooling: crate::cooling::Cooling::default(), hottest: None, place: Place::Whole, log_copy: None, boot_entry: None, start: Start::Other, outcome: None }
+        Install { phase: Phase::Idle, stages: vec![], elapsed: 0.0, eta: None, eta_rough: true, step_time: None, fraction: 0.0, waiting_for_account: false, failure: None, disk: None, user: String::new(), full_name: String::new(), peak_ram_mib: 0, peak_scratch_mib: 0, kept: false, cooling: crate::cooling::Cooling::default(), hottest: None, place: Place::Whole, log_copy: None, boot_entry: None, start: Start::Other, outcome: None }
     }
 }
 
@@ -1056,6 +1058,8 @@ pub struct State {
     /// could write, and goes out again only when it is known that nothing was written. Every sentence about whether a
     /// drive was erased asks this list.
     pub written: Vec<DriveKey>,
+    /// the downloads that interrupted installations left, by drive
+    pub kept: Vec<(DriveKey, crate::kept::Kept)>,
     /// "Change which system starts first" was used: Some(true) when it was done, Some(false) when it stopped with a
     /// problem and may have changed a part
     pub boot_changed: Option<bool>,
@@ -1079,7 +1083,7 @@ pub struct State {
 
 impl Default for State {
     fn default() -> Self {
-        State { start_over: StartOver::Idle, boot_move: BootMove::Idle, other: OtherSystem::Looking, vendor: String::new(), written: vec![], boot_changed: None, net: NetState::default(), hw: HwCheck::default(), licence: Licence::Idle, disks: vec![], disks_loaded: false, other_zone: None, install: Install::default(), translator: Translator::default(), versions: Versions::default(), media: None, log: Log::default(), events: VecDeque::new(), next_event: 0 }
+        State { start_over: StartOver::Idle, boot_move: BootMove::Idle, other: OtherSystem::Looking, vendor: String::new(), written: vec![], kept: vec![], boot_changed: None, net: NetState::default(), hw: HwCheck::default(), licence: Licence::Idle, disks: vec![], disks_loaded: false, other_zone: None, install: Install::default(), translator: Translator::default(), versions: Versions::default(), media: None, log: Log::default(), events: VecDeque::new(), next_event: 0 }
     }
 }
 

@@ -32,7 +32,7 @@ use std::path::PathBuf;
 const USAGE: &str = "usage: anathema-core <command>
   check
   disks
-  fetch --accept-license [--license-sha256 HEX] [--cache DIR] [--full] [--lazy] [--media PATH]
+  fetch --accept-license [--license-sha256 HEX] [--cache DIR] [--full] [--lazy] [--media PATH] [--kept DEVICE [--kept-bytes N]]
   build --cache DIR --out DIR --password-stdin [--assets DIR] [--source PKG|URL] [--aot all|minimal|none] [--aot-backend cranelift|c] [--aot-glue clang|cranelift] [--aot-from DIR] [--jobs N] [--size BYTES] [--user NAME] [--full-name TEXT] [--keyboard LAYOUT] [--timezone ZONE] [--region CC] [--language TAG] [--test-autologin] [--allow-dev-rt] [--installed] [--keep-store] [--aot-during-extract] [--target PARTITION [--target-reserve BYTES] [--store target]] [--gpu]
   write-stick --disk image:PATH --confirm image:PATH --out DIR
   collection --out DIR --installed-xkc XKC [--cache DIR] [--assets DIR]    only the kernel collection, as DIR/xkc-try.bin: an

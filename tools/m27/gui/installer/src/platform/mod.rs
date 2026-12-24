@@ -57,6 +57,8 @@ pub struct Target {
     /// step finds its own entries by these and touches nothing else
     pub numbers: [u32; 3],
     pub unique: [[u8; 16]; 3],
+    /// where the engine keeps the download for after a restart (`crate::kept`), when there is room for that
+    pub kept: Option<PathBuf>,
 }
 
 pub type Note<'a> = &'a (dyn Fn(&str) + Sync);
@@ -194,6 +196,18 @@ pub trait Platform: Send + Sync {
     /// Checks the disk is still the one that was chosen, lays it out (wiping it, or only adding partitions beside
     /// what is there) and mounts the build area.
     fn prepare_target(&self, disk: &Disk, layout: Layout, place: &Place, note: Note) -> Result<Target, DriveError>;
+    /// The downloads that interrupted installations left on these drives. Only looks.
+    fn kept(&self, _disks: &[Disk]) -> Vec<(DriveKey, crate::kept::Kept)> {
+        vec![]
+    }
+    /// `prepare_target` for a drive with such a download: everything else of ours on it is made anew.
+    fn prepare_again(&self, _disk: &Disk, _kept: &crate::kept::Kept, _note: Note) -> Result<Target, DriveError> {
+        Err(DriveError::nothing_written("this platform keeps no download"))
+    }
+    /// Notes on the drive how much of the download is there; `count` goes up each time.
+    fn note_kept(&self, _target: &Target, _count: u64, _bytes: u64, _total: u64) -> Result<(), String> {
+        Ok(())
+    }
     /// Erases a drive that holds nothing but an unfinished installation of ours. Looks at the drive again first and
     /// refuses anything else.
     fn erase_unfinished(&self, disk: &Disk, note: Note) -> Result<(), DriveError>;

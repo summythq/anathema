@@ -14,6 +14,7 @@ pub mod efi;
 pub mod eta;
 pub mod gpt;
 pub mod group;
+pub mod kept;
 pub mod keymap;
 pub mod model;
 pub mod platform;

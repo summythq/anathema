@@ -24,6 +24,11 @@ use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 
+#[cfg(target_os = "linux")]
+mod kept;
+#[cfg(target_os = "linux")]
+pub use kept::Found;
+
 /// Block size when there is no chunk list (the KDK on GitHub).
 pub const PLAIN_BLOCK: u64 = 4 << 20;
 /// Neighbouring missing blocks are fetched and kept together up to this. What is on its way when the connection breaks
@@ -69,6 +74,9 @@ pub struct Store {
     fetched: AtomicU64,
     from_disk: AtomicU64,
     stopped: std::sync::atomic::AtomicBool,
+    /// a second copy of the blocks that outlives this store ([`Store::keep_copies`])
+    #[cfg(target_os = "linux")]
+    copies: std::sync::OnceLock<kept::Copies>,
 }
 
 /// `integrityDataV1` ("CNKL"): one (length, SHA-256) per consecutive chunk of the file.
@@ -191,6 +199,7 @@ impl Store {
             // another file (or another version of it): nothing kept so far is any use
             let _ = std::fs::remove_file(dir.join("data"));
             let _ = std::fs::remove_file(dir.join("have"));
+            let _ = std::fs::remove_file(dir.join("copies"));
         }
         if let Some(c) = &chunks {
             let mut raw = b"CNKL".to_vec();
@@ -237,6 +246,8 @@ impl Store {
             fetched: AtomicU64::new(0),
             from_disk: AtomicU64::new(0),
             stopped: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(target_os = "linux")]
+            copies: std::sync::OnceLock::new(),
         })
     }
 
@@ -325,6 +336,8 @@ impl Store {
         };
         self.keep(a, b, &data).inspect_err(|_| seen(-(data.len() as i64)))?;
         self.fetched.fetch_add((b - a) as u64, Ordering::Relaxed);
+        #[cfg(target_os = "linux")]
+        self.copy_blocks(a, b, &data);
         Ok(())
     }
 
@@ -544,7 +557,7 @@ mod tests {
 
     /// A one-file range server; counts requests, can stop answering after `budget` of them (a dropped
     /// connection), and corrupts the first answer when `corrupt_once` is set.
-    fn serve(data: Arc<Vec<u8>>, budget: Arc<AtomicU64>, corrupt_once: bool) -> (String, Arc<AtomicU64>) {
+    pub(super) fn serve(data: Arc<Vec<u8>>, budget: Arc<AtomicU64>, corrupt_once: bool) -> (String, Arc<AtomicU64>) {
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/f", l.local_addr().unwrap());
         let hits = Arc::new(AtomicU64::new(0));
@@ -582,15 +595,15 @@ mod tests {
         (url, hits)
     }
 
-    fn sample(n: usize) -> Vec<u8> {
+    pub(super) fn sample(n: usize) -> Vec<u8> {
         (0..n).map(|i| (i * 31 % 251) as u8).collect()
     }
 
-    fn list(d: &[u8], chunk: usize) -> Vec<(u32, [u8; 32])> {
+    pub(super) fn list(d: &[u8], chunk: usize) -> Vec<(u32, [u8; 32])> {
         d.chunks(chunk).map(|c| (c.len() as u32, Sha256::digest(c).into())).collect()
     }
 
-    fn tmp(name: &str) -> PathBuf {
+    pub(super) fn tmp(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("anathema-store-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         d

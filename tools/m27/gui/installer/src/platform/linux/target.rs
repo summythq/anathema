@@ -23,7 +23,7 @@ const DM_NAME: &str = "anathema-build";
 /// Where the loader's folder waits on the boot partition until the drive is complete (inside `anathema`). The firmware
 /// only ever looks for `\EFI\BOOT\BOOTX64.EFI`, so under this name nothing on the drive can be started.
 const LOADER_PENDING: &str = "loader-pending";
-const SECTOR: u64 = 512;
+pub(super) const SECTOR: u64 = 512;
 
 fn err<E: std::fmt::Display>(what: &str) -> impl Fn(E) -> String + '_ {
     move |e| format!("{what}: {e}")
@@ -158,18 +158,21 @@ fn dm(cmd: libc::c_ulong, name: &str, table: Option<(u64, &str, &str)>) -> Resul
     Ok(dev)
 }
 
-/// Opens `part` as an encrypted device with a key that exists nowhere else, and returns the device to use. The mapping is
-/// made from the open partition's device number, not from a name that another drive could have by now.
-fn crypt_open(part: &File, key: &[u8]) -> Result<PathBuf, String> {
+/// Opens the first `len` bytes of `part` as an encrypted device with a key that exists nowhere else, and returns the device
+/// to use. The mapping is made from the open partition's device number, not from a name that another drive could have by now.
+fn crypt_open(part: &File, len: u64, key: &[u8]) -> Result<PathBuf, String> {
     let st = part.metadata().map_err(err("the build partition"))?;
     use std::os::unix::fs::MetadataExt;
     let (major, minor) = (libc::major(st.rdev()), libc::minor(st.rdev()));
-    let sectors = blk_size(part)? / SECTOR;
     let hex: String = key.iter().map(|b| format!("{b:02x}")).collect();
-    let params = format!("aes-xts-plain64 {hex} 0 {major}:{minor} 0 1 allow_discards");
-    let _ = dm(DM_DEV_REMOVE, DM_NAME, None);
-    dm(DM_DEV_CREATE, DM_NAME, None)?;
-    let r = dm(DM_TABLE_LOAD, DM_NAME, Some((sectors, "crypt", &params))).and_then(|_| dm(DM_DEV_SUSPEND, DM_NAME, None));
+    dm_open(DM_NAME, len / SECTOR, "crypt", &format!("aes-xts-plain64 {hex} 0 {major}:{minor} 0 1 allow_discards"))
+}
+
+/// Makes the mapping `name` (instead of one that was left) and returns its device.
+pub(super) fn dm_open(name: &str, sectors: u64, kind: &str, params: &str) -> Result<PathBuf, String> {
+    let _ = dm(DM_DEV_REMOVE, name, None);
+    dm(DM_DEV_CREATE, name, None)?;
+    let r = dm(DM_TABLE_LOAD, name, Some((sectors, kind, params))).and_then(|_| dm(DM_DEV_SUSPEND, name, None));
     match r {
         Ok(dev) => {
             // the device number as the kernel encodes it for user space: minor in the low 8 bits and from bit 20
@@ -179,7 +182,7 @@ fn crypt_open(part: &File, key: &[u8]) -> Result<PathBuf, String> {
             Ok(p)
         }
         Err(e) => {
-            let _ = dm(DM_DEV_REMOVE, DM_NAME, None);
+            let _ = dm(DM_DEV_REMOVE, name, None);
             Err(e)
         }
     }
@@ -194,7 +197,7 @@ fn blk_size(f: &File) -> Result<u64, String> {
     Ok(n)
 }
 
-fn zero(dev: &File, off: u64, len: u64) -> Result<(), String> {
+pub(super) fn zero(dev: &File, off: u64, len: u64) -> Result<(), String> {
     let block = vec![0u8; MIB as usize];
     let mut done = 0;
     while done < len {
@@ -209,7 +212,7 @@ fn zero(dev: &File, off: u64, len: u64) -> Result<(), String> {
 
 /// How the steps below reach a drive. A name such as `sda` can belong to another drive a moment after it was looked at,
 /// so what counts is what the kernel says about the drive that is OPEN. A trait, so a test can swap drives in between.
-trait Drives {
+pub(super) trait Drives {
     fn list(&self) -> Vec<Disk>;
     fn open(&self, path: &Path, how: &OpenOptions) -> std::io::Result<File>;
     /// The kernel's number for this drive since it was plugged in (`diskseq`); never used twice. For an open partition,
@@ -219,7 +222,7 @@ trait Drives {
     fn serial(&self, dev: &File, generation: &str) -> Result<String, String>;
 }
 
-struct ThisPc;
+pub(super) struct ThisPc;
 impl Drives for ThisPc {
     fn list(&self) -> Vec<Disk> {
         disks::list()
@@ -247,7 +250,7 @@ impl Drives for ThisPc {
 
 /// Opens the drive for writing and makes sure that what is open is the drive that was chosen. Nothing may be written
 /// through a handle that did not come from here.
-fn open_drive(drives: &dyn Drives, disk: &Disk, how: &OpenOptions) -> Result<File, String> {
+pub(super) fn open_drive(drives: &dyn Drives, disk: &Disk, how: &OpenOptions) -> Result<File, String> {
     let path = format!("/dev/{}", disk.id);
     let dev = drives.open(Path::new(&path), how).map_err(err(&path))?;
     let generation = drives.generation(&dev)?;
@@ -289,7 +292,7 @@ fn write_table(dev: &File, t: &Table) -> Result<(), String> {
     Ok(())
 }
 
-fn read_table(dev: &File, sectors: u64) -> Result<Table, String> {
+pub(super) fn read_table(dev: &File, sectors: u64) -> Result<Table, String> {
     let mut front = vec![0u8; 34 * 512];
     let mut back = vec![0u8; 33 * 512];
     dev.read_exact_at(&mut front, 0).map_err(err("reading the partition table"))?;
@@ -441,10 +444,21 @@ fn prepare_on(drives: &dyn Drives, disk: &Disk, layout: Layout, place: &Place, n
     // the drive is let go of here: the kernel cannot claim a partition for the encrypted mapping while the whole
     // drive is held exclusively
     drop(dev);
+    open_areas(drives, disk, layout, place, numbers, unique, false, note)
+}
+
+/// Opens what the installation works in, on partitions that are there: the encrypted build area with a new key, the stretch
+/// for the download (with `again`, as it was left), and the boot partition.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn open_areas(drives: &dyn Drives, disk: &Disk, layout: Layout, place: &Place, numbers: [u32; 3], unique: [[u8; 16]; 3], again: bool, note: Note) -> Result<Target, DriveError> {
     note("opening the encrypted build area");
     let key = random(64)?;
     let build = open_partition(drives, &dev_of(&disk.id, numbers[2]), disk, OpenOptions::new().read(true))?;
-    let mapped = crypt_open(&build, &key)?;
+    let scratch = blk_size(&build)?;
+    let mapped = crypt_open(&build, crate::kept::encrypted(scratch).unwrap_or(scratch), &key)?;
+    drop(build);
+    let build = open_partition(drives, &dev_of(&disk.id, numbers[2]), disk, OpenOptions::new().read(true).write(true))?;
+    let kept = super::kept::open_stretch(&build, scratch, again, note);
     drop(build);
     run("mke2fs", &["-q", "-t", "ext4", "-m", "0", "-E", "nodiscard,lazy_itable_init=1,lazy_journal_init=1", "-F", &mapped.display().to_string()])?;
     fs::create_dir_all(WORK).map_err(err(WORK))?;
@@ -464,7 +478,7 @@ fn prepare_on(drives: &dyn Drives, disk: &Disk, layout: Layout, place: &Place, n
     run("mount", &["-t", "vfat", "-o", "nodev,nosuid,noexec,flush", &esp, ESP_MNT])?;
     drop(held);
     fs::create_dir_all(Path::new(ESP_MNT).join(LOG_DIR)).map_err(err("the log folder"))?;
-    Ok(Target { disk: disk.clone(), layout, work: WORK.into(), esp_dev: dev_of(&disk.id, numbers[0]), macos_dev: dev_of(&disk.id, numbers[1]), place: place.clone(), numbers, unique })
+    Ok(Target { disk: disk.clone(), layout, work: WORK.into(), esp_dev: dev_of(&disk.id, numbers[0]), macos_dev: dev_of(&disk.id, numbers[1]), place: place.clone(), numbers, unique, kept })
 }
 
 /// Gives up the build area of an installation that was stopped: its mounts, and its key. Safe to call when there is
@@ -478,6 +492,7 @@ pub fn release_build_area() {
         let _ = run("umount", &[WORK]).or_else(|_| run("umount", &["-l", WORK]));
     }
     let _ = dm(DM_DEV_REMOVE, DM_NAME, None);
+    let _ = dm(DM_DEV_REMOVE, super::kept::DM_KEPT, None);
 }
 
 /// True when the encrypted build area that is open right now lives on a partition of this drive.
@@ -505,7 +520,7 @@ pub fn erase_unfinished(disk: &Disk, note: Note) -> Result<(), DriveError> {
 }
 
 /// Looks at a drive with an unfinished installation again and opens it for writing. Nothing is written here.
-fn open_unfinished(drives: &dyn Drives, disk: &Disk) -> Result<(Disk, File), String> {
+pub(super) fn open_unfinished(drives: &dyn Drives, disk: &Disk) -> Result<(Disk, File), String> {
     // Looked at first with the build area as it is: only a drive that really is an unfinished installation of ours has
     // it let go of, so a refusal here leaves a failed installation able to retry.
     {
@@ -879,11 +894,18 @@ pub fn finish(target: &Target, ok: bool, note: Note) -> Result<(), String> {
     }
     // with the mapping gone its key is gone: what the build left behind cannot be read by anyone
     let _ = dm(DM_DEV_REMOVE, DM_NAME, None);
+    let _ = dm(DM_DEV_REMOVE, super::kept::DM_KEPT, None);
     let finished = finish_on(&ThisPc, target, ok, note);
     match first_error {
         Some(e) => Err(e),
         None => finished,
     }
+}
+
+/// How much of the build area's partition is handed back to the drive: all of it at the end; when the installation was
+/// stopped or given up, the download stays for the next try, as it does after a restart.
+fn given_back(len: u64, ok: bool, target: &Target) -> u64 {
+    if ok || target.kept.is_none() { len } else { crate::kept::encrypted(len).unwrap_or(len) }
 }
 
 /// The part of `finish` that writes to the drive. Since `prepare` the drive was let go of and hours have passed: it is
@@ -906,7 +928,7 @@ fn finish_on(drives: &dyn Drives, target: &Target, ok: bool, note: Note) -> Resu
     // there is gone for good. A drive that cannot do this says so and nothing is lost by it.
     {
         const BLKDISCARD: libc::c_ulong = 0x1277;
-        let range = [build.first * SECTOR, (build.last + 1 - build.first) * SECTOR];
+        let range = [build.first * SECTOR, given_back((build.last + 1 - build.first) * SECTOR, ok, target)];
         if unsafe { libc::ioctl(dev.as_raw_fd(), BLKDISCARD as libc::Ioctl, &range) } == 0 {
             note("the build area was given back to the drive");
         }
@@ -915,6 +937,8 @@ fn finish_on(drives: &dyn Drives, target: &Target, ok: bool, note: Note) -> Resu
         note("marking the drive bootable");
         // a few megabytes at the front of the old build area, so nothing there looks like a file system
         keep(zero(&dev, build.first * SECTOR, 4 * MIB));
+        // and the note of the download goes, which is no longer there
+        keep(zero(&dev, (build.last + 1) * SECTOR - MIB, MIB));
         let before = table.clone();
         let (Some(esp), Some(mac)) = (ours(&table, 0), ours(&table, 1)) else {
             return Err("the boot or macOS partition is not in the table any more".into());
@@ -1968,7 +1992,7 @@ mod tests {
     #[test]
     fn a_drive_swapped_between_building_and_finishing_is_not_written_to() {
         // the other drive has a table with the same ids, as a copy of the drive would: only the kernel's answer differs
-        let target = |disk: &Disk| Target { disk: disk.clone(), layout: small(), work: "/nonexistent".into(), esp_dev: "/nonexistent/1".into(), macos_dev: "/nonexistent/2".into(), place: Place::Whole, numbers: [1, 2, 3], unique: UNIQUE };
+        let target = |disk: &Disk| Target { disk: disk.clone(), layout: small(), work: "/nonexistent".into(), esp_dev: "/nonexistent/1".into(), macos_dev: "/nonexistent/2".into(), place: Place::Whole, numbers: [1, 2, 3], unique: UNIQUE, kept: None };
         for (name, other) in OTHERS {
             for ok in [true, false] {
                 let disk = chosen();
@@ -1994,5 +2018,9 @@ mod tests {
         assert!(open_partition(&b, Path::new("/dev/sdx"), &disk, &read()).is_ok());
         b.swap();
         assert!(open_partition(&b, Path::new("/dev/sdx"), &disk, &read()).is_err());
+    }
+
+    mod kept {
+        include!("kept_tests.rs");
     }
 }

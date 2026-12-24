@@ -170,6 +170,11 @@ Kept from the text installer:
   (`--license-sha256`), which refuses a licence that changed. Nothing accepts it for them: in automated tests
   the debug client clicks Agree only when the digest equals the one the owner accepted for 26C62.
 - The build area is encrypted with a key that is destroyed at the end.
+- Its last 11 GiB are not encrypted: Apple's package as it is downloaded, block by block and without a file system, so that
+  it is still there after a restart or a power cut, and one page of numbers that says so. Only files anyone can download
+  from Apple lie there; the account, passwords, the log and everything made from the package stay in the encrypted part.
+  What is found there after a restart is not believed: a block is used when its SHA-256 is in the list just fetched from
+  Apple. Going on asks for the erasing again; "Start over", and a finished installation, throw the download away.
 
 Changed, as the owner asked:
 

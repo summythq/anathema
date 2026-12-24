@@ -52,7 +52,7 @@ pub const STAGES: &[Spec] = &[
 pub fn stage_of_step(step: &str) -> Option<&'static str> {
     // a part of a step ("extract/system", "aot/early", "apfs/volume") belongs to its step
     Some(match step.split('/').next().unwrap_or(step) {
-        "catalog" | "license" | "download" | "checksum" => "download",
+        "catalog" | "license" | "kept" | "download" | "checksum" => "download",
         "extract" => "unpack",
         "aot" | "aot-early" => "translate",
         "root" => "assemble",
@@ -109,6 +109,11 @@ impl Estimator {
             let cut = s.iter().position(|&(t, _)| t >= keep_from).unwrap_or(s.len() - 2).min(s.len() - 2);
             s.drain(..cut);
         }
+    }
+
+    /// Stage `i` starts to count something else, from a number that is not known yet.
+    pub fn recount(&mut self, i: usize) {
+        self.samples[i].clear();
     }
 
     /// Units per second over the recent past, once there is enough to say. None once nothing has moved for a while: the

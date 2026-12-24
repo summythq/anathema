@@ -67,8 +67,21 @@ pub struct Shared {
     busy_licence: AtomicBool,
     busy_hw: AtomicBool,
     busy_install: AtomicBool,
+    kept: Mutex<KeptNow>,
     /// what must never be written anywhere: the account password, Wi-Fi keys
     secrets: Mutex<Vec<String>>,
+}
+
+/// The download that is kept on the drive for after a restart (`crate::kept`), while it is being made.
+#[derive(Default)]
+struct KeptNow {
+    /// bytes there when this installation went on with an interrupted one
+    before: u64,
+    /// how often the note was written
+    count: u64,
+    /// bytes here and bytes in all, as the engine said last, and as the note says
+    now: (u64, u64),
+    noted: (u64, u64),
 }
 
 #[derive(Clone)]
@@ -156,6 +169,7 @@ impl Backend {
             busy_licence: AtomicBool::new(false),
             busy_hw: AtomicBool::new(false),
             busy_install: AtomicBool::new(false),
+            kept: Mutex::default(),
             secrets: Mutex::new(vec![]),
         });
         let (ram, cpus, battery) = sh.platform.machine();
@@ -257,6 +271,10 @@ fn run(sh: &Arc<Shared>, cmd: Cmd) {
             let d = sh.platform.disks();
             // asked before the lists are shown: once a drive is chosen it may be erased, and the answer with it
             let zone = sh.platform.other_time_zone(&d);
+            let kept = sh.platform.kept(&d);
+            for (_, k) in &kept {
+                sh.log("info", format!("an interrupted installation left its download on a drive here: {} bytes of {}", k.bytes, k.total));
+            }
             if let Some(z) = &zone {
                 sh.log("info", format!("another system on this PC is set to the time zone {z:?}"));
             }
@@ -265,6 +283,7 @@ fn run(sh: &Arc<Shared>, cmd: Cmd) {
                     s.other_zone = zone;
                 }
                 s.disks = d;
+                s.kept = kept;
                 s.disks_loaded = true;
             });
         }
@@ -1023,10 +1042,29 @@ impl Run<'_> {
         let mut open: Vec<&'static str> = vec![first];
         let mut current: &'static str = first;
         let mut explicit = false;
+        let fetching = args[0] == "fetch";
+        let downloading = fresh_stages(self.sh.state.lock().unwrap().media.is_some())[Self::index("download")].title;
         self.begin(current);
         let r = core::run(&cmd, &args, stdin, &self.sh.core, &|l| self.sh.raw_event(l), &mut |e| match e {
             CoreEvent::Step { id, title, timed } => {
                 explicit |= timed;
+                if id == "kept" || id == "download" {
+                    let title = if id == "kept" { CHECKING } else { downloading };
+                    let i = Self::index("download");
+                    // what was looked at is not what is downloaded: until the download's own count comes there is none
+                    // (a full bar and "Finishing this step" stood there with half of the download to go)
+                    let checked = self.sh.set(|s| {
+                        let st = &mut s.install.stages[i];
+                        let checked = std::mem::replace(&mut st.title, title) == CHECKING && title != CHECKING;
+                        if checked {
+                            (st.done, st.total) = (0, 0);
+                        }
+                        checked
+                    });
+                    if checked {
+                        self.est.lock().unwrap().recount(i);
+                    }
+                }
                 self.sh.core_log("info", format!("== {title}"));
                 // the kernel made beside another step is not a stage of its own: the startup files come last
                 let beside = explicit && id == "kernel" && !open.is_empty();
@@ -1065,7 +1103,12 @@ impl Run<'_> {
                 if step.as_deref() == Some("kernel") && !open.contains(&stage) {
                     return;
                 }
+                if fetching && current == "download" && matches!(step.as_deref(), None | Some("download")) {
+                    self.sh.kept.lock().unwrap().now = (done, total);
+                }
                 match step.as_deref() {
+                    // looked at, not downloaded: a count of its own, which the download's then takes the place of
+                    Some("kept") => self.progress(stage, done, total, &unit),
                     Some(part) => self.part_progress(stage, part, done, total, &unit),
                     None => self.progress(stage, done, total, &unit),
                 }
@@ -1177,6 +1220,9 @@ impl Run<'_> {
     }
 }
 
+/// The download stage's title while the engine looks at what an interrupted installation left.
+pub const CHECKING: &str = "Checking what is already here…";
+
 fn fresh_stages(from_drive: bool) -> Vec<Stage> {
     let title = |s: &eta::Spec| if from_drive && s.id == "download" { "Copying macOS from the USB drive…" } else { s.title };
     eta::STAGES.iter().map(|s| Stage { id: s.id, title: title(s), state: StageState::Pending, done: 0, total: 0, unit: String::new(), rate: None, secs: 0.0, left: 0.0, note: String::new() }).collect()
@@ -1282,7 +1328,12 @@ fn install_steps(run: &Run, disk: &Disk, resume: bool) -> Result<(), String> {
         run.begin("prepare");
         let now = sh.platform.disks();
         let place = sh.state.lock().unwrap().install.place.clone();
+        // going on with an interrupted installation: what the screen offered for this drive, and it must still be so
+        let again = crate::kept::on(&sh.state.lock().unwrap().kept, disk).filter(|k| k.place == place).cloned();
         let same = now.iter().find(|d| d.id == disk.id).is_some_and(|d| {
+            if again.is_some() {
+                return d.same_as(disk) && d.refusal.is_none();
+            }
             d.same_as(disk)
                 && match &place {
                     Place::Whole => d.refusal.is_none(),
@@ -1295,16 +1346,23 @@ fn install_steps(run: &Run, disk: &Disk, resume: bool) -> Result<(), String> {
             return Err(fail("prepare-check", format!("The {} ({}) is not the one that was chosen any more: it was removed, replaced or changed. {erased}", disk.friendly(), disk.model), "Choose the drive again."));
         }
         let macos = *sh.macos_size.lock().unwrap();
-        let layout = match &place {
-            Place::Whole => layout_with(disk.size, macos),
-            Place::Beside(r) => layout_beside(r.size, macos),
+        let layout = match (&again, &place) {
+            (Some(k), _) => Some(k.layout()),
+            (None, Place::Whole) => layout_with(disk.size, macos),
+            (None, Place::Beside(r)) => layout_beside(r.size, macos),
         }
         .ok_or_else(|| fail("prepare-check", "The drive is too small for the size that was chosen.".into(), ""))?;
         sh.log("info", format!("layout: macOS {}, build area {}", human_size(layout.macos), human_size(layout.scratch)));
-        let t = writing(sh, disk, || sh.platform.prepare_target(disk, layout, &place, &note)).map_err(|e| {
+        let prepare = || match &again {
+            Some(k) => sh.platform.prepare_again(disk, k, &note),
+            None => sh.platform.prepare_target(disk, layout, &place, &note),
+        };
+        let t = writing(sh, disk, prepare).map_err(|e| {
             let written = sh.state.lock().unwrap().written.contains(&disk.key());
             fail("prepare", format!("The drive could not be prepared: {}.", e.text), if written { "The drive may already have been erased." } else { "" })
         })?;
+        *sh.kept.lock().unwrap() = KeptNow { before: again.as_ref().map_or(0, |k| k.bytes), count: again.as_ref().map_or(0, |k| k.count), ..Default::default() };
+        sh.set(|s| s.install.kept = t.kept.is_some() && s.media.is_none());
         *sh.target.lock().unwrap() = Some(t.clone());
         run.end("prepare");
         t
@@ -1319,6 +1377,10 @@ fn install_steps(run: &Run, disk: &Disk, resume: bool) -> Result<(), String> {
     let sha = sh.licence_sha.lock().unwrap().clone();
     let mut fetch = vec!["fetch".to_string(), "--cache".into(), cache.clone(), "--accept-license".into(), "--license-sha256".into(), sha];
     fetch.extend(media_args(sh));
+    // (a copy of macOS on the USB drive is there after a restart as well)
+    if let Some(k) = target.kept.as_ref().filter(|_| sh.state.lock().unwrap().media.is_none()) {
+        fetch.extend(["--kept".to_string(), k.display().to_string(), "--kept-bytes".into(), sh.kept.lock().unwrap().before.to_string()]);
+    }
     run.core_patiently(fetch, None, "download").map_err(|()| "download".to_string())?;
     if stopped() {
         return Err("download".into());
@@ -1433,6 +1495,7 @@ fn erase_unfinished(sh: &Arc<Shared>, disk: Disk) {
             let d = sh.platform.disks();
             sh.set(|s| {
                 s.disks = d;
+                s.kept.retain(|(key, _)| *key != disk.key());
                 s.start_over = StartOver::Done(disk.id.clone());
             });
         }
@@ -1477,6 +1540,7 @@ fn keep_log(sh: &Arc<Shared>, done: &AtomicBool) {
     let mut said = false;
     loop {
         let last = done.load(Ordering::SeqCst);
+        note_kept(sh);
         if files.is_none() {
             let dir = sh.target.lock().unwrap().as_ref().and_then(|t| sh.platform.log_dir(t));
             if let Some(dir) = dir {
@@ -1509,6 +1573,25 @@ fn keep_log(sh: &Arc<Shared>, done: &AtomicBool) {
                 break;
             }
             std::thread::sleep(Duration::from_millis(250));
+        }
+    }
+}
+
+/// Writes on the drive how much of the download is there, when that changed.
+fn note_kept(sh: &Arc<Shared>) {
+    let Some(t) = sh.target.lock().unwrap().clone().filter(|t| t.kept.is_some()) else { return };
+    let mut k = sh.kept.lock().unwrap();
+    if k.now == k.noted || k.now.0 == 0 {
+        return;
+    }
+    k.count += 1;
+    match sh.platform.note_kept(&t, k.count, k.now.0, k.now.1) {
+        Ok(()) => k.noted = k.now,
+        Err(e) => {
+            // said once for each number of bytes, and the download goes on
+            k.noted = k.now;
+            drop(k);
+            sh.log("warn", format!("how much is downloaded could not be noted on the drive: {e}"));
         }
     }
 }
@@ -1566,7 +1649,8 @@ fn ticker(run: &Run, done: &AtomicBool) {
             // a line every thirty seconds, so the log shows what the PC was doing right up to its end
             if n % 120 == 0 {
                 let (stage, frac) = sh.set(|s| (s.install.active().map(|st| format!("{} {}/{} {}", st.id, st.done, st.total, st.unit)).unwrap_or_else(|| "between stages".into()), s.install.fraction));
-                sh.log("info", format!("status: {:.0} % ({stage}); {}; memory in use {} MiB", frac * 100.0, sensors.line(), sh.platform.mem_used_mib()));
+                let area = sh.target.lock().unwrap().as_ref().map_or(0, |t| sh.platform.scratch_used(t) / MIB);
+                sh.log("info", format!("status: {:.0} % ({stage}); {}; memory in use {} MiB, build area {area} MiB", frac * 100.0, sensors.line(), sh.platform.mem_used_mib()));
             }
         }
         let now = sh.work_time();

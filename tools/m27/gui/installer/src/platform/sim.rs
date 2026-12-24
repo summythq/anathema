@@ -1,6 +1,7 @@
 //! A pretend PC for the desktop build: design work, screenshots and tests without a disk to erase. It behaves
 //! as its scenario says and runs the fake core (src/bin/anathema-fake-core.rs), a replayed event stream.
 
+use crate::kept::Kept;
 use super::*;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Mutex;
@@ -65,6 +66,8 @@ pub struct Scenario {
     pub room: bool,
     /// the second drive holds an unfinished installation of ours, and a blank USB drive is plugged in
     pub unfinished: bool,
+    /// and its download is still there
+    pub kept: bool,
     /// the second drive holds a finished installation of ours whose boot partition cannot be read
     pub damaged: bool,
     pub blank_usb: bool,
@@ -87,7 +90,7 @@ pub struct Scenario {
 
 impl Default for Scenario {
     fn default() -> Self {
-        Scenario { boot_entry: String::new(), other: false, several: false, odd: false, net: SimNet::Wired, no_disks: false, speed: 60.0, fail: None, prepare: String::new(), battery: false, weak_pc: false, new_cpu: false, leak: false, side_by_side: false, hot: false, no_pack: false, slow_scan: false, room: false, unfinished: false, damaged: false, blank_usb: false, unrecognised: false, no_stick: false, slow_join: false, media: false, zone: None, twins: false, rebar: false, laptop: false }
+        Scenario { boot_entry: String::new(), odd: false, other: false, several: false, net: SimNet::Wired, no_disks: false, speed: 60.0, fail: None, prepare: String::new(), battery: false, weak_pc: false, new_cpu: false, leak: false, side_by_side: false, hot: false, no_pack: false, slow_scan: false, room: false, unfinished: false, kept: false, damaged: false, blank_usb: false, unrecognised: false, no_stick: false, slow_join: false, media: false, zone: None, twins: false, rebar: false, laptop: false }
     }
 }
 
@@ -132,6 +135,7 @@ impl Scenario {
                 "nopack" => sc.no_pack = true,
                 "room" => sc.room = true,
                 "unfinished" => sc.unfinished = true,
+                "kept" => (sc.unfinished, sc.kept) = (true, true),
                 "damaged" => sc.damaged = true,
                 "unrecognised" => sc.unrecognised = true,
                 "blankusb" => sc.blank_usb = true,
@@ -179,6 +183,9 @@ pub struct Sim {
     /// "saved to the stick" as (reason, text)
     pub beside: std::sync::atomic::AtomicUsize,
     pub unfinished_erased: std::sync::atomic::AtomicUsize,
+    /// how often an interrupted installation was gone on with, and the last note on the drive: (count, bytes, total)
+    pub again: std::sync::atomic::AtomicUsize,
+    pub noted: Mutex<Option<(u64, u64, u64)>>,
     pub chosen: Mutex<crate::model::Start>,
     picked: Mutex<Option<usize>>,
     pub saved_logs: Mutex<Vec<(String, String)>>,
@@ -207,7 +214,7 @@ impl Sim {
         static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let dir = std::env::temp_dir().join(format!("anathema-installer-sim-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
         let _ = std::fs::create_dir_all(&dir);
-        Sim { unplugged: AtomicBool::new(sc.battery), sc, no_link: AtomicBool::new(false), no_answer: AtomicBool::new(false), no_internet: dir.join("no-internet"), asking: Mutex::default(), wifi_joined: AtomicBool::new(false), phone_plugged: AtomicU32::new(1), phone_times: AtomicU32::new(1), phone_up: AtomicU32::new(0), phone_asked: AtomicU32::new(0), phone_charging: AtomicBool::new(false), cable_too: AtomicBool::new(false), b43_fetched: AtomicBool::new(false), static_ok: AtomicBool::new(false), dir, power: Mutex::new(None), swapped: AtomicBool::new(false), erased: std::sync::atomic::AtomicUsize::new(0), beside: std::sync::atomic::AtomicUsize::new(0), unfinished_erased: std::sync::atomic::AtomicUsize::new(0), chosen: Default::default(), picked: Default::default(), saved_logs: Mutex::new(Vec::new()), speed: std::sync::atomic::AtomicUsize::new(100) }
+        Sim { unplugged: AtomicBool::new(sc.battery), sc, no_link: AtomicBool::new(false), no_answer: AtomicBool::new(false), no_internet: dir.join("no-internet"), asking: Mutex::default(), wifi_joined: AtomicBool::new(false), phone_plugged: AtomicU32::new(1), phone_times: AtomicU32::new(1), phone_up: AtomicU32::new(0), phone_asked: AtomicU32::new(0), phone_charging: AtomicBool::new(false), cable_too: AtomicBool::new(false), b43_fetched: AtomicBool::new(false), static_ok: AtomicBool::new(false), dir, power: Mutex::new(None), swapped: AtomicBool::new(false), erased: std::sync::atomic::AtomicUsize::new(0), beside: std::sync::atomic::AtomicUsize::new(0), unfinished_erased: std::sync::atomic::AtomicUsize::new(0), again: Default::default(), noted: Mutex::new(None), chosen: Default::default(), picked: Default::default(), saved_logs: Mutex::new(Vec::new()), speed: std::sync::atomic::AtomicUsize::new(100) }
     }
     fn pause(&self, secs: f64) {
         // the UI's waiting states should be seen, but tests should not crawl
@@ -613,7 +620,26 @@ impl Platform for Sim {
         self.pause(1.0);
         let work = self.dir.join("work");
         std::fs::create_dir_all(&work).map_err(|e| e.to_string())?;
-        Ok(Target { disk: disk.clone(), layout, work, esp_dev: "/dev/sim-esp".into(), macos_dev: "/dev/sim-macos".into(), place: place.clone(), numbers: [1, 2, 3], unique: [[1; 16], [2; 16], [3; 16]] })
+        Ok(Target { disk: disk.clone(), layout, work, esp_dev: "/dev/sim-esp".into(), macos_dev: "/dev/sim-macos".into(), place: place.clone(), numbers: [1, 2, 3], unique: [[1; 16], [2; 16], [3; 16]], kept: Some(self.dir.join("kept")) })
+    }
+    fn kept(&self, disks: &[Disk]) -> Vec<(DriveKey, Kept)> {
+        let there = self.sc.kept && self.unfinished_erased.load(Ordering::SeqCst) == 0;
+        disks.iter().filter(|d| there && d.is_unfinished()).map(|d| (d.key(), Kept { bytes: 6_240_000_000, total: 10_140_000_000, place: Place::Whole, esp: d.parts[0].size, macos: d.parts[1].size, scratch: d.parts[2].size, numbers: [1, 2, 3], unique: [[1; 16], [2; 16], [3; 16]], count: 7 })).collect()
+    }
+    fn prepare_again(&self, disk: &Disk, kept: &Kept, note: Note) -> Result<Target, DriveError> {
+        if !self.disks().iter().any(|d| d.same_as(disk) && self.kept(std::slice::from_ref(d)).iter().any(|(_, k)| k == kept)) {
+            return Err(DriveError::nothing_written("the download on the drive is not the one that was there a moment ago. Nothing was changed"));
+        }
+        note("going on with the interrupted installation: the download stays, everything else is erased");
+        self.pause(1.0);
+        self.again.fetch_add(1, Ordering::SeqCst);
+        let work = self.dir.join("work");
+        std::fs::create_dir_all(&work).map_err(|e| e.to_string())?;
+        Ok(Target { disk: disk.clone(), layout: kept.layout(), work, esp_dev: "/dev/sim-esp".into(), macos_dev: "/dev/sim-macos".into(), place: kept.place.clone(), numbers: kept.numbers, unique: kept.unique, kept: Some(self.dir.join("kept")) })
+    }
+    fn note_kept(&self, _target: &Target, count: u64, bytes: u64, total: u64) -> Result<(), String> {
+        *self.noted.lock().unwrap() = Some((count, bytes, total));
+        Ok(())
     }
     fn scratch_used(&self, _target: &Target) -> u64 {
         41 * GIB

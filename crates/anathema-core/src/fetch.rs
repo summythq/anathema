@@ -204,6 +204,10 @@ fn fetch_store(a: &Args, cache: &Path, p: &Product) -> Result<i32> {
     let dir = cache.join(STORE_NAME);
     let store = Arc::new(blockstore::Store::open(&dir, &p.url, Some(list))?);
     anyhow::ensure!(store.len() == p.size, "the server's package is {} bytes, the catalog says {}", store.len(), p.size);
+    #[cfg(target_os = "linux")]
+    if let Some(at) = a.opt("kept") {
+        take_kept(&store, Path::new(at), a.opt("kept-bytes").and_then(|n| n.parse().ok()).unwrap_or(0))?;
+    }
     ev::log("Working out which parts of the package the build needs");
     let parts: Vec<String> = crate::root::INPUT_PARTS.map(str::to_string).to_vec();
     let plan = m27::installer_plan(store.clone(), &parts)?;
@@ -223,6 +227,25 @@ fn fetch_store(a: &Args, cache: &Path, p: &Product) -> Result<i32> {
     }
     ev::emit(json!({"event": "fetched", "path": dir.display().to_string(), "build": BUILD}));
     Ok(0)
+}
+
+/// `--kept PATH`: every block also goes to this bare stretch of a drive, and what an interrupted download left there
+/// (`--kept-bytes`, about) is taken over first, each block only when it is the one in the chunk list Apple just sent.
+#[cfg(target_os = "linux")]
+fn take_kept(store: &blockstore::Store, at: &Path, expected: u64) -> Result<()> {
+    if expected > 0 {
+        ev::step("kept", "Checking what is already here");
+    }
+    let prog = std::sync::Mutex::new(ev::Progress::new("bytes"));
+    match store.keep_copies(at, expected, &|a, b| prog.lock().unwrap().at(a, b)) {
+        Ok(f) if expected > 0 => ev::log(format!("from the download before: {:.2} GB are right and are not downloaded again, {} pieces are not and are", f.bytes as f64 / 1e9, f.wrong)),
+        Ok(_) => ev::log("the download is also kept outside the build area, for after a restart"),
+        Err(e) => ev::warn(format!("the download is not kept for after a restart: {e:#}")),
+    }
+    if expected > 0 {
+        ev::step("download", "Downloading macOS 27.3 from Apple");
+    }
+    Ok(())
 }
 
 /// Connections a store download uses (one already fills most lines; four filled 113 of 113 MB/s in tests).

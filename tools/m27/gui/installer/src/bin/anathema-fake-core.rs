@@ -197,6 +197,17 @@ fn main() {
             if let Some(cache) = opt(&args, "--cache") {
                 let _ = std::fs::create_dir_all(cache);
             }
+            // blocks from before: looked at, then the download
+            if let Some(n) = opt(&args, "--kept-bytes").and_then(|n| n.parse::<u64>().ok()).filter(|n| *n > 0) {
+                emit(r#"{"event":"step","id":"kept","title":"Checking what is already here"}"#);
+                for i in 1..=20 {
+                    std::thread::sleep(Duration::from_secs_f64(1.0 / speed));
+                    emit(&serde_json::json!({"event": "progress", "step": "kept", "done": n / 20 * i, "total": n, "unit": "bytes"}).to_string());
+                }
+                // the real one works out here which parts it needs, before it counts them
+                emit(r#"{"event":"step","id":"download","title":"Downloading macOS 27.3 from Apple"}"#);
+                std::thread::sleep(Duration::from_secs(1));
+            }
             replay(FETCH, speed, fail_at);
         }
         Some("build") => {

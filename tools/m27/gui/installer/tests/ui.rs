@@ -1716,3 +1716,76 @@ fn a_page_with_more_below_scrolls_with_the_keyboard() {
         }
     }
 }
+
+// ---- a download that outlived a restart
+
+fn words(st: &Stage) -> String {
+    st.app.last_widgets.iter().map(|w| w.label.clone()).collect::<Vec<_>>().join("\n")
+}
+
+#[test]
+fn an_interrupted_installation_goes_on_with_its_download_after_a_new_confirmation() {
+    let mut st = stage("kept,speed=300");
+    to_disk_screen(&mut st);
+    st.settle();
+    let sim = st.sim.clone();
+    let count = |a: &std::sync::atomic::AtomicUsize| a.load(Ordering::SeqCst);
+    st.wait("the look for other systems", |s| !matches!(s.other, OtherSystem::Looking) || !s.disks.is_empty()).unwrap();
+    assert!(st.click("Continue"), "{}", words(&st));
+    st.settle();
+    // nothing goes on by itself: the erasing is asked about again
+    assert!(matches!(&st.app.dialog, Dialog::Erase(_) | Dialog::Which(_)), "the question before erasing");
+    if matches!(st.app.dialog, Dialog::Which(_)) {
+        st.app.dialog = Dialog::None;
+        st.wait("the look for other systems", |s| !matches!(s.other, OtherSystem::Looking)).unwrap();
+        assert!(st.click("Continue"));
+    }
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert_eq!((count(&sim.erased), count(&sim.again)), (0, 0));
+    st.step_dt(vec![], 2.5);
+    st.settle();
+    assert!(!st.click("Erase and install"));
+    assert!(st.click("Erase and continue"));
+    // the checking is over in a moment: on a busy machine it is already past when the test looks
+    st.wait("the checking", |s| s.install.stages.iter().any(|x| x.title == anathema_installer::backend::CHECKING || (x.id == "download" && x.title.starts_with("Downloading")))).unwrap();
+    st.wait("the end of the checking", |s| s.install.stages.iter().any(|x| x.id == "download" && x.title.starts_with("Downloading"))).unwrap();
+    let (done, total) = st.app.backend.state(|s| s.install.stages.iter().find(|x| x.id == "download").map(|x| (x.done, x.total)).unwrap());
+    assert!(total == 0 || done < total, "{done} of {total}: what was checked is not shown as downloaded");
+    st.wait("the download", |s| s.install.stages.iter().any(|x| x.id == "download" && x.title.starts_with("Downloading") && x.done > 0)).unwrap();
+    st.wait("the end of the download", |s| s.install.waiting_for_account).unwrap();
+    assert_eq!((count(&sim.erased), count(&sim.again), count(&sim.beside)), (0, 1, 0), "the drive is not laid out anew");
+    assert!(log_text(&st).contains("--kept-bytes 6240000000"));
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while sim.noted.lock().unwrap().is_none_or(|n| n.1 != n.2) && std::time::Instant::now() < until {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    let (n, bytes, total) = sim.noted.lock().unwrap().expect("a note");
+    assert!(n > 7 && bytes == total && total > 1_000_000_000, "{n} {bytes} {total}: newer than the one that was there");
+}
+
+#[test]
+fn start_over_throws_the_download_away() {
+    let mut st = stage("kept,speed=300");
+    to_disk_screen(&mut st);
+    st.settle();
+    assert!(st.click("Start over"));
+    st.step_dt(vec![], 2.5);
+    st.settle();
+    assert!(st.click("Erase it"));
+    st.wait("the erasing", |s| matches!(s.start_over, StartOver::Done(_))).unwrap();
+    assert!(st.app.backend.state(|s| s.kept.is_empty()));
+    assert_eq!(st.sim.unfinished_erased.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn a_new_installation_keeps_its_download_and_a_copy_on_the_stick_needs_none() {
+    for (scenario, kept) in [("speed=300", true), ("media,speed=300", false)] {
+        let mut st = stage(scenario);
+        to_disk_screen(&mut st);
+        confirm_and_fill_account(&mut st);
+        st.wait("the download", |s| s.install.stages.iter().any(|x| x.id == "download" && x.done > 0)).unwrap();
+        assert_eq!(log_text(&st).contains("--kept-bytes 0"), kept, "{scenario}");
+        assert_eq!(st.app.stop_question().contains("What is downloaded stays there"), kept, "{scenario}");
+        assert!(!st.app.backend.state(|s| s.install.stages.iter().any(|x| x.title == anathema_installer::backend::CHECKING)));
+    }
+}

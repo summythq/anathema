@@ -155,8 +155,15 @@ pub struct Snap {
     pub other_zone: Option<String>,
     pub vendor: String,
     pub written: Vec<DriveKey>,
+    pub kept: Vec<(DriveKey, crate::kept::Kept)>,
     pub boot_changed: Option<bool>,
     pub media: Option<std::path::PathBuf>,
+}
+
+impl Snap {
+    pub fn kept_on(&self, d: &Disk) -> Option<&crate::kept::Kept> {
+        crate::kept::on(&self.kept, d)
+    }
 }
 
 pub struct App {
@@ -460,6 +467,8 @@ impl App {
     /// After a stop.
     pub fn stopped_note(&self) -> &'static str {
         match self.written_beside() {
+            (true, true) if self.snap.install.kept => "The space that was set aside for macOS has no system on it. Everything else on the drive is as it was. What was downloaded stays there: to go on, start this PC from the installer again.",
+            (true, false) if self.snap.install.kept => "The drive was erased and has no system on it. What was downloaded stays there: to go on, start this PC from the installer again.",
             (true, true) => "The space that was set aside for macOS is empty and has no system on it. Everything else on the drive is as it was. To install, start this PC from the installer again.",
             (true, false) => "The drive was erased and has no system on it. To install, start this PC from the installer again.",
             (false, _) => "Nothing on the drive was changed. To install, start this PC from the installer again.",
@@ -469,10 +478,14 @@ impl App {
     /// Before a stop.
     pub fn stop_question(&self) -> String {
         let drive = self.snap.install.disk.as_ref().map(|d| format!("your {}", drive_name(&self.snap.disks, d))).unwrap_or_else(|| "the drive".to_string());
-        let fetched = if self.snap.media.is_some() { "copying" } else { "download" };
+        let later = match self.snap.media {
+            _ if self.snap.install.kept => "What is downloaded stays there. To install later you start this PC from the installer again and go on with it.",
+            Some(_) => "To install later you start again from the beginning, copying included.",
+            None => "To install later you start again from the beginning, download included.",
+        };
         match self.written_beside() {
-            (true, true) => format!("If you stop now, the space on {drive} that was set aside for macOS is left empty and unusable until you install again. Everything else on it is as it was. To install later you start again from the beginning, {fetched} included."),
-            (true, false) => format!("If you stop now, {drive} is left unusable: it has already been erased and has no system on it. Nothing else in this PC is touched. To install later you start again from the beginning, {fetched} included."),
+            (true, true) => format!("If you stop now, the space on {drive} that was set aside for macOS is left empty and unusable until you install again. Everything else on it is as it was. {later}"),
+            (true, false) => format!("If you stop now, {drive} is left unusable: it has already been erased and has no system on it. Nothing else in this PC is touched. {later}"),
             (false, _) => format!("Nothing on {drive} has been changed so far. To install later you start again from the beginning."),
         }
     }
@@ -496,6 +509,9 @@ impl App {
     /// there. A drive that cannot be erased (it has no whole-drive use) is only ever offered beside.
     pub fn chosen_place(&self) -> Place {
         let Some(d) = self.chosen_disk() else { return Place::Whole };
+        if let Some(k) = self.snap.kept_on(&d) {
+            return k.place.clone();
+        }
         let regions = d.regions();
         match self.beside {
             Some(i) if i < regions.len() => Place::Beside(regions[i].clone()),
@@ -571,6 +587,9 @@ impl App {
     /// The layout the chosen drive gets with the size the user picked.
     pub fn chosen_layout(&self) -> Option<crate::model::Layout> {
         let d = self.chosen_disk()?;
+        if let Some(k) = self.snap.kept_on(&d) {
+            return Some(k.layout());
+        }
         match self.chosen_place() {
             Place::Whole => {
                 let want = match self.macos_size {
@@ -1041,6 +1060,7 @@ impl App {
                 if !armed {
                     ctx.request_repaint_after(std::time::Duration::from_millis(100));
                 }
+                let kept = self.snap.kept_on(&disk).map(|k| k.amount());
                 w::modal(ctx, "erase", "Erase this drive?", 540.0, |ui| {
                     w::scroll_body(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = S12;
@@ -1056,6 +1076,9 @@ impl App {
                             bullet(ui, l);
                         }
                         ui.spacing_mut().item_spacing.y = S12;
+                    }
+                    if let Some(amount) = &kept {
+                        w::para(ui, Type::Body, INK, format!("Only the download from before stays ({amount}). The installation goes on with it."));
                     }
                     // the moment that counts: what "Check this PC" warned about, once more, in one line
                     if let Some(warn) = self.wont_start() {
@@ -1073,7 +1096,7 @@ impl App {
                         if r.clicked() {
                             close = true;
                         }
-                        if w::button(ui, Btn::Danger, "Erase and install", armed).clicked() {
+                        if w::button(ui, Btn::Danger, if kept.is_some() { "Erase and continue" } else { "Erase and install" }, armed).clicked() {
                             go = true;
                         }
                     });
@@ -1095,19 +1118,26 @@ impl App {
                 if !armed {
                     ctx.request_repaint_after(std::time::Duration::from_millis(100));
                 }
-                let layout = layout_beside(region.size, self.macos_size.filter(|m| *m != u64::MAX).or_else(|| (self.macos_size == Some(u64::MAX)).then(|| macos_room_beside(region.size)).flatten()));
+                let again = self.snap.kept_on(&disk).filter(|k| k.place == Place::Beside(region.clone())).cloned();
+                let layout = again.as_ref().map(|k| k.layout()).or_else(|| layout_beside(region.size, self.macos_size.filter(|m| *m != u64::MAX).or_else(|| (self.macos_size == Some(u64::MAX)).then(|| macos_room_beside(region.size)).flatten())));
                 w::modal(ctx, "beside", "Install next to what is on this drive?", 540.0, |ui| {
                     w::scroll_body(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = S12;
                     w::notice(ui, Tone::Note, &upper(&disk.friendly()), &crate::screens::which_drive(&disk), |_| {});
-                    if let Some(n) = region.partition {
+                    if let Some(k) = &again {
+                        w::para(ui, Type::Body, INK, format!("The installation that was interrupted is started again in its own space. What it left there is erased, only its download stays ({}). Everything else stays exactly as it is:", k.amount()));
+                    } else if let Some(n) = region.partition {
                         let what = disk.parts.iter().find(|p| p.number == n).map(|p| format!("{} ({})", crate::screens::part_label(p).trim_end_matches('.'), human_size(p.size))).unwrap_or_else(|| "an empty section".to_string());
                         w::para(ui, Type::Body, INK, format!("One section is replaced: {what}. It looks empty, and it is the only thing on this drive that goes. Everything else stays exactly as it is:"));
                     } else {
                         w::para(ui, Type::Body, INK, "Nothing on this drive is erased or changed. These stay exactly as they are:");
                     }
                     ui.spacing_mut().item_spacing.y = S4;
-                    let kept = crate::screens::what_is_kept(&disk, &region);
+                    let mut others = (*disk).clone();
+                    if let Some(k) = &again {
+                        others.parts.retain(|p| !k.numbers.contains(&p.number));
+                    }
+                    let kept = crate::screens::what_is_kept(&others, &region);
                     if kept.is_empty() {
                         bullet(ui, "Nothing: this drive has no other sections.");
                     }
@@ -1115,7 +1145,7 @@ impl App {
                         bullet(ui, k);
                     }
                     ui.spacing_mut().item_spacing.y = S12;
-                    let what = if region.partition.is_some() { "the empty section" } else { "free space" };
+                    let what = if again.is_some() { "its space" } else if region.partition.is_some() { "the empty section" } else { "free space" };
                     match layout {
                         Some(l) => w::para(ui, Type::Body, INK2, format!("macOS goes into {} of {what}: {} for macOS, and the rest is working space while installing, which is free again afterwards.", human_size(region.size), human_size(l.macos))),
                         None => w::para(ui, Type::Body, INK2, format!("macOS goes into {} of {what}.", human_size(region.size))),
@@ -1133,7 +1163,7 @@ impl App {
                         if r.clicked() {
                             close = true;
                         }
-                        if w::button(ui, Btn::Plain, "Install next to it", armed).clicked() {
+                        if w::button(ui, Btn::Plain, if again.is_some() { "Erase and continue" } else { "Install next to it" }, armed).clicked() {
                             go = true;
                         }
                     });
@@ -1189,11 +1219,13 @@ impl App {
                         w::notice(ui, Tone::Warn, &upper(&disk.friendly()), &crate::screens::which_drive(&disk), |_| {});
                         if disk.stopped_beside() {
                             w::para(ui, Type::Body, INK2, "macOS was started next to other things on this drive and never finished. Those sections are removed and their room is free again. Everything else on the drive stays exactly as it is.");
-                            w::para(ui, Type::Body, INK2, "This can’t be undone. No other drive is touched.");
                         } else {
                             w::para(ui, Type::Body, INK2, "macOS was started on this drive and never finished, so nothing on it works. It will be erased and the drive left empty, ready for a new installation.");
-                            w::para(ui, Type::Body, INK2, "This can’t be undone. No other drive is touched.");
                         }
+                        if let Some(k) = self.snap.kept_on(&disk) {
+                            w::para(ui, Type::Body, INK, format!("The download from before goes too ({}). A new installation downloads it again.", k.amount()));
+                        }
+                        w::para(ui, Type::Body, INK2, "This can’t be undone. No other drive is touched.");
                         buttons(ui, &mut |ui| {
                             let r = w::button(ui, Btn::Primary, "Cancel", true);
                             if self.take_focus("Cancel") {
@@ -1531,7 +1563,7 @@ pub fn bullet(ui: &mut Ui, s: &str) {
 }
 
 pub fn snapshot(b: &Backend) -> Snap {
-    b.state(|s| Snap { net: s.net.clone(), hw: s.hw.clone(), licence: s.licence.clone(), disks: s.disks.clone(), disks_loaded: s.disks_loaded, install: s.install.clone(), versions: s.versions.clone(), translator: s.translator.clone(), start_over: s.start_over.clone(), boot_move: s.boot_move.clone(), other: s.other.clone(), other_zone: s.other_zone.clone(), vendor: s.vendor.clone(), written: s.written.clone(), boot_changed: s.boot_changed, media: s.media.clone() })
+    b.state(|s| Snap { net: s.net.clone(), hw: s.hw.clone(), licence: s.licence.clone(), disks: s.disks.clone(), disks_loaded: s.disks_loaded, install: s.install.clone(), versions: s.versions.clone(), translator: s.translator.clone(), start_over: s.start_over.clone(), boot_move: s.boot_move.clone(), other: s.other.clone(), other_zone: s.other_zone.clone(), vendor: s.vendor.clone(), written: s.written.clone(), kept: s.kept.clone(), boot_changed: s.boot_changed, media: s.media.clone() })
 }
 
 /// The first letter as a capital, for a phrase that starts a line.
