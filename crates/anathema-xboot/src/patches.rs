@@ -759,6 +759,37 @@ pub fn intel_needs_cpuid_spoof(leaf1_eax: u32) -> bool {
     family != 6 || !KERNEL_INTEL_MODELS.contains(&(model as u8))
 }
 
+/// Intel's low-power family 6 processors with SSE4.2: Silvermont, Airmont, Goldmont, Tremont and Gracemont alone.
+/// They lack model-specific registers the kernel reads on every Intel Core (0x194 in tsc_init for one), and reading a
+/// register that is not there stops the kernel before it can print anything.
+pub fn intel_low_power(leaf1_eax: u32) -> bool {
+    let (family, model) = cpuid_family_model(leaf1_eax);
+    family == 6 && [0x37, 0x4a, 0x4d, 0x4c, 0x5a, 0x5c, 0x5f, 0x7a, 0x86, 0x96, 0x9c, 0x8a, 0xbe].contains(&model)
+}
+
+/// Silvermont and Airmont have two programmable performance counters, the kernel writes four. Raising the version
+/// cpc_early_init asks for leaves the counters unused, as on AMD processors.
+pub const LOW_POWER_PATCHES: &[Patch] = &[
+    Patch {
+        va: 0xffff_ff80_0041_4384,
+        expect: &[0x80, 0xb8, 0x38, 0x01, 0x00, 0x00, 0x02],
+        replace: &[0x80, 0xb8, 0x38, 0x01, 0x00, 0x00, 0xff],
+        why: "cpc_early_init: leave the performance counters unused (low-power intel)",
+    },
+    Patch {
+        va: 0xffff_ff80_0041_43c8,
+        expect: &[0x80, 0xb8, 0x38, 0x01, 0x00, 0x00, 0x02],
+        replace: &[0x80, 0xb8, 0x38, 0x01, 0x00, 0x00, 0xff],
+        why: "cpc_early_init: leave the performance counters unused (low-power intel), second check",
+    },
+];
+
+/// The two reads of MSR 0x35 (core and thread count) in cpuid_set_info, replaced by counts from cpuid.
+pub fn core_count_patches(cores: u32, threads: u32) -> Vec<DynPatch> {
+    let t = AmdTopology { cores, threads, llc_threads: 1 };
+    amd_topology_patches(&t).into_iter().filter(|p| p.why.contains("msr 0x35")).collect()
+}
+
 /// Writes the CPUID Haswell spoof cave and patches the check site to jump through it.
 pub fn build_amd_cpuid_spoof_cave(
     site: &mut [u8],

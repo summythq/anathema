@@ -51,7 +51,7 @@ mod uefi_app {
     };
     use core::fmt::Write;
     use anathema_xboot::patches::{
-        apply_dyn_patch_in_buf, apply_patch_in_buf, cpuid_family_model, intel_needs_cpuid_spoof, amd_topology, amd_topology_patches, AmdTopology, build_amd_cpuid_spoof_cave, patch_jmp_rel32, patch_pci_10bit_tags, patch_xhci_intx,
+        apply_dyn_patch_in_buf, apply_patch_in_buf, cpuid_family_model, intel_needs_cpuid_spoof, intel_low_power, core_count_patches, LOW_POWER_PATCHES, amd_topology, amd_topology_patches, AmdTopology, build_amd_cpuid_spoof_cave, patch_jmp_rel32, patch_pci_10bit_tags, patch_xhci_intx,
         commpage_enter_blob_fits, loadkexts_blob_fits, patch_tsc_ratio_site,
         relocate_marker_cave_in_place, relocate_placeholder, COMMPAGE_ENTER_PLACEHOLDER,
         LOADKEXTS_PLACEHOLDER, MARKER_CAVE_MAX, Patch, PatchOutcome, AMD_BACK_PA, AMD_CAVE_PA, AMD_PATCHES,
@@ -222,6 +222,20 @@ mod uefi_app {
             out.push((saved_table_name(t, n), t));
         }
         out
+    }
+
+    // cores and threads of the package from cpuid leaf 0xb; without it, leaf 1's count with one thread per core
+    fn read_intel_counts() -> (u32, u32) {
+        use core::arch::x86_64::{__cpuid, __cpuid_count};
+        if __cpuid(0).eax >= 0xb {
+            let per_core = __cpuid_count(0xb, 0).ebx & 0xffff;
+            let threads = __cpuid_count(0xb, 1).ebx & 0xffff;
+            if per_core != 0 && threads >= per_core {
+                return (threads / per_core, threads);
+            }
+        }
+        let threads = (__cpuid(1).ebx >> 16 & 0xff).max(1);
+        (threads, threads)
     }
 
     fn read_amd_topology() -> AmdTopology {
@@ -2138,7 +2152,17 @@ mod uefi_app {
         };
         // Build the vectors before ExitBootServices. The kernel patch loop
         // runs after the UEFI allocator is gone and must only borrow them.
-        let topo_patches = topo.as_ref().map(amd_topology_patches).unwrap_or_default();
+        // low-power intel processors also need the amd set's msr and xcpm patches, and their core count from cpuid
+        let low_power = !is_amd && intel_low_power(leaf1_eax);
+        let topo_patches = match topo.as_ref() {
+            Some(t) => amd_topology_patches(t),
+            None if low_power => {
+                let (cores, threads) = read_intel_counts();
+                println!("low-power intel processor: {} cores, {} threads, msr and power management patches", cores, threads);
+                core_count_patches(cores, threads)
+            }
+            None => Vec::new(),
+        };
         if let Some(t) = topo {
             println!(
                 "amd cpu detected: {} cores, {} threads, {} threads per last level cache",
@@ -3186,7 +3210,7 @@ mod uefi_app {
             // NECP_PATCHES is left out: its address is from the 27.2 kernel, and a 4-byte expect could match by
             // chance on 27.3. Re-add it with a 27.3 address once someone finds the 27.3 site.
             // the amd list stays last: the loop below finds it with lists.last()
-            let lists: [&[Patch]; 8] = [
+            let lists: [&[Patch]; 9] = [
                 EARLY_VM_PATCHES,
                 AMFI_STANDIN_PATCHES,
                 if want_csr_internal { CSR_INTERNAL_PATCHES } else { empty },
@@ -3194,7 +3218,8 @@ mod uefi_app {
                 WORK_INTERVAL_PATCHES,
                 vm_patches(hypervisor),
                 if have_kext { empty } else { NOKEXT_PATCHES },
-                if want_amd_patch { AMD_PATCHES } else { empty },
+                if low_power { LOW_POWER_PATCHES } else { empty },
+                if want_amd_patch || low_power { AMD_PATCHES } else { empty },
             ];
             for pt in lists.iter().flat_map(|l| l.iter()) {
                 // on an intel cpu (a kvm guest with no intel power-management msrs) only the msr patches of the amd
