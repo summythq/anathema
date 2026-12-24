@@ -186,7 +186,10 @@ final class CompanionModel {
     /// Stored in UserDefaults, so it is computed. The two calls tell Observation when it is read and changed.
     var autoCheck: Bool {
         get { access(keyPath: \.autoCheck); return prefs.autoCheck }
-        set { withMutation(keyPath: \.autoCheck) { prefs.autoCheck = newValue } }
+        set {
+            withMutation(keyPath: \.autoCheck) { prefs.autoCheck = newValue }
+            services?.setCheckJob(newValue)
+        }
     }
 
     init(appVersion: String, provider: any SystemInfoProvider, compatProvider: CompatProvider, checker: UpdateChecker?,
@@ -226,6 +229,8 @@ final class CompanionModel {
         showLastResult()
         resetBuild()
         if autoCheck { await checkForUpdates(manual: false) }
+        // after that check: launchd starts a new job at once, and it must find that today is done
+        services?.setCheckJob(autoCheck)
     }
 
     /// What status.json says about a job that ended while nobody was looking. Read once.
@@ -264,6 +269,7 @@ final class CompanionModel {
         await checkForSystemUpdate(manual: manual)
         await checkForAppUpdate(manual: manual)
         await checkForDrivers(manual: manual)
+        noteCheck()
     }
 
     private func checkForSystemUpdate(manual: Bool) async {
@@ -418,6 +424,8 @@ final class CompanionModel {
         switch error {
         case let e as RevocationError:
             return UpdateFailure(message: e.plain, todo: "Nothing was installed.", details: e.technical, retry: retry)
+        case StageError.full(let needs):
+            return .full(needs: needs, details: StageError.full(needs: needs).technical, retry: retry)
         case let e as StageError:
             return UpdateFailure(message: e.plain, todo: "Nothing was installed. Try again later.", details: e.technical, retry: retry)
         case HelperError.timedOut:

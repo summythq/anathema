@@ -66,6 +66,11 @@ struct Sidebar: View {
                             Rectangle().strokeBorder(Theme.ink2, lineWidth: 2).frame(width: 12, height: 12)
                         }
                         Text(pane.title).font(AppFonts.sys(14, bold: selected)).foregroundStyle(selected ? Theme.ink : Theme.ink2)
+                            .lineLimit(1).fixedSize()
+                        if new(pane) {
+                            Text("New").font(AppFonts.sys(12, bold: true)).foregroundStyle(Theme.paper)
+                                .padding(.horizontal, 4).padding(.vertical, 1).background(Theme.ink).fixedSize()
+                        }
                         Spacer(minLength: 0)
                     }
                     .padding(.vertical, 6)
@@ -73,7 +78,7 @@ struct Sidebar: View {
                 }
                 .buttonStyle(.plain)
                 .keyboardShortcut(KeyEquivalent(Character(String(pane.rawValue + 1))), modifiers: .command)
-                .accessibilityLabel(pane.title)
+                .accessibilityLabel(new(pane) ? "\(pane.title), something new" : pane.title)
                 .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
             }
             Spacer()
@@ -84,6 +89,10 @@ struct Sidebar: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Sections")
     }
+}
+
+extension Sidebar {
+    private func new(_ pane: Pane) -> Bool { pane == .updates && model.somethingNew }
 }
 
 /// The statement above the window and the window itself.

@@ -17,7 +17,7 @@ The interface uses SwiftUI and AppKit. It queries hardware through IOKit and `sy
 Same look and rules as the installer: brand kit edition 3 (grey desk, white windows, Pixelify for the system voice, condensed Garamond for ours), plain words, one obvious action per screen, details behind a "Details" disclosure.
 
 1. **This Mac.** The dashboard. Top: "Anathema 1.2.3, macOS 27.3 (build)". Then a short list of versions: loader, driver set, core files. Below it the hardware, one row per part with the verdict chip and note from the hardware database ("Works", "Partly works", "Untested", "Not yet"), using the same code as the installer's check screen (`AnathemaKit` compat and hwdb). Technical ids sit under each row's Details.
-2. **Updates.** Shows "You are up to date" or "A system update is available." with the release notes and one button. A switch "Check for updates automatically" is on by default and explained in one plain paragraph (see Privacy). Turning it off shows a warning that they will miss fixes.
+2. **Updates.** Shows "You are up to date" or "A system update is available." with the release notes and one button. When only the app has something new, the headline says that instead. "New" stands beside Updates in the sidebar while something is offered. Someone who is no administrator is told so before anything is downloaded, and a full drive is named as the reason. A switch "Check for updates automatically" is on by default and explained in one plain paragraph (see Privacy). Turning it off shows a warning that they will miss fixes.
 3. **Report.** Two buttons: "Report a problem" (issue in `summythq/anathema`) and "Report my hardware" (issue in `summythq/anathema-hwdb`, parts prefilled from the dashboard). Both open the browser on a prefilled page. GitHub receives the details when the page opens. The user can read and edit them there, and nothing is posted until they submit it. An optional "Attach logs" step lists the exact files that would be included (name, size, where), lets the user untick each one, and puts them in a folder on the Desktop for the user to drag into the issue. The app never uploads them.
 4. **Links.** Discord, GitHub, release notes, the FAQ. A plain list, each opens the browser.
 
@@ -109,10 +109,18 @@ The helper gets `{"action":"stage-drivers","staged":"<dir>"}`. It checks the sig
 
 **A new macOS build.** A system manifest may carry `"macos":{"version":"27.3","build":"26C62"}` ([`system-update.sh`](../tools/release/system-update.sh) `--macos-version` and `--macos-build`). When the build differs from the running one (`kern.osversion`), the helper refuses to apply it as an ordinary update. With the feature on, the app sends `{"action":"want-build","staged":"<dir>"}` with only the signed manifest and list, and the helper checks the `system` list and writes `anathema/wanted-build.txt`. Beside it, `anathema/wanted/` holds `manifest.json`, `manifest.json.sig`, `revoked.json` and `revoked.json.sig` (the exact signed bytes), so the installer can check the request itself. No update can use those names as targets. While a build is wanted the app shows Cancel, which sends `{"action":"cancel-build"}` and removes all of these files.
 
+## The daily check
+
+launchd starts `Anathema --check-updates` as the user, at login and every two hours. It ends at once unless 24 hours have passed since the last check (6 after one that failed). Opening the app and pressing Check now count as a check. It uses the same rules as the Updates screen and downloads and installs nothing.
+
+When there is a version the user has not seen yet, a small window comes up at the top right with "Show update" and "Later". It appears once per version, does not take the keyboard, waits for the desktop after a login, and is put off to the next day while a program has the whole screen. It is a window of our own because macOS's notices do not appear on installed 0.1.x systems.
+
+New installations have the job in `/Library/LaunchAgents` (step 45). On older ones the app writes it to the user's `~/Library/LaunchAgents` at its first start, and removes it when the switch is turned off. With the switch off, the preinstalled job ends before any request.
+
 ## Privacy
 
 - Zero telemetry. No analytics SDK, no crash reporter, no identifiers, no machine id, no cookies.
-- The only network calls the app makes by itself are the update checks: unauthenticated requests to the GitHub Releases API, one for the system and one for the app (and one for drivers when that feature is on), plus the list of withdrawn updates when there is a newer version. It reveals the user's IP address to GitHub, like any web request, and nothing else. The Updates screen says exactly this in one paragraph.
+- The only network calls the app makes by itself are the update checks: unauthenticated requests to the GitHub Releases API, one for the system and one for the app (and one for drivers when that feature is on), plus the list of withdrawn updates when there is a newer version. They carry no version, language, cookie or identifier, only fixed headers (`PlainRequests` in `AnathemaKit`). GitHub sees the user's IP address, like with any web request, and nothing else. The Updates screen says exactly this in one paragraph.
 - The check can be switched off. The switch warns that the user will miss fixes. A manual "Check now" button always works.
 - The hardware dashboard is computed on the Mac with the bundled or cached hardware database. It is not sent anywhere.
 - The report buttons only open the browser on a prefilled page. The text includes hardware ids so we can help. GitHub receives it when the page opens, the user sees all of it, and can delete any of it before posting.

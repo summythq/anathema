@@ -346,7 +346,7 @@ jobs:
       - name: Secure Boot texts name the BitLocker key first
         run: python3 -B tools/test_secure_boot_texts.py
       - name: Boot log comparison
-        run: python3 -B tools/test_boot_compare.py
+        run: python3 -B tools/test_boot_compare.py && python3 -B tools/release/test_check_app_update.py
       - name: Which parts the Mac workflow runs
         run: tools/ci/test-changes.sh
       - name: Startup partition check

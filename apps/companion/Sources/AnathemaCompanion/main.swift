@@ -24,7 +24,9 @@ let options = LaunchOptions(CommandLine.arguments)
 // CoreText through the shared UI library: the brand fonts ship inside the app and SwiftUI cannot register font files.
 AppFonts.register()
 
-if let dir = options.snapshotDir {
+if CommandLine.arguments.contains(DailyCheck.argument) {
+    CheckProgram.run(CheckProgram { DailyCheck.real(show: $0) })
+} else if let dir = options.snapshotDir {
     guard options.mock != nil else {
         FileHandle.standardError.write(Data("--snapshots only works together with --mock\n".utf8))
         exit(2)
@@ -38,5 +40,7 @@ if let dir = options.snapshotDir {
     RunLoop.main.run()
 } else {
     AppContext.model = CompanionBuild.make(mock: options.mock)
+    if CommandLine.arguments.contains(ShowUpdates.argument) { AppContext.model.section = .updates }
+    ShowUpdates.listen()
     CompanionApp.main()
 }

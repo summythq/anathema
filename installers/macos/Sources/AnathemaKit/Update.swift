@@ -219,12 +219,31 @@ public enum UpdateLogic {
     }
 }
 
+/// The session every update request goes through. A server learns the address a request comes from and nothing else:
+/// no cookies, no stored logins, nothing kept on disk, and not the languages of this Mac, which URLSession sends by itself.
+public enum PlainRequests {
+    public static let userAgent = "Anathema"
+
+    static func configuration() -> URLSessionConfiguration {
+        let c = URLSessionConfiguration.ephemeral
+        c.httpCookieStorage = nil
+        c.httpShouldSetCookies = false
+        c.httpCookieAcceptPolicy = .never
+        c.urlCredentialStorage = nil
+        c.urlCache = nil
+        c.httpAdditionalHeaders = ["Accept-Language": "en", "User-Agent": userAgent]
+        return c
+    }
+
+    static let session = URLSession(configuration: configuration())
+}
+
 public struct UpdateTransport: Sendable {
     public var get: @Sendable (URLRequest) async throws -> (Data, Int)
     public init(get: @escaping @Sendable (URLRequest) async throws -> (Data, Int)) { self.get = get }
 
     public static let network = UpdateTransport { request in
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await PlainRequests.session.data(for: request)
         return (data, (response as? HTTPURLResponse)?.statusCode ?? 0)
     }
 }
@@ -276,7 +295,8 @@ public struct UpdateChecker: Sendable {
         var r = URLRequest(url: url)
         r.timeoutInterval = Self.timeout
         r.cachePolicy = .reloadIgnoringLocalCacheData
-        r.setValue("Anathema-Installer/\(appVersion)", forHTTPHeaderField: "User-Agent")
+        // the installer says which one it is (apps/shared/CONTRACT.md), the installed app says nothing about itself
+        r.setValue(flavor == .installer ? "Anathema-Installer/\(appVersion)" : PlainRequests.userAgent, forHTTPHeaderField: "User-Agent")
         r.setValue(accept, forHTTPHeaderField: "Accept")
         return r
     }

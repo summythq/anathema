@@ -23,7 +23,8 @@ or git.
 
 - [ ] A system update's version is higher than that of the newest installer: an installed system is named after the
       installer that made it
-- [ ] Build and sign with `tools/release/system-update.sh` or `app-update.sh`
+- [ ] Build and sign with `tools/release/system-update.sh` or `app-update.sh` (an app update step by step: [app-release.md](app-release.md))
+- [ ] App update: `tools/release/check-app-update.py` says it would be accepted, before publishing and with `--online` after
 - [ ] The `revoked` release is published
 
 ## Withdrawing a version

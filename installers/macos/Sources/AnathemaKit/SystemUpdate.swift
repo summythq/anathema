@@ -262,9 +262,9 @@ public struct DownloadTransport: Sendable {
         var request = URLRequest(url: url)
         request.timeoutInterval = 60
         request.cachePolicy = .reloadIgnoringLocalCacheData
-        request.setValue("Anathema-Companion", forHTTPHeaderField: "User-Agent")
+        request.setValue(PlainRequests.userAgent, forHTTPHeaderField: "User-Agent")
         request.setValue("application/octet-stream", forHTTPHeaderField: "Accept")
-        let (bytes, response) = try await URLSession.shared.bytes(for: request)
+        let (bytes, response) = try await PlainRequests.session.bytes(for: request)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         let body = AsyncThrowingStream<Data, Error> { cont in
             let task = Task {
@@ -296,6 +296,19 @@ public enum StageError: Error, Equatable, Sendable {
     case sizeMismatch(String, expected: Int, got: Int)
     case hashMismatch(String)
     case disk(String)
+    /// The drive is too full; `needs` is what has to be free, when that is known.
+    case full(needs: Int?)
+
+    /// A failed write, told apart from a full drive.
+    static func write(_ error: Error) -> StageError {
+        var e: NSError? = error as NSError
+        while let x = e {
+            if (x.domain == NSPOSIXErrorDomain && (x.code == Int(ENOSPC) || x.code == Int(EDQUOT)))
+                || (x.domain == NSCocoaErrorDomain && x.code == NSFileWriteOutOfSpaceError) { return .full(needs: nil) }
+            e = x.userInfo[NSUnderlyingErrorKey] as? NSError
+        }
+        return .disk(error.localizedDescription)
+    }
 
     /// One plain sentence for the person using the Mac.
     public var plain: String {
@@ -306,6 +319,7 @@ public enum StageError: Error, Equatable, Sendable {
         case .network, .tooLarge: return "The update could not be downloaded."
         case .tooOld(let needs, _): return "This update needs Anathema \(needs) or newer first."
         case .disk: return "The update could not be saved on this Mac."
+        case .full: return "There is not enough free space on this Mac for the update."
         }
     }
 
@@ -323,6 +337,7 @@ public enum StageError: Error, Equatable, Sendable {
         case .sizeMismatch(let n, let e, let g): return "\(n): expected \(e) bytes, got \(g)"
         case .hashMismatch(let n): return "\(n): sha256 differs from the manifest"
         case .disk(let s): return "disk: \(s)"
+        case .full(let n): return n.map { "needs \($0) bytes of free space" } ?? "no space left on the drive"
         }
     }
 }
@@ -342,10 +357,22 @@ public struct UpdateStager: Sendable {
     public var transport: DownloadTransport
     /// The raw 32 byte public key. The app passes the embedded one; tests pass their own.
     public var key: Data
+    /// Free bytes on the drive a folder is on.
+    public var freeSpace: @Sendable (URL) -> Int?
 
-    public init(transport: DownloadTransport = .network, key: Data = SystemUpdate.projectKey) {
-        self.transport = transport; self.key = key
+    public init(transport: DownloadTransport = .network, key: Data = SystemUpdate.projectKey,
+                freeSpace: @escaping @Sendable (URL) -> Int? = UpdateStager.freeSpace) {
+        self.transport = transport; self.key = key; self.freeSpace = freeSpace
     }
+
+    @Sendable public static func freeSpace(at dir: URL) -> Int? {
+        var s = statfs()
+        guard statfs(dir.path, &s) == 0 else { return nil }
+        return Int(clamping: UInt64(s.f_bavail) * UInt64(s.f_bsize))
+    }
+
+    /// An app update is on the drive three times for a moment: the download, the helper's own copy of it and the unpacked app.
+    static func room(kind: String?, total: Int) -> Int { total * (kind == SystemUpdate.appKind ? 3 : 1) + 50_000_000 }
 
     func collect(_ url: URL, name: String, limit: Int) async throws -> Data {
         let (status, body): (Int, AsyncThrowingStream<Data, Error>)
@@ -395,10 +422,12 @@ public struct UpdateStager: Sendable {
             try fm.createDirectory(at: dir, withIntermediateDirectories: true)
             try raw.write(to: dir.appendingPathComponent(SystemUpdate.manifestName))
             try sig.write(to: dir.appendingPathComponent(SystemUpdate.signatureName))
-        } catch { throw StageError.disk(error.localizedDescription) }
+        } catch { throw StageError.write(error) }
 
         let wanted = manifest.files.filter { only?.contains($0.name) ?? true }
         let total = wanted.reduce(0) { $0 + $1.size }
+        let room = Self.room(kind: kind, total: total)
+        if let free = freeSpace(dir), free < room { throw StageError.full(needs: room) }
         var done = 0, reported = -1
         await progress(.downloading(done: 0, total: total))
         for f in wanted {
@@ -418,7 +447,7 @@ public struct UpdateStager: Sendable {
                     got += piece.count
                     if got > f.size { throw StageError.sizeMismatch(f.name, expected: f.size, got: got) }
                     hasher.update(data: piece)
-                    do { try handle.write(contentsOf: piece) } catch { throw StageError.disk(error.localizedDescription) }
+                    do { try handle.write(contentsOf: piece) } catch { throw StageError.write(error) }
                     done += piece.count
                     if done - reported >= 256 * 1024 || done == total { reported = done; await progress(.downloading(done: done, total: total)) }
                 }

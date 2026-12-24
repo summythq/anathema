@@ -11,6 +11,8 @@
 #             Library/Anathema/Updates/requests/   the updater's launchd spool, writable by admins (root:admin 1770, sticky)
 #             Library/Logs/Anathema/
 #             Library/LaunchDaemons/net.summyt.anathema.updater.plist   the root update helper's launch daemon
+#             Library/LaunchAgents/net.summyt.anathema.update-check.plist   the daily look for updates, as the user (the app
+#                                                  writes the same job for users of older installations: DailyCheck.swift)
 #   81-install-host.sh unpacks it after the overlay and signed tars. Without COMPANION_APP the step only warns, so a
 #   build without a Mac-built app still works (no companion in that image).
 # Version facts: SYSTEM_VERSION (default 0.2.0, as anathema-rootapply's) names the whole system and is what system-vX.Y.Z releases compare to;
@@ -96,6 +98,12 @@ daemon = """<?xml version="1.0" encoding="UTF-8"?>
 """
 entry('Library/LaunchDaemons', tarfile.DIRTYPE, 0o755)
 entry('Library/LaunchDaemons/net.summyt.anathema.updater.plist', tarfile.REGTYPE, 0o644, data=daemon.encode())
+agent = plistlib.dumps({"Label": "net.summyt.anathema.update-check",
+                        "ProgramArguments": ["/Applications/Anathema.app/Contents/MacOS/Anathema", "--check-updates"],
+                        "AssociatedBundleIdentifiers": ["net.summyt.anathema"], "RunAtLoad": True, "StartInterval": 7200,
+                        "ProcessType": "Background", "LimitLoadToSessionType": "Aqua"})
+entry('Library/LaunchAgents', tarfile.DIRTYPE, 0o755)
+entry('Library/LaunchAgents/net.summyt.anathema.update-check.plist', tarfile.REGTYPE, 0o644, data=agent)
 entry('Library/Anathema/install.json', tarfile.REGTYPE, 0o644, data=(json.dumps(info, indent=2) + '\n').encode())
 # the helper trusts this over the Info.plist in /Applications, which admins can edit
 with open(os.path.join(app, 'Contents/Info.plist'), 'rb') as f:

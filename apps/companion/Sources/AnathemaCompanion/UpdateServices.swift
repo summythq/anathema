@@ -106,8 +106,18 @@ struct UpdateServices: Sendable {
     var installer: any InstallerOpener = AnathemaInstaller()
     /// Read on this Mac for matching drivers, never sent anywhere.
     var hardware: @Sendable () -> HardwareSnapshot = { HardwareSnapshot.read() }
+    /// The daily check. nil in tests and mock mode.
+    var checkJob: CheckJob?
     var bootTime: @Sendable () -> Date? = { UpdateServices.systemBootTime() }
     var wait: @Sendable (TimeInterval) async -> Void = { try? await Task.sleep(for: .seconds($0)) }
+
+    /// One after the other: launchctl takes a moment, and quick clicks on the switch must end in the last state.
+    private static let jobQueue = DispatchQueue(label: "net.summyt.anathema.check-job", qos: .utility)
+
+    func setCheckJob(_ on: Bool) {
+        guard let checkJob else { return }
+        Self.jobQueue.async { checkJob.set(on: on) }
+    }
 
     static func systemBootTime() -> Date? {
         var time = timeval()
@@ -120,7 +130,8 @@ struct UpdateServices: Sendable {
         UpdateServices(helper: SMAppServiceHelper(preinstalled: paths.preinstalledDaemon, installed: paths.installedHelper), restarter: LoginWindowRestarter(),
                        stager: UpdateStager(), channel: HelperChannel(paths: paths),
                        cacheRoot: (FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
-                                   ?? FileManager.default.temporaryDirectory).appendingPathComponent("Anathema/updates", isDirectory: true))
+                                   ?? FileManager.default.temporaryDirectory).appendingPathComponent("Anathema/updates", isDirectory: true),
+                       checkJob: CheckJob())
     }
 }
 
