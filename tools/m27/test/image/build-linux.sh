@@ -8,8 +8,8 @@ export CC_x86_64_unknown_linux_musl=$gcc AR_x86_64_unknown_linux_musl=${gcc%gcc}
 export RUSTFLAGS="--remap-path-prefix=$W/src=/anathema --remap-path-prefix=$HOME/.cargo=/cargo --remap-path-prefix=$HOME/.rustup=/rustup --remap-path-prefix=$W=/work"
 t=x86_64-unknown-linux-musl
 cd $W/src
-CARGO_TARGET_DIR=$W/target nice cargo build -j4 --release --locked --target x86_64-unknown-uefi -p anathema-xboot
-CARGO_TARGET_DIR=$W/target nice cargo build -j4 --release --locked --target $t -p anathema-core
+CARGO_TARGET_DIR=$W/target cargo build -j4 --release --locked --target x86_64-unknown-uefi -p anathema-xboot
+CARGO_TARGET_DIR=$W/target cargo build -j4 --release --locked --target $t -p anathema-core
 cd tools/m27/aot
-CARGO_TARGET_DIR=$W/target-aot nice cargo build -j4 --release --features cranelift --target $t
+CARGO_TARGET_DIR=$W/target-aot cargo build -j4 --release --features cranelift --target $t
 echo BUILD-DONE

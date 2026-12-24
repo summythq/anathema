@@ -14,7 +14,8 @@ W=$(realpath "$1"); here=$(dirname "$(realpath "$0")")
 B=$W/bundle-build; src=$B/src; commit=$(git -C $src rev-parse HEAD); c=${commit:0:8}; t=x86_64-unknown-linux-musl
 M=$W/done-$c; out=$W/out-$c; part=$W/apfs-$c.part; mkdir -p $M
 say() { echo "== $(date +%T) $*"; }
-mark() { sync; touch $M/$1; sync; }
+# fsync of the named files only: a whole-system sync can take many minutes on a busy host
+mark() { local n=$1; shift; [ $# = 0 ] || sync "$@"; touch $M/$n; }
 
 if [ ! -e $M/bundle ]; then
 	say "programs"
@@ -31,7 +32,7 @@ if [ ! -e $M/bundle ]; then
 	{ echo "Anathema test bundle, cut from main $commit. Anathema.app and M27Installer.app are the old bundle's (their sources are unchanged). No Metal layer. Not for publishing."
 	  echo; (cd $b && { echo anathema-core; find assets -type f | sort; } | xargs sha256sum); } > $b/BUILD-INFO.txt
 	tar -C $W/bundle -czf $W/bundle-main-$c.tar.gz $(basename $b)
-	mark bundle
+	mark bundle $W/bundle-main-$c.tar.gz
 fi
 b=$W/bundle/$(ls $W/bundle); SIZE=$((64 << 30))
 
@@ -58,7 +59,7 @@ if [ ! -e $M/disk ]; then
 	dd if=$esp of=$part bs=1M seek=1 conv=notrunc status=none
 	mv $part $W/disk.raw
 	cp /usr/share/OVMF/OVMF_VARS_4M.fd $W/vars.fd
-	mark disk
+	mark disk $W/disk.raw $W/vars.fd
 	rm -rf $out
 fi
 
@@ -66,6 +67,6 @@ if [ ! -e $M/started ]; then
 	say "first start"
 	${VMRUN:-} python3 $here/first-start.py $W
 	chmod a-w $W/disk.raw $W/vars.fd
-	mark started
+	mark started $W/disk.raw
 fi
 say "MAKE-DONE"
