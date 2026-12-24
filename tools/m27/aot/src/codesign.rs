@@ -28,7 +28,7 @@ pub fn sha256_hex(data: &[u8]) -> String {
     sha256(data).iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn sha256(data: &[u8]) -> [u8; 32] {
+pub(crate) fn sha256(data: &[u8]) -> [u8; 32] {
     const K: [u32; 64] = [
         0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5, 0xd807aa98, 0x12835b01,
         0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc,
@@ -336,6 +336,65 @@ pub fn without_left_out(ident: &str, xml: &[u8]) -> Result<Option<Vec<u8>>, Stri
         }
     }
     Ok(out)
+}
+
+use crate::applesig::Signed;
+
+const SHORT_ID: &str = "application-identifier";
+const LONG_ID: &str = "com.apple.application-identifier";
+
+/// Has `xml` an `application-identifier` and no `com.apple.application-identifier`?
+pub fn lacks_long_id(xml: &[u8]) -> Result<bool, String> {
+    Ok(entry_range(xml, SHORT_ID)?.is_some() && entry_range(xml, LONG_ID)?.is_none())
+}
+
+/// CHANGES ENTITLEMENTS. `xml` with `com.apple.application-identifier` beside an `application-identifier`, with the same
+/// value; None when the program has no short one or has the long one already.
+///
+/// 27.3's arm64 programs may carry only the short name. On an Apple silicon Mac the libraries answer a question for the long
+/// name with it (SecTask, xpc_copy_entitlement_for_token and SecCode all do). Apple's x86_64 libraries, which translated
+/// programs run on, say there is none, and MediaServices, Security and about 70 others ask for it: mediaremoted turned its own
+/// agent away 200 times a second. Nobody learns more from the second name than on a real Mac.
+///
+/// Only for Apple's own programs: `original` is what `apples_own` checked, and its value is the one that is copied.
+pub fn with_long_id(xml: &[u8], original: &Signed) -> Result<Option<Vec<u8>>, String> {
+    let Some(r) = entry_range(xml, SHORT_ID)? else { return Ok(None) };
+    if entry_range(xml, LONG_ID)?.is_some() {
+        return Ok(None);
+    }
+    let value = |xml: &[u8], r: std::ops::Range<usize>| -> Result<String, String> {
+        let entry = std::str::from_utf8(&xml[r]).map_err(|_| "plist: not UTF-8".to_string())?;
+        let v = &entry[entry.find("</key>").ok_or("plist: no </key>")? + "</key>".len()..];
+        if v.trim_start().starts_with("<string>") { Ok(v.to_string()) } else { Err(format!("{SHORT_ID} is not a string")) }
+    };
+    let value = value(xml, r.clone()).and_then(|v| match &original.ents {
+        Some(o) if entry_range(o, SHORT_ID)?.map(|r| value(o, r)).transpose()?.as_ref() == Some(&v) && entry_range(o, LONG_ID)?.is_none() => Ok(v),
+        _ => Err(format!("{SHORT_ID} is not what Apple signed")),
+    })?;
+    Ok(Some([&xml[..r.end], format!("<key>{LONG_ID}</key>{value}").as_bytes(), &xml[r.end..]].concat()))
+}
+
+/// Is `file` (a thin Mach-O, as Apple shipped it) a program of the system itself? Its signature must hold, up to the Apple
+/// Root CA (applesig.rs), and it must say so twice: a platform byte in the CodeDirectory, and a designated requirement that is
+/// exactly `identifier "<its own>" and anchor apple`. The answer is what was signed.
+pub fn apples_own(file: &[u8]) -> Result<Signed, &'static str> {
+    apples_own_by(file, &crate::applesig::APPLE_ROOT)
+}
+
+fn apples_own_by(file: &[u8], root: &[u8; 32]) -> Result<Signed, &'static str> {
+    let s = crate::applesig::verify(file, root)?;
+    // a set with the one requirement of type 3, then the expression: and, ident <length, padded text>, anchor apple
+    let mut want = vec![];
+    for v in [6u32, 2, s.ident.len() as u32] {
+        want.extend_from_slice(&v.to_be_bytes());
+    }
+    want.extend_from_slice(s.ident.as_bytes());
+    want.resize(want.len().next_multiple_of(4), 0);
+    want.extend_from_slice(&3u32.to_be_bytes());
+    if s.platform == 0 || be32(&s.reqs, 8) != Some(1) || be32(&s.reqs, 12) != Some(3) || s.reqs.get(32..) != Some(&want[..]) {
+        return Err("signed by Apple, but not as a program of the system");
+    }
+    Ok(s)
 }
 
 /// Where `key` and its value stand in the top dictionary of a property list.
@@ -850,6 +909,84 @@ pub(crate) mod tests {
         let off = 32 + rd32(&out, 20) as usize - 16;
         let sb = &out[rd32(&out, off + 8) as usize..];
         assert_eq!(sb[be32(sb, 16).unwrap() as usize + 38], 0);
+    }
+
+    #[test]
+    fn the_long_application_identifier_is_added_beside_the_short_one() {
+        let doc = |mid: &str| format!("<?xml version=\"1.0\"?><!DOCTYPE plist><plist version=\"1.0\"><dict><key>a</key><true/>{mid}<key>z</key><dict><key>application-identifier</key><string>no</string></dict></dict></plist>");
+        let by_apple = |mid: &str| super::Signed { ident: "com.apple.x".into(), platform: 27, ents: Some(doc(mid).into_bytes()), reqs: vec![] };
+        let short = "<key>application-identifier</key>\n\t<string>com.apple.x &amp; y</string>";
+        let long = "<key>com.apple.application-identifier</key>\n\t<string>com.apple.x &amp; y</string>";
+        let both = doc(&format!("{short}{long}"));
+        assert_eq!(super::with_long_id(doc(short).as_bytes(), &by_apple(short)).unwrap().unwrap(), both.as_bytes());
+        // both there, in either order and with another value; only the long one; none (the one further down isn't the program's)
+        let other = "<key>com.apple.application-identifier</key><string>TEAM.other</string>";
+        for d in [format!("{short}{long}"), format!("{other}{short}"), other.into(), String::new()] {
+            assert!(super::with_long_id(doc(&d).as_bytes(), &by_apple(&d)).unwrap().is_none(), "{d}");
+        }
+        let flag = "<key>application-identifier</key><true/>";
+        assert!(super::with_long_id(doc(flag).as_bytes(), &by_apple(flag)).is_err());
+        // the entitlements to sign with say something else than what Apple signed: nothing is made up
+        for signed in ["<key>application-identifier</key>\n\t<string>com.apple.z</string>".to_string(), String::new(), format!("{short}{other}")] {
+            assert!(super::with_long_id(doc(short).as_bytes(), &by_apple(&signed)).is_err(), "{signed}");
+        }
+        assert!(super::with_long_id(doc(short).as_bytes(), &super::Signed { ents: None, ..by_apple(short) }).is_err());
+    }
+
+    /// The files of tests/applesig (make.py) are signed by a root of their own. `at` finds the last place of some bytes.
+    #[test]
+    fn only_programs_apple_signed_for_the_system_count_as_its_own() {
+        let good = include_bytes!("../tests/applesig/system.bin").to_vec();
+        let root = include_bytes!("../tests/applesig/root.sha256");
+        let own = |f: &[u8]| super::apples_own_by(f, root).map(|s| s.ident);
+        let at = |f: &[u8], what: &[u8]| f.windows(what.len()).rposition(|w| w == what).unwrap();
+        let s = super::apples_own_by(&good, root).unwrap();
+        assert_eq!((s.ident.as_str(), s.platform), ("com.apple.test.program", 27));
+        assert_eq!(super::with_long_id(s.ents.as_ref().unwrap(), &s).unwrap().unwrap().windows(32).filter(|w| w == b"com.apple.application-identifier").count(), 1);
+        // everything in it is as Apple does it, but the root isn't Apple's
+        assert_eq!(super::apples_own(&good), Err("not from the Apple Root CA"));
+        assert_eq!(own(include_bytes!("../tests/applesig/developer.bin")), Err("not from Apple's own code signing authority"));
+        let changed = |o: usize| { let mut f = good.clone(); f[o] ^= 1; own(&f) };
+        assert_eq!(changed(4999), Err("a page was changed after it was signed"));
+        assert_eq!(changed(100), Err("a page was changed after it was signed"));
+        assert_eq!(changed(at(&good, b"<string>com.apple.test") + 9), Err("requirements or entitlements were changed after they were signed"));
+        // the CodeDirectory: the platform byte, and the hash of a page together with the page
+        let cd = 5000 + at(&good[5000..], &[0xfa, 0xde, 0x0c, 0x02]);
+        assert_eq!(changed(cd + 38), Err("the signature is for another CodeDirectory"));
+        let mut f = good.clone();
+        f[4999] ^= 1;
+        let (old, new) = (sha256(&good[4096..5000]), sha256(&f[4096..5000]));
+        let o = at(&f, &old);
+        f[o..o + 32].copy_from_slice(&new);
+        assert_eq!(own(&f), Err("the signature is for another CodeDirectory"));
+        // and the digest in the signature with it: now the signer's key doesn't fit
+        let len = be32(&f, cd + 4).unwrap() as usize;
+        let (old, new) = (sha256(&good[cd..cd + len]), sha256(&f[cd..cd + len]));
+        let o = at(&f, &old);
+        f[o..o + 32].copy_from_slice(&new);
+        assert_eq!(own(&f), Err("the signature doesn't match the signer's certificate"));
+        // no byte of the signature may make it panic, or change what is signed
+        for o in (5000..good.len()).step_by(61) {
+            let mut f = good.clone();
+            f[o] ^= 0x41;
+            if let Ok(t) = super::apples_own_by(&f, root) {
+                assert_eq!(t, s, "byte {o}");
+            }
+            assert!(super::apples_own_by(&good[..o], root).is_err(), "cut at {o}");
+        }
+    }
+
+    /// Signed ad hoc under a name of Apple's, with a platform byte and Apple's requirement: what anybody can write into a file.
+    #[test]
+    fn a_program_that_only_says_it_is_apples_is_not() {
+        let good = include_bytes!("../tests/applesig/system.bin");
+        let mut f = good.to_vec();
+        let o = 5000 + good[5000..].windows(4).position(|w| w == [0xfa, 0xde, 0x0b, 0x01]).unwrap();
+        f[o + 4..o + 8].copy_from_slice(&8u32.to_be_bytes()); // an empty CMS blob, as `codesign -s -` leaves it
+        let id = super::read_identity(&f);
+        assert_eq!((id.ident.as_deref(), id.platform, id.reqs.is_some()), (Some("com.apple.test.program"), 27, true));
+        assert_eq!(super::apples_own_by(&f, include_bytes!("../tests/applesig/root.sha256")), Err("ad hoc: nobody signed it"));
+        assert_eq!(super::apples_own(&f), Err("ad hoc: nobody signed it"));
     }
 
     #[test]

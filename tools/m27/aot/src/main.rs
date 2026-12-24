@@ -12,6 +12,8 @@
 //!   --linker-signed      ld64-style signature (flags 0x20002, CodeDirectory only)
 //!   --dump-ents FILE     print FILE's XML entitlements (as embedded in its signature) to stdout
 //!   --dump-ident FILE    print FILE's code signing identifier
+//!   --check-apple FILE   is FILE signed by Apple as a program of the system (checked up to the Apple Root CA)? prints why not and
+//!                        fails; what --keep-requirements asks before it adds an entitlement
 //!   --arch FILE          print FILE's architecture: x86_64, arm64, arm64e, fat or other (instead of lipo -archs)
 //!   --check-rt DIR       fail unless the runtime objects in DIR define every symbol translated code can use
 //!   --sign FILE          just (re)sign FILE in place [--ident ID] [--entitlements FILE]
@@ -19,6 +21,7 @@
 //!                        M27AOT_KEEP_REQS=1. Only for builds whose trust cache lists the output (r273 does this).
 //!                        The original's CodeDirectory platform byte is always copied.
 
+mod applesig;
 mod argdump;
 mod bridge;
 mod callsites;
@@ -246,7 +249,7 @@ mod resign_tests {
         let signed = codesign::sign(cs::tiny_macho(), &cs::opts(Some(&dr), 27)).unwrap();
         let p = std::env::temp_dir().join(format!("m27aot-resign-{}", std::process::id()));
         std::fs::write(&p, &signed).unwrap();
-        super::rust_sign(p.to_str().unwrap(), "x", Some("com.apple.airport.airportd".into()), None, None, false, true).unwrap();
+        super::rust_sign(p.to_str().unwrap(), "x", Some("com.apple.airport.airportd".into()), None, None, None, false, true).unwrap();
         let id = codesign::read_identity(&std::fs::read(&p).unwrap());
         std::fs::remove_file(&p).unwrap();
         assert_eq!(id.reqs.as_deref(), Some(&dr[..]));
@@ -262,12 +265,12 @@ mod resign_tests {
         let like = codesign::read_identity(&input);
         let p = std::env::temp_dir().join(format!("m27aot-like-{}", std::process::id()));
         std::fs::write(&p, cs::tiny_macho()).unwrap();
-        super::rust_sign(p.to_str().unwrap(), "x", None, None, Some(&like), false, true).unwrap();
+        super::rust_sign(p.to_str().unwrap(), "x", None, None, Some(&like), None, false, true).unwrap();
         let id = codesign::read_identity(&std::fs::read(&p).unwrap());
         assert_eq!((id.reqs.as_deref(), id.platform), (Some(&dr[..]), 27));
         // without keep_reqs (no trust cache in this build): the platform byte still, but the empty requirements set
         std::fs::write(&p, cs::tiny_macho()).unwrap();
-        super::rust_sign(p.to_str().unwrap(), "x", None, None, Some(&like), false, false).unwrap();
+        super::rust_sign(p.to_str().unwrap(), "x", None, None, Some(&like), None, false, false).unwrap();
         let id = codesign::read_identity(&std::fs::read(&p).unwrap());
         std::fs::remove_file(&p).unwrap();
         assert_eq!((id.reqs.as_deref(), id.platform), (None, 27), "no designated requirement in the output");
@@ -300,7 +303,8 @@ mod set_executable_tests {
 /// apple`) is copied the same way, but only with `keep_reqs`: our ad-hoc code satisfies that requirement only when the
 /// build's trust cache lists it, so a build without one (and a translated third-party app, whose DR names its
 /// developer's certificate) keeps the empty set and its cdhash DR.
-fn rust_sign(path: &str, fallback: &str, ident: Option<String>, ents: Option<&str>, like: Option<&codesign::Identity>, linker_signed: bool, keep_reqs: bool) -> Result<(), String> {
+/// `apples_own` is the answer to whether Apple signed the input as a program of the system (None: not asked).
+fn rust_sign(path: &str, fallback: &str, ident: Option<String>, ents: Option<&str>, like: Option<&codesign::Identity>, apples_own: Option<Result<applesig::Signed, &'static str>>, linker_signed: bool, keep_reqs: bool) -> Result<(), String> {
     let buf = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
     let own;
     let orig = match like {
@@ -320,6 +324,17 @@ fn rust_sign(path: &str, fallback: &str, ident: Option<String>, ents: Option<&st
     if let Some(less) = ents_bytes.as_deref().map(|e| codesign::without_left_out(&ident, e)).transpose()?.flatten() {
         eprintln!("m27aot: {ident}: signed without an entitlement our build leaves out (codesign.rs, LEFT_OUT)");
         ents_bytes = Some(less);
+    }
+    if let (true, Some(asked), Some(e)) = (keep_reqs, apples_own, ents_bytes.as_deref()) {
+        if codesign::lacks_long_id(e)? {
+            match asked {
+                Ok(signed) => {
+                    ents_bytes = codesign::with_long_id(e, &signed)?;
+                    eprintln!("m27aot: {ident}: com.apple.application-identifier added beside application-identifier, Apple's signature checked (codesign.rs, with_long_id)");
+                }
+                Err(why) => eprintln!("m27aot: warning: {ident}: no com.apple.application-identifier added: {why}"),
+            }
+        }
     }
     // the input's DER blob is reused when its XML blob is the very file given
     let der = match (like, &ents_bytes) {
@@ -453,6 +468,11 @@ fn dump_info(what: &str, path: &str) -> Result<(), String> {
             return Err(format!("{path}: not a Mach-O"));
         };
         println!("{}", archs.join(" "));
+        return Ok(());
+    }
+    if what == "--check-apple" {
+        let s = codesign::apples_own(&macho::Macho::parse(data)?.data).map_err(|e| format!("{path}: {e}"))?;
+        println!("{} {}", s.ident, s.platform);
         return Ok(());
     }
     if what == "--dump-async" {
@@ -738,6 +758,10 @@ fn real_main() -> Result<(), String> {
                 i += 1
             }
             "--report" => i += 1,
+            "--check-apple" => {
+                dump = Some((args[i].clone(), args.get(i + 1).ok_or("--check-apple needs a file")?.clone()));
+                i += 1
+            }
             "--progress" => PROGRESS.store(true, std::sync::atomic::Ordering::SeqCst),
             "--stamp" => stamp = true,
             "--ident" => {
@@ -784,7 +808,7 @@ fn real_main() -> Result<(), String> {
     }
     if let Some(f) = sign_only {
         let fallback = Path::new(&f).file_name().unwrap().to_string_lossy().into_owned();
-        return rust_sign(&f, &fallback, ident_arg, ents.as_deref(), None, linker_signed, keep_reqs);
+        return rust_sign(&f, &fallback, ident_arg, ents.as_deref(), None, None, linker_signed, keep_reqs);
     }
     // the Cranelift backend needs no Apple tools: on macOS too it merges, links and signs by itself (a translation
     // inside the guest, where there is no Xcode)
@@ -824,7 +848,12 @@ fn real_main() -> Result<(), String> {
         EXIT_CLASS.store(2, std::sync::atomic::Ordering::SeqCst);
         return Err(format!("{input}: encrypted (LC_ENCRYPTION_INFO_64 with cryptid set)"));
     }
-    match progfix::apply(codesign::read_identity(&m.data).ident.as_deref(), &mut m.data) {
+    // Whether Apple signed this program is asked of the input as it is, before anything is changed in it. Only for the few
+    // whose entitlements are to get a second name (with_long_id); it takes some milliseconds.
+    let as_shipped = codesign::read_identity(&m.data);
+    let short_id_only = as_shipped.ents_xml.as_ref().filter(|x| x.len() > 8).is_some_and(|x| codesign::lacks_long_id(&x[8..]).unwrap_or(false));
+    let apples_own = (keep_reqs && short_id_only).then(|| codesign::apples_own(&m.data));
+    match progfix::apply(as_shipped.ident.as_deref(), &mut m.data) {
         Ok(0) => {}
         Ok(n) => eprintln!("m27aot: {name}: {n} change(s) to its code (progfix.rs)"),
         Err(e) => eprintln!("m27aot: warning: {e} (progfix.rs)"),
@@ -1312,7 +1341,7 @@ fn real_main() -> Result<(), String> {
     }
     if portable || rust_sign_flag {
         let like = codesign::read_identity(&m.data);
-        rust_sign(&tmp_s, &out_name, ident_arg, ents.as_deref(), Some(&like), linker_signed, keep_reqs)?;
+        rust_sign(&tmp_s, &out_name, ident_arg, ents.as_deref(), Some(&like), apples_own, linker_signed, keep_reqs)?;
         tm.mark("sign");
         if qt_plugin(&m) {
             add_arm64_slice(&tmp_s, &m.data)?;
