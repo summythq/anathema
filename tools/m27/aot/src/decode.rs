@@ -233,7 +233,7 @@ pub enum Insn {
     Fcmp { ftype: u8, rn: u8, rm: u8, zero: bool, e: bool },
     Fcsel { ftype: u8, rd: u8, rn: u8, rm: u8, cond: u8 },
     Fcvt { from: u8, to: u8, rd: u8, rn: u8 },
-    /// mode: 0 N(even), 1 P(+inf), 2 M(-inf), 3 Z, 4 A(away). fbits 0 = plain conversion.
+    /// mode: 0 N(even), 1 P(+inf), 2 M(-inf), 3 Z, 4 A(away), 5 JavaScript's (FJCVTZS, sets the flags). fbits 0 = plain conversion.
     CvtFI { sf: bool, ftype: u8, rd: u8, rn: u8, signed: bool, mode: u8, fbits: u8 },
     CvtIF { sf: bool, ftype: u8, rd: u8, rn: u8, signed: bool, fbits: u8 },
     Fccmp { ftype: u8, rn: u8, rm: u8, cond: u8, nzcv: u8, e: bool },

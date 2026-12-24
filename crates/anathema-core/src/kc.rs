@@ -19,7 +19,7 @@ const XCP2: &[u8] = include_bytes!("../../anathema-setup/assets/xcp2.bin");
 const XCP3: &[u8] = include_bytes!("../../anathema-setup/assets/xcp3.bin");
 const XMARK: &[u8] = include_bytes!("../../../tools/m27/debian/xmark-273.bin");
 const KC_ROOTS: &str = include_str!("../../../tools/kc-roots.txt");
-const EXTRA_ROOTS: [&str; 7] = [
+const EXTRA_ROOTS: [&str; 8] = [
     "com.apple.iokit.IOSurface",
     "com.apple.iokit.IOAcceleratorFamily2",
     "com.apple.AppleGPUWrangler",
@@ -29,7 +29,28 @@ const EXTRA_ROOTS: [&str; 7] = [
     "net.summyt.anathema.acpi",
     // answers dyld's launch policy question; AMFI below is codeless, and without an answer dyld denies @rpath loads
     "net.summyt.anathema.amfi",
+    // the key bag: 27.3's x86_64 AppleKeyStore is the software keystore of a Mac without a Secure Enclave (data
+    // protection classes, the keychain's class keys, unlock at login). It brings AppleCredentialManager, which
+    // LocalAuthentication needs. Its entitlement question goes to AnathemaAMFI (`keystore_answered`)
+    "com.apple.driver.AppleKeyStore",
 ];
+/// AppleKeyStore's entitlement question, `AppleMobileFileIntegrity::AMFIEntitlementGetBool(ucred*, const char*, bool*)`.
+/// AnathemaAMFI defines it; left unresolved, the link points it at the stand-in stub, every caller is refused
+/// (0xe00002c1) and there is no keybag.
+const AKS_ENTITLEMENT_QUERY: &str = "__ZN24AppleMobileFileIntegrity22AMFIEntitlementGetBoolEP5ucredPKcPb";
+
+/// Fails when the link left AppleKeyStore's entitlement question unresolved (the report's UNRESOLVED list).
+fn keystore_answered(report: &[String]) -> Result<()> {
+    let unresolved = report.iter().skip_while(|l| !l.starts_with("UNRESOLVED")).skip(1);
+    for l in unresolved {
+        ensure!(
+            !l.split_whitespace().next().is_some_and(|name| name == AKS_ENTITLEMENT_QUERY),
+            "AppleKeyStore's entitlement question is unresolved (AnathemaAMFI too old?): {}",
+            l.trim()
+        );
+    }
+    Ok(())
+}
 const UNDEFER: [&str; 4] = [
     "com.apple.driver.usb.IOUSBHostHIDDevice",
     "com.apple.driver.usb.IOUSBHostHIDDeviceSafeBoot",
@@ -69,6 +90,12 @@ const NET_ROOTS: [&str; 5] = [
     "com.apple.driver.AppleVirtIO",
 ];
 const NET_UNDEFER: [&str; 2] = ["com.apple.driver.usb.cdc", "com.apple.driver.usb.cdc.ecm"];
+/// The PCI devices Apple's VirtIO driver may take: 0x1000-0x100f and 0x1040-0x107f of vendor 0x1af4 (the VirtIO
+/// specification's transitional and modern ids) without the random number device, 0x1005 and 0x1044. Its own match is
+/// the whole vendor, and on QEMU's virtio-rng its start never returns: one processor busy for good, about 80 MB of
+/// kernel memory more every minute, and a device tree that stays busy. The kernel does not need that device, it has RDRAND.
+const VIRTIO_PCI_MATCH: &str = "0x10001af4&0xfffcffff 0x10041af4 0x10061af4&0xfffeffff 0x10081af4&0xfff8ffff \
+     0x10401af4&0xfffcffff 0x10451af4 0x10461af4&0xfffeffff 0x10481af4&0xfff8ffff 0x10501af4&0xfff0ffff 0x10601af4&0xffe0ffff";
 const AUDIO_ROOT: &str = "com.apple.iokit.IOAudioFamily";
 const AHCI: &str = "com.apple.driver.AppleAHCIPort";
 
@@ -78,6 +105,11 @@ const LINK_REV: u32 = 6;
 pub fn stamp() -> String {
     // bump LINK_REV whenever the link options in `build` change
     format!("{} {} r{}", KDK_27.sha256, env!("CARGO_PKG_VERSION"), LINK_REV)
+}
+
+/// The Kernel Debug Kit `build` is made from, into the cache, ahead of the kernel step.
+pub fn fetch_kdk(ctx: &Ctx) -> Result<()> {
+    kdk(&ctx.cache, &KDK_27).map(|_| ())
 }
 
 /// Downloads and unpacks one pinned Kernel Debug Kit, reusing an earlier one.
@@ -298,6 +330,9 @@ fn overrides(k27: &Path, out: &Path, extra: &[&str]) -> Result<Vec<(String, Path
 pub const TEST_VM_ROOTS: [&str; 3] = ["com.apple.iokit.IOSerialFamily", "com.apple.driver.AppleVirtIO", "com.apple.driver.ApplePVPanic"];
 
 pub fn build(ctx: &Ctx, out: &Path) -> Result<()> {
+    // without its list AnathemaAMFI marks nothing as a platform program: a kernel collection without one is not made,
+    // and that is known before the KDK is touched
+    let list = usable_trust_list(&ctx.out.join(crate::build::TRUST_CACHE)).context("AnathemaAMFI would go in without the trust cache")?;
     fs::create_dir_all(out)?;
     let k27 = kdk(&ctx.cache, &KDK_27)?;
     let kernel = fs::read(k27.join(KERNEL_PATH)).context("reading the kernel")?;
@@ -317,6 +352,7 @@ pub fn build(ctx: &Ctx, out: &Path) -> Result<()> {
         ensure!(ctx.assets.join(k).join("Contents/Info.plist").is_file(), "the assets lack the prebuilt {k} (build it with tools/m27/kext/*/build.sh on macOS)");
         copy_dir(&ctx.assets.join(k), &accel.join(k))?;
     }
+    put_trust_cache(&list, &accel.join("AnathemaAMFI.kext/Contents/MacOS/AnathemaAMFI"))?;
     let have: Vec<(&str, &str)> = OPTIONAL_KEXTS.iter().copied().filter(|(k, _)| ctx.assets.join(k).join("Contents/Info.plist").is_file()).collect();
     for (k, _) in &have {
         copy_dir(&ctx.assets.join(k), &accel.join(k))?;
@@ -369,6 +405,12 @@ pub fn build(ctx: &Ctx, out: &Path) -> Result<()> {
         ]
         .map(|(b, p)| (b.to_string(), p.to_string()))
         .to_vec(),
+        personality_string: vec![(
+            "com.apple.driver.AppleVirtIO".into(),
+            "AppleVirtIOPCITransport".into(),
+            "IOPCIPrimaryMatch".into(),
+            VIRTIO_PCI_MATCH.into(),
+        )],
         codeless: vec!["com.apple.driver.AppleMobileFileIntegrity".into()],
         undefer,
         ..Default::default()
@@ -378,11 +420,48 @@ pub fn build(ctx: &Ctx, out: &Path) -> Result<()> {
     for l in &linked.report.lines {
         eprintln!("{l}");
     }
+    keystore_answered(&linked.report.lines)?;
     // IONDRV waits on a timestamp that never comes
     let n = replace_all(&mut linked.xkc, &[0x48, 0xb8, 0x6c, 0x63, 0x65, 0x64, 0xaa, 0xaa, 0xaa, 0xaa], &[0x48, 0xb8, 0x6c, 0x63, 0x65, 0x64, 0, 0, 0, 0]);
     ensure!(n == 2, "expected 2 IONDRV timing sites, found {n}");
     fs::write(out.join("xkc.bin"), linked.xkc)?;
     fs::remove_dir_all(work)?;
+    Ok(())
+}
+
+/// The list of this install's programs, read and checked: none, a damaged one or one that would mark nothing fails,
+/// and the caller does not link a collection whose AnathemaAMFI would mark nothing.
+fn usable_trust_list(list: &Path) -> Result<Vec<u8>> {
+    use anathema_media::trustcache as tc;
+    let list = fs::read(list).with_context(|| format!("reading {}", list.display()))?;
+    // a list that decodes but would mark nothing is as bad as none: AnathemaAMFI checks the same kinds
+    let marks = tc::decode(&list)
+        .context("the trust cache")?
+        .1
+        .iter()
+        .filter(|e| e.flags & tc::FLAG_NO_PLATFORM == 0 && e.flags & (tc::FLAG_M27AOT | tc::FLAG_APPLE | tc::FLAG_APPLE_PATCHED) != 0)
+        .count();
+    ensure!(marks > 0, "the trust cache lists no program that would be marked as part of the system");
+    Ok(list)
+}
+
+/// The list (checked by [`usable_trust_list`]) goes into the copy of AnathemaAMFI that is linked.
+fn put_trust_cache(list: &[u8], kext: &Path) -> Result<()> {
+    let mut exe = fs::read(kext).with_context(|| format!("reading {}", kext.display()))?;
+    anathema_media::trustcache::embed(&mut exe, list)?;
+    fs::write(kext, exe)?;
+    ev::log("the trust cache is in AnathemaAMFI");
+    Ok(())
+}
+
+/// A second copy of the kext collection, where an update would leave the one it replaced, with the record the loader
+/// needs to use it (anathema-xboot update.rs, `undo_damaged`). The collection carries this volume's own list of system
+/// programs, so no other installation and no download has a replacement: without a copy, a fresh installation whose
+/// file goes bad could only be installed again. The first update that brings a collection replaces the spare.
+fn spare_collection(a: &Path) -> Result<()> {
+    fs::copy(a.join("xkc.bin"), a.join("xkc.bin.prev"))?;
+    let v = anathema_rootapply::SYSTEM_VERSION;
+    fs::write(a.join("update-undo"), format!("version={v}\nprevious={v}\ntries=0\ntarget=anathema/xkc.bin\nend\n"))?;
     Ok(())
 }
 
@@ -395,6 +474,7 @@ pub fn esp(ctx: &Ctx, kernel: &Path, esp: &Path, volume_uuid: &str) -> Result<()
     for f in ["xkernel", "xkc.bin"] {
         fs::copy(kernel.join(f), a.join(f))?;
     }
+    spare_collection(&a)?;
     for (name, data) in [("xcp.bin", XCP), ("xcp2.bin", XCP2), ("xcp3.bin", XCP3), ("xmark.bin", XMARK)] {
         fs::write(a.join(name), data)?;
     }
@@ -420,6 +500,110 @@ pub fn esp(ctx: &Ctx, kernel: &Path, esp: &Path, volume_uuid: &str) -> Result<()
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct Dir(std::path::PathBuf);
+    impl anathema_xboot::update::Esp for Dir {
+        fn read(&mut self, p: &str) -> Option<Vec<u8>> {
+            fs::read(self.0.join(p)).ok()
+        }
+        fn exists(&mut self, p: &str) -> Option<bool> {
+            Some(self.0.join(p).exists())
+        }
+        fn write(&mut self, p: &str, data: &[u8]) -> bool {
+            fs::write(self.0.join(p), data).is_ok()
+        }
+        fn remove(&mut self, p: &str) -> bool {
+            fs::remove_file(self.0.join(p)).is_ok()
+        }
+        fn rename(&mut self, from: &str, to: &str) -> bool {
+            fs::rename(self.0.join(from), self.0.join(to)).is_ok()
+        }
+    }
+
+    /// A fresh installation has a spare kext collection, and the loader takes it when the first one is damaged
+    #[test]
+    fn the_loader_uses_the_spare_collection_of_a_fresh_install() {
+        use anathema_xboot::update::{undo_damaged, Outcome};
+        let d = std::env::temp_dir().join(format!("anx-spare-{}", std::process::id()));
+        let a = d.join("anathema");
+        fs::create_dir_all(&a).unwrap();
+        fs::write(a.join("xkc.bin"), b"good").unwrap();
+        spare_collection(&a).unwrap();
+        fs::write(a.join("xkc.bin"), b"damaged").unwrap();
+        let mut log = String::new();
+        assert_eq!(undo_damaged(&mut Dir(d.clone()), |kc| kc == b"good", &mut log), Outcome::RolledBack, "{log}");
+        assert_eq!(fs::read(a.join("xkc.bin")).unwrap(), b"good");
+        assert!(!a.join("xkc.bin.prev").exists() && !a.join("update-undo").exists());
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// AppleKeyStore is linked, and a link that would send its entitlement question to the stub stops the build
+    #[test]
+    fn keystore_question_must_resolve() {
+        assert!(EXTRA_ROOTS.contains(&"com.apple.driver.AppleKeyStore"));
+        let ok = ["kexts selected: 96 (with code: 77)".to_string(), "UNRESOLVED symbols (1):".into(),
+            "   __ZN24AppleMobileFileIntegrity22AMFIEntitlementGetBoolEP4procPKcPb ['com.apple.iokit.IOUSBHostFamily']".into()];
+        assert!(keystore_answered(&ok).is_ok());
+        assert!(keystore_answered(&ok[..1]).is_ok());
+        let mut bad = ok.to_vec();
+        bad.push(format!("   {AKS_ENTITLEMENT_QUERY} ['com.apple.driver.AppleKeyStore']"));
+        assert!(keystore_answered(&bad).is_err());
+    }
+
+    /// a kernel collection is not made with an AnathemaAMFI that would mark nothing: no list, a damaged one, or one
+    /// with no program it would mark is an error, not a warning
+    #[test]
+    fn amfi_needs_a_usable_trust_cache() {
+        use anathema_media::trustcache as tc;
+        let d = std::env::temp_dir().join(format!("anathema-kc-tc-{}", std::process::id()));
+        fs::create_dir_all(&d).unwrap();
+        let (list, kext) = (d.join("trustcache.bin"), d.join("AnathemaAMFI"));
+        let mut image = b"code".to_vec();
+        image.extend_from_slice(b"AnathemaTCSlot1\0");
+        image.extend_from_slice(&4096u32.to_le_bytes());
+        image.extend_from_slice(&0u32.to_le_bytes());
+        image.extend(std::iter::repeat(0).take(4096));
+        let entry = |b: u8, flags| tc::Entry { cdhash: [b; 20], hash_type: tc::HASH_SHA256, flags };
+        let put = |entries: Option<&[tc::Entry]>| {
+            fs::write(&kext, &image).unwrap();
+            let _ = fs::remove_file(&list);
+            if let Some(e) = entries {
+                fs::write(&list, tc::encode(&[7; 16], e).unwrap()).unwrap();
+            }
+            put_trust_cache(&usable_trust_list(&list)?, &kext)
+        };
+        assert!(put(None).is_err(), "no list");
+        assert!(put(Some(&[])).is_err(), "an empty list");
+        assert!(put(Some(&[entry(1, tc::FLAG_APPLE | tc::FLAG_NO_PLATFORM), entry(2, 0)])).is_err(), "nothing it would mark");
+        let mut bad = tc::encode(&[7; 16], &[entry(1, tc::FLAG_M27AOT)]).unwrap();
+        let last = bad.len() - 1;
+        bad[last] ^= 1;
+        fs::write(&kext, &image).unwrap();
+        fs::write(&list, &bad).unwrap();
+        assert!(usable_trust_list(&list).is_err(), "a damaged list");
+        assert!(put(Some(&[entry(1, tc::FLAG_M27AOT), entry(2, tc::FLAG_NO_PLATFORM)])).is_ok());
+        assert_ne!(fs::read(&kext).unwrap(), image, "the list went in");
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// IOPCIFamily's rule: each word is VALUE or VALUE&MASK, compared with device id << 16 | vendor id
+    fn pci_match(rule: &str, device: u32, vendor: u32) -> bool {
+        let hex = |s: &str| u32::from_str_radix(s.trim_start_matches("0x"), 16).unwrap();
+        rule.split_whitespace().any(|w| {
+            let (v, m) = w.split_once('&').map_or_else(|| (hex(w), u32::MAX), |(v, m)| (hex(v), hex(m)));
+            (device << 16 | vendor) & m == v & m
+        })
+    }
+
+    #[test]
+    fn virtio_driver_leaves_the_random_number_device_alone() {
+        assert!(pci_match("0x00001af4&0x0000FFFF", 0x1005, 0x1af4), "the driver's own rule takes it");
+        for d in 0..=0xffff {
+            let virtio = (0x1000..=0x100f).contains(&d) || (0x1040..=0x107f).contains(&d);
+            assert_eq!(pci_match(VIRTIO_PCI_MATCH, d, 0x1af4), virtio && d != 0x1005 && d != 0x1044, "{d:#x}");
+        }
+        assert!(!pci_match(VIRTIO_PCI_MATCH, 0x1000, 0x8086));
+    }
 
     #[test]
     fn a_complete_kdk_store_needs_no_server() {

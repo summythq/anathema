@@ -424,6 +424,13 @@ impl Macho {
         }
     }
 
+    /// Data the program itself may write to: not a symbol pointer section, `__const` or anything in a segment dyld makes
+    /// read-only once it has bound it, nor thread variables' descriptors (S_THREAD_LOCAL_VARIABLES, dyld's too). A pointer
+    /// in it only starts out as what its fixup says.
+    pub fn writable(&self, a: u64) -> bool {
+        self.sect_at(a).is_some_and(|s| !matches!(s.ty(), 6 | 7 | 0x13) && s.name != "__const" && !s.seg.ends_with("_CONST") && !s.seg.starts_with("__TEXT"))
+    }
+
     pub fn sect_at(&self, a: u64) -> Option<&Sect> {
         self.segs.iter().flat_map(|s| s.sects.iter()).find(|s| s.contains(a))
     }

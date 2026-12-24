@@ -22,9 +22,10 @@ static int *const run[] = {&a1, &a2, &a3, &a1, &a2, &a3, &a1, &a2, &a3, &a1, &a2
 static struct { int *p; long n; } gaps[] = {{&a1, 10}, {&a2, 20}, {&a3, 30}, {&a1, 40}};
 // binds: data, with an addend, and a run of one symbol
 extern "C" char **environ;
-extern "C" const double NSFoundationVersionNumber;
-static const double *version = &NSFoundationVersionNumber;
-static const char *inside = (const char *)&NSFoundationVersionNumber + 4;
+// const or not by SDK, so under a name of its own
+extern "C" const double version_number __asm("_NSFoundationVersionNumber");
+static const double *version = &version_number;
+static const char *inside = (const char *)&version_number + 4;
 static void (*frees[])(void *) = {free, free, free, free};
 static struct { size_t (*f)(const char *); long n; } lens[] = {{strlen, 1}, {strlen, 2}, {strlen, 3}};
 // missing, weak

@@ -1,0 +1,9 @@
+printf 3 abc 2.5
+sscanf 12 34
+vprintf 3 abc 2.5
+vsnprintf 3 abc 2.5
+fcntl 57
+CFEqual 1 0
+longjmp 7
+dlsym printf 3 abc 2.5
+dlsym open and stat 0: mode 100640 size 5 links 1

@@ -3,6 +3,7 @@
 pub mod bundles;
 pub mod drvcov;
 pub mod kextld;
+pub mod kpi;
 pub mod link;
 pub mod macho;
 pub mod plistxml;

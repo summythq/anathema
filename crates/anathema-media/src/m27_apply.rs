@@ -580,7 +580,7 @@ pub fn windowserver_env(t: &mut Tree) -> Result<()> {
 
 const NECP: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>Label</key>\n\t<string>com.anathema.necp</string>\n\t<key>ProgramArguments</key>\n\t<array>\n\t\t<string>/usr/sbin/sysctl</string>\n\t\t<string>-w</string>\n\t\t<string>net.necp.drop_management_level=0</string>\n\t</array>\n\t<key>RunAtLoad</key>\n\t<true/>\n\t<key>KeepAlive</key>\n\t<false/>\n</dict>\n</plist>\n";
 const NETDETECT: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>Label</key>\n\t<string>com.anathema.netdetect</string>\n\t<key>ProgramArguments</key>\n\t<array>\n\t\t<string>/usr/sbin/networksetup</string>\n\t\t<string>-detectnewhardware</string>\n\t</array>\n\t<key>RunAtLoad</key>\n\t<true/>\n\t<key>WatchPaths</key>\n\t<array>\n\t\t<string>/Library/Preferences/SystemConfiguration/NetworkInterfaces.plist</string>\n\t</array>\n</dict>\n</plist>\n";
-const MENUBAR_FF: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>MenuBarQFA</key>\n\t<dict>\n\t\t<key>Enabled</key>\n\t\t<false/>\n\t</dict>\n\t<key>LiveActivitiesQFA</key>\n\t<dict>\n\t\t<key>Enabled</key>\n\t\t<false/>\n\t</dict>\n</dict>\n</plist>\n";
+const FUSEBOARD_FF: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>enable_skybridge</key>\n\t<dict>\n\t\t<key>Enabled</key>\n\t\t<false/>\n\t</dict>\n</dict>\n</plist>\n";
 pub const KSA: &str = "System/Library/CoreServices/KeyboardSetupAssistant.app";
 
 // ------------------------------------------------------------------------------------------------ headless
@@ -704,19 +704,19 @@ pub fn system_fixes(t: &mut Tree, autologin: bool) -> Result<()> {
     t.put("Library/LaunchDaemons/com.anathema.bootfix.plist", BOOTFIX_PLIST.replace("\r\n", "\n").as_bytes(), 0o644)
 }
 
-/// fix273mb, fix273ksa, fix273sa of apply.sh: what keeps the menu bar (apps' menus, clock, Control Center) from drawing.
+/// fix273sb, fix273ksa, fix273sa of apply.sh: what keeps the menu bar (apps' menus, clock, Control Center)
+/// from drawing or lets a slow runningboardd stall WindowServer.
 pub fn menu_bar(t: &mut Tree) -> Result<()> {
-    // With MenuBarQFA on, MenuBarAgent registers with _XRegisterMenuBarAgent and WindowServer drops every app's own
-    // menu bars, but the agent's own bar window never comes on screen here, so the bar stays blank. With both flags
-    // off WindowServer draws the apps' menu bars the classic way and MenuBarAgent is not started.
-    t.say("== fix273mb: legacy menu bar (MenuBar/MenuBarQFA and LiveActivitiesQFA off)");
     for d in ["Library/Preferences/FeatureFlags", "Library/Preferences/FeatureFlags/Domain"] {
         if !t.exists(d) {
             t.mkdir(d)?;
             t.set(d, None, None, Some(0o755)); // root's mkdir -p, not the host umask
         }
     }
-    t.put("Library/Preferences/FeatureFlags/Domain/MenuBar.plist", MENUBAR_FF.as_bytes(), 0o644)?;
+    // 27.3 turns enable_skybridge on, so WindowServer calls FUSBBeginTrackingProcess on its main thread for every new
+    // client, blocking on a synchronous runningboardd lookup (up to 6.8 s stalls on real hardware).
+    t.say("== fix273sb: SkyBridge off (FuseBoard/enable_skybridge)");
+    t.put("Library/Preferences/FeatureFlags/Domain/FuseBoard.plist", FUSEBOARD_FF.as_bytes(), 0o644)?;
     // It opens for any keyboard macOS can't identify (QEMU's, most PC keyboards), takes the front without taking the
     // activation and leaves the session with no active app: no menu bar. Moved aside, keyboards stay ANSI.
     t.say("== fix273ksa: Keyboard Setup Assistant can't start");
@@ -728,13 +728,16 @@ pub fn menu_bar(t: &mut Tree) -> Result<()> {
     // no state). launchd respawns it and ControlCenter's main thread blocks in a synchronous VoiceShortcutClient call
     // while building its main menu, so the clock and Control Center item never appear. Without the job the lookup fails.
     // Off for every account: an entry in disabled.501.plist only helped the first one.
-    // fix273dd's Tahoe stand-ins (identityservicesd, sirittsd, AirPlayUIAgent, modelmanagerd, ...) are not here:
-    // this image has m27aot builds of the 27.3 binaries in their place.
+    // fix273dd's Tahoe stand-ins (identityservicesd, sirittsd, AirPlayUIAgent, ...) are not here: this image has
+    // m27aot builds of the 27.3 binaries in their place. modelmanagerd's m27aot build crashes too: off in apply.
     t.say("== fix273sa: siriactionsd off for every account");
     t.off(&format!("{LA}/com.apple.siriactionsd.plist"))?;
     // the same wait by another way: Control Center, calaccessd, communicationtrustd, CMFSyncAgent, dasd (see guest/apply.sh)
     t.say("== CMFSyncAgent off: Control Center waits for it");
     t.off(&format!("{LA}/com.apple.cmfsyncagent.plist"))?;
+    // it needs Apple's repair frameworks, which no x86 cache has, and called a NULL import at every login
+    t.say("== mobilerepaird off for every account");
+    t.off(&format!("{LA}/com.apple.mobilerepaird.plist"))?;
     // A PC's Linux or Windows disks raise "The disk you attached was not readable" at every login, and the alert
     // takes SkyLight's secure cursor assertion (fix273cs). Only that alert goes: eject and repair notices stay.
     t.say("== fix273du: no 'disk not readable' alert");
@@ -904,7 +907,9 @@ pub fn apply(t: &mut Tree, cfg: &Cfg, now: f64) -> Result<()> {
     }
     t.defaults_write(su, "CatalogURL", Value::Str("http://127.0.0.1:9/m27-updates-disabled".into()), 0o644)?;
     t.defaults_write("Library/Preferences/com.apple.commerce.plist", "AutoUpdate", Value::Bool(false), 0o644)?;
-    for j in ["com.apple.softwareupdated", "com.apple.mobile.softwareupdated", "com.apple.softwareupdate_firstrun_tasks"] {
+    // modelmanagerd as in guest/apply.sh: its m27aot build segfaults in ModelManagerServices on every start (C4),
+    // launchd respawns it on demand, 20+ crash reports per boot
+    for j in ["com.apple.softwareupdated", "com.apple.mobile.softwareupdated", "com.apple.softwareupdate_firstrun_tasks", "com.apple.modelmanagerd"] {
         t.defaults_write("private/var/db/com.apple.xpc.launchd/disabled.plist", j, Value::Bool(true), 0o644)?;
     }
     t.say("== networking");
@@ -1301,14 +1306,17 @@ mod tests {
         t.put(&cmf, b"x", 0o644).unwrap();
         let siri = format!("{LA}/com.apple.siriactionsd.plist");
         t.put(&siri, b"x", 0o644).unwrap();
+        let repair = format!("{LA}/com.apple.mobilerepaird.plist");
+        t.put(&repair, b"x", 0o644).unwrap();
         menu_bar(&mut t).unwrap();
         assert!(!t.exists(&cmf) && t.exists(&format!("{cmf}.off")));
-        let (ff, bin) = t.read_plist("Library/Preferences/FeatureFlags/Domain/MenuBar.plist").unwrap();
-        assert!(!bin);
-        for k in ["MenuBarQFA", "LiveActivitiesQFA"] {
-            assert!(matches!(ff.get(k).and_then(|d| d.get("Enabled")), Some(Value::Bool(false))), "{k}");
-        }
-        assert_eq!(t.mode_of("Library/Preferences/FeatureFlags/Domain/MenuBar.plist").unwrap(), 0o644);
+        assert!(!t.exists(&repair) && t.exists(&format!("{repair}.off")));
+        // MenuBarAgent draws the menu bar: its feature flags stay Apple's
+        assert!(!t.exists("Library/Preferences/FeatureFlags/Domain/MenuBar.plist"));
+        let (sb, sb_bin) = t.read_plist("Library/Preferences/FeatureFlags/Domain/FuseBoard.plist").unwrap();
+        assert!(!sb_bin);
+        assert!(matches!(sb.get("enable_skybridge").and_then(|d| d.get("Enabled")), Some(Value::Bool(false))));
+        assert_eq!(t.mode_of("Library/Preferences/FeatureFlags/Domain/FuseBoard.plist").unwrap(), 0o644);
         assert_eq!(t.mode_of("Library/Preferences/FeatureFlags").unwrap(), 0o755);
         assert!(!t.exists(KSA) && t.exists(&format!("{KSA}.disabled-by-anathema/Contents/MacOS/KeyboardSetupAssistant")));
         assert_eq!(t.meta[&format!("{KSA}.disabled-by-anathema/Contents/MacOS/KeyboardSetupAssistant")]["mode"], 0o755);

@@ -15,7 +15,7 @@ CP32(atm_config, 0xfffffc104ull)        // _COMM_PAGE_ATM_DIAGNOSTIC_CONFIG
 CP32(dev_firm, 0xfffff4084ull)          // read-only page: 0 unless dev-fused firmware
 
 int main(void) {
-  printf("pressure %s\n", memory_pressure() > 0x32 ? "high" : "ok");
+  printf("pressure %s\n", memory_pressure() <= 100 ? "ok" : "no level"); // moves with the machine's load
   printf("atm_diagnostic_config 0x%08x\n", atm_config());
   printf("dev_firm %u\n", dev_firm());
   // other constants in the same range are masks, not addresses

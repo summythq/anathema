@@ -33,8 +33,6 @@ use std::sync::Mutex;
 // cpu_t field offsets (rt/aot.h)
 const OFF_SP: i32 = 248;
 const OFF_V: i32 = 256;
-const OFF_FPCR: i32 = 768;
-const OFF_FPSR: i32 = 776;
 const OFF_TPIDR: i32 = 784;
 const OFF_EXCL_ADDR: i32 = 792;
 const OFF_EXCL_VAL: i32 = 800;
@@ -54,6 +52,10 @@ const RT: &[(&str, &[Type], Option<Type>)] = &[
     ("aot_tsd_base", &[], Some(I64)),
     ("aot_cntvct", &[], Some(I64)),
     ("aot_cntfrq", &[], Some(I64)),
+    ("aot_fpcr_get", &[I64], Some(I64)),
+    ("aot_fpcr_set", &[I64, I64], None),
+    ("aot_fpsr_get", &[I64], Some(I64)),
+    ("aot_fpsr_set", &[I64, I64], None),
     ("aot_dczva", &[I64], None),
     ("aot_crc32", &[I32, I64, I32, I32], Some(I32)),
     ("aot_pacga", &[I64, I64], Some(I64)),
@@ -67,6 +69,8 @@ const RT: &[(&str, &[Type], Option<Type>)] = &[
     ("aot_x_frsqrte", &[I64, I32], Some(I64)),
     ("aot_x_h2f", &[I32], Some(F64)),
     ("aot_x_d2h", &[F64], Some(I32)),
+    ("aot_x_jcvt", &[F64], Some(I64)),
+    ("aot_x_cmpe", &[F64, F64], None),
 ];
 
 /// runtime functions only Go programs' units call (declared only for them, so other objects stay as they were)
@@ -1415,6 +1419,25 @@ impl<'a, 'b, 'c> Fx<'a, 'b, 'c> {
             _ => Ok(F64),
         }
     }
+    /// `fcmpe` (C's < and its kin) raises invalid for a quiet NaN too, which cranelift's compare (ucomisd) does not:
+    /// a compare by the runtime before it, when `when`, in programs that can see the flags.
+    fn cmpe(&mut self, e: bool, when: Option<Value>, a: Value, b: Value) {
+        if !e || !self.lf.p.fpflags {
+            return;
+        }
+        let wide = |x: &mut Self, v: Value| {
+            let v = if x.b.func.dfg.value_type(v) == F32 { x.b.ins().fpromote(F64, v) } else { v };
+            match when {
+                Some(c) => {
+                    let z = x.b.ins().f64const(0.0);
+                    x.b.ins().select(c, v, z)
+                }
+                None => v,
+            }
+        };
+        let (a, b) = (wide(self, a), wide(self, b));
+        self.rt("aot_x_cmpe", &[a, b]);
+    }
     fn fcmp_flags(&mut self, a: Value, b: Value) {
         let n = self.b.ins().fcmp(FloatCC::LessThan, a, b);
         let z = self.b.ins().fcmp(FloatCC::Equal, a, b);
@@ -1482,6 +1505,10 @@ impl<'a, 'b, 'c> Fx<'a, 'b, 'c> {
     fn vfp_whole(&mut self, op: FOp, sz: u8, n: u8, rd: u8, rn: u8, rm: u8, idx: u8) -> Option<()> {
         let bytes = n as u32 * if sz == 0 { 4 } else { 8 };
         if n < 2 || !(bytes == 8 || bytes == 16) {
+            return None;
+        }
+        // the upper half would raise flags for lanes that the instruction doesn't use
+        if self.lf.p.fpflags && bytes == 8 {
             return None;
         }
         let vt = if sz == 0 { F32X4 } else { F64X2 };
@@ -1579,6 +1606,20 @@ impl<'a, 'b, 'c> Fx<'a, 'b, 'c> {
         let ge = self.b.ins().fcmp(FloatCC::GreaterThanOrEqual, d, half);
         self.b.ins().select(ge, up, tr)
     }
+    /// FRINTX / FRINTI: to an integer in the current rounding mode (fesetround, FPCR on MXCSR), which Cranelift's
+    /// `nearest` (always to even) ignores. Adding and taking away 2^52 (2^23) rounds in whatever mode MXCSR has;
+    /// values that large are integers already, and NaN goes through the add, which quiets it as FRINTX does.
+    fn rint_cur(&mut self, a: Value) -> Value {
+        let t = self.b.func.dfg.value_type(a);
+        let big = if t == F32 { self.b.ins().f32const(8388608.0) } else { self.b.ins().f64const(4503599627370496.0) };
+        let s = self.b.ins().fcopysign(big, a);
+        let r = self.b.ins().fadd(a, s);
+        let r = self.b.ins().fsub(r, s);
+        let r = self.b.ins().fcopysign(r, a);
+        let ax = self.b.ins().fabs(a);
+        let small = self.b.ins().fcmp(FloatCC::UnorderedOrLessThan, ax, big);
+        self.b.ins().select(small, r, a)
+    }
     fn vfp(&mut self, op: FOp, sz: u8, n: u8, rd: u8, rn: u8, rm: u8, idx: u8) -> R<()> {
         if self.vfp_whole(op, sz, n, rd, rn, rm, idx).is_some() {
             return Ok(());
@@ -1610,7 +1651,8 @@ impl<'a, 'b, 'c> Fx<'a, 'b, 'c> {
                 }
                 FOp::Abs => self.b.ins().fabs(a),
                 FOp::Neg => self.b.ins().fneg(a),
-                FOp::FrintN | FOp::FrintX => self.b.ins().nearest(a),
+                FOp::FrintN => self.b.ins().nearest(a),
+                FOp::FrintX => self.rint_cur(a),
                 FOp::FrintP => self.b.ins().ceil(a),
                 FOp::FrintM => self.b.ins().floor(a),
                 FOp::FrintZ => self.b.ins().trunc(a),
@@ -3215,7 +3257,8 @@ impl<'a, 'b, 'c> Fx<'a, 'b, 'c> {
                     1 => self.b.ins().fabs(a),
                     2 => self.b.ins().fneg(a),
                     3 => self.b.ins().sqrt(a),
-                    8 | 14 | 15 => self.b.ins().nearest(a),
+                    8 => self.b.ins().nearest(a),
+                    14 | 15 => self.rint_cur(a),
                     9 => self.b.ins().ceil(a),
                     10 => self.b.ins().floor(a),
                     11 => self.b.ins().trunc(a),
@@ -3256,7 +3299,7 @@ impl<'a, 'b, 'c> Fx<'a, 'b, 'c> {
                 let r = self.fma(a, b, acc);
                 self.vset(rd, r)
             }
-            Fcmp { ftype: 3, rn, rm, zero, .. } => {
+            Fcmp { ftype: 3, rn, rm, zero, e } => {
                 let h = self.lane(rn, 1, 0);
                 let h = self.b.ins().uextend(I32, h);
                 let a = self.rt("aot_x_h2f", &[h]).unwrap();
@@ -3267,6 +3310,7 @@ impl<'a, 'b, 'c> Fx<'a, 'b, 'c> {
                     let h = self.b.ins().uextend(I32, h);
                     self.rt("aot_x_h2f", &[h]).unwrap()
                 };
+                self.cmpe(e, None, a, b);
                 self.fcmp_flags(a, b)
             }
             Fcsel { ftype: 3, rd, rn, rm, cond: cc } => {
@@ -3290,7 +3334,7 @@ impl<'a, 'b, 'c> Fx<'a, 'b, 'c> {
                 let h = self.b.ins().ireduce(I16, h);
                 self.vset(rd, h)
             }
-            Fcmp { ftype, rn, rm, zero, .. } => {
+            Fcmp { ftype, rn, rm, zero, e } => {
                 let t = self.ftype(ftype)?;
                 let a = self.vget(rn, t);
                 let b = if zero {
@@ -3302,12 +3346,14 @@ impl<'a, 'b, 'c> Fx<'a, 'b, 'c> {
                 } else {
                     self.vget(rm, t)
                 };
+                self.cmpe(e, None, a, b);
                 self.fcmp_flags(a, b)
             }
-            Fccmp { ftype, rn, rm, cond: cc, nzcv, .. } => {
+            Fccmp { ftype, rn, rm, cond: cc, nzcv, e } => {
                 let t = self.ftype(ftype)?;
                 let c = self.cond(cc);
                 let (a, b) = if ftype == 3 { (self.h2f(rn), self.h2f(rm)) } else { (self.vget(rn, t), self.vget(rm, t)) };
+                self.cmpe(e, Some(c), a, b);
                 let old: Vec<Value> = (0..4).map(|k| self.b.use_var(self.f[k])).collect();
                 self.fcmp_flags(a, b);
                 for k in 0..4 {
@@ -3338,6 +3384,17 @@ impl<'a, 'b, 'c> Fx<'a, 'b, 'c> {
                     self.b.ins().fdemote(F32, a)
                 };
                 self.vset(rd, r)
+            }
+            CvtFI { rd, rn, mode: 5, .. } => {
+                let d = self.vget(rn, F64);
+                let r = self.rt("aot_x_jcvt", &[d]).unwrap();
+                let v = self.b.ins().ireduce(I32, r);
+                self.setw(rd, v);
+                let z = self.b.ins().ushr_imm(r, 32);
+                let z = self.b.ins().ireduce(I8, z);
+                let o = self.b.ins().iconst(I8, 0);
+                self.set_flags([o, z, o, o]);
+                self.lazy = None;
             }
             CvtFI { sf, ftype, rd, rn, signed, mode, fbits } => {
                 let t = self.ftype(ftype)?;
@@ -3598,8 +3655,8 @@ impl<'a, 'b, 'c> Fx<'a, 'b, 'c> {
         let v = match Self::sysreg(id) {
             (3, 3, 13, 0, 3) => self.rt("aot_tsd_base", &[]).unwrap(),
             (3, 3, 13, 0, 2) => self.cld(I64, OFF_TPIDR),
-            (3, 3, 4, 4, 0) => self.cld(I64, OFF_FPCR),
-            (3, 3, 4, 4, 1) => self.cld(I64, OFF_FPSR),
+            (3, 3, 4, 4, 0) => self.fpenv("aot_fpcr_get", None).unwrap(),
+            (3, 3, 4, 4, 1) => self.fpenv("aot_fpsr_get", None).unwrap(),
             (3, 3, 4, 2, 0) => {
                 let mut acc = self.iconst(I64, 0);
                 for k in 0..4 {
@@ -3623,6 +3680,17 @@ impl<'a, 'b, 'c> Fx<'a, 'b, 'c> {
         self.setx(rt, v);
         Ok(())
     }
+    /// Reading or writing FPCR and FPSR. Cranelift computes a value where it is first used and only once, so without the
+    /// registers written before and read again after, an addition could get the rounding mode set after it, or raise its
+    /// flags after they were read.
+    fn fpenv(&mut self, f: &'static str, v: Option<Value>) -> Option<Value> {
+        self.fsave();
+        self.sync();
+        let args: Vec<Value> = std::iter::once(self.c).chain(v).collect();
+        let r = self.rt(f, &args);
+        self.reload();
+        r
+    }
     fn msr(&mut self, pc: u64, word: u32, rt: u8, id: u16) -> R<()> {
         let v = self.x(rt);
         match Self::sysreg(id) {
@@ -3630,10 +3698,10 @@ impl<'a, 'b, 'c> Fx<'a, 'b, 'c> {
                 self.cst(v, OFF_TPIDR);
             }
             (3, 3, 4, 4, 0) => {
-                self.cst(v, OFF_FPCR);
+                self.fpenv("aot_fpcr_set", Some(v));
             }
             (3, 3, 4, 4, 1) => {
-                self.cst(v, OFF_FPSR);
+                self.fpenv("aot_fpsr_set", Some(v));
             }
             (3, 3, 4, 2, 0) => {
                 let mut f = [v; 4];
@@ -3839,7 +3907,7 @@ pub fn bridges(
         if std::env::var_os("M27AOT_CL_BRIDGE_LOG").is_some() {
             eprintln!("m27aot-bridge: B_{i} {name} {}", format!("{kind:?}").split(['(', ' ', '{']).next().unwrap_or(""));
         }
-        if !matches!(kind, Kind::Generic | Kind::Chkstk | Kind::Tlv | Kind::RegArg(_) | Kind::VaList(..) | Kind::VaFmtVia(..) | Kind::SetJmp(_) | Kind::LongJmp(_)) {
+        if !matches!(kind, Kind::Generic | Kind::Chkstk | Kind::Tlv | Kind::Fenv(_) | Kind::RegArg(_) | Kind::VaList(..) | Kind::VaFmtVia(..) | Kind::SetJmp(_) | Kind::LongJmp(_)) {
             targets.insert((i, x.clone()));
         }
         let mut body: Box<dyn FnMut(&mut Br, &[Value])> = match kind {
@@ -3881,10 +3949,23 @@ pub fn bridges(
                 let h = b.k32(how as i64);
                 b.call("aot_ssl_cipher", &[I64, I64, I32], None, &[b.c, t, h]);
             }),
-            Kind::GssOid(args) => Box::new(move |b, _| {
+            Kind::Gss(args) => Box::new(move |b, _| {
                 let t = b.slot(&ts);
-                let a = b.k32(args as i64);
-                b.call("aot_gss_oid", &[I64, I64, I32], None, &[b.c, t, a]);
+                let a = b.b.ins().iconst(I64, args as i64);
+                b.call("aot_gss", &[I64, I64, I64], None, &[b.c, t, a]);
+            }),
+            Kind::GssSet(how) => Box::new(move |b, _| {
+                let t = b.slot(&ts);
+                let h = b.k32(how as i64);
+                b.call("aot_gss_set", &[I64, I64, I32], None, &[b.c, t, h]);
+            }),
+            Kind::Rt(f) => Box::new(move |b, _| {
+                let t = b.slot(&ts);
+                b.call(f, &[I64, I64], None, &[b.c, t]);
+            }),
+            Kind::Fenv(k) => Box::new(move |b, _| {
+                let w = b.k32(k as i64);
+                b.call("aot_fenv", &[I64, I32], None, &[b.c, w]);
             }),
             Kind::RegArg(r) => {
                 g.valist.push((i, format!("_{}", r.func)));
@@ -3923,6 +4004,11 @@ pub fn bridges(
                 let t = b.slot(&ts);
                 let h = b.k32(how as i64);
                 b.call("aot_pthread_stack", &[I64, I64, I32], None, &[b.c, t, h]);
+            }),
+            Kind::GetImp(how) => Box::new(move |b, _| {
+                let t = b.slot(&ts);
+                let h = b.k32(how as i64);
+                b.call("aot_get_imp", &[I64, I64, I32], None, &[b.c, t, h]);
             }),
             Kind::Jit(how) => Box::new(move |b, _| {
                 let t = b.slot(&ts);

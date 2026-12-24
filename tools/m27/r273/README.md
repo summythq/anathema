@@ -33,8 +33,9 @@ Five layers kept the 27.3 menu bar blank or partial. All are in the pipeline and
 
 - fix273cs (`gen_cache.py`): a UserNotificationCenter alert takes SkyLight's secure cursor assertion, and WindowServer
   then denies every app activation. `XSecureCursorPositionTakeAssertion` now always refuses.
-- fix273mb (`guest/apply.sh`): with MenuBarQFA on, WindowServer waits for MenuBarAgent's bar, which never draws. The
-  FeatureFlags override turns MenuBarQFA and LiveActivitiesQFA off, so apps' own menu bars draw.
+- fix273mb (gone since 2026-12-22): with MenuBarQFA on, WindowServer waits for MenuBarAgent's bar, which did not draw, so
+  a FeatureFlags override kept the agent off. The cause was in m27aot (calls to ObjC methods through their IMP, and packed
+  stack arguments of SkyLight's MenuBar.init); MenuBarAgent draws the bar now.
 - fix273ksa: Keyboard Setup Assistant comes up for any keyboard it can't identify (nearly all PC keyboards) and takes
   the front without activating. The app is renamed `.disabled-by-anathema`.
 - fix273cc (`gen_standin_fixes.py`, `tools/m27/fixes/fix273cc-remap.py`): the Tahoe ControlCenter stand-in binds 5
@@ -44,6 +45,11 @@ Five layers kept the 27.3 menu bar blank or partial. All are in the pipeline and
   Center item. Its launchd job is moved to `com.apple.siriactionsd.plist.off`, so it is off for every account.
 
 If the right side of the bar is empty again, `sample` ControlCenter and look for a synchronous XPC wait.
+
+fix273sb (`guest/apply.sh`, `m27_apply.rs` and `anathema-rootapply`): with FuseBoard/enable_skybridge on (27.3's
+default), WindowServer asks runningboardd synchronously on its main thread for every new client. On a Lenovo 83JN
+runningboardd took up to 6.8 s and the pointer and the Apple menu froze for that long. A FeatureFlags override turns
+it off.
 
 ## Crash-looping daemons and Finder windows (2026-12-10)
 
@@ -58,6 +64,8 @@ A sweep of `launchctl print system` and `gui/501` for jobs with a bad last exit 
   - identityservicesd, imagent, findmylocateagent, searchpartyuseragent, SoftwareUpdateNotificationManager,
     AirPlayUIAgent and sirittsd (uid 501).
   - modelmanagerd (system).
+  - mobilerepaird (every account): it checks Apple parts and needs CoreRepairCore and CoreRepairKit, which no x86 cache
+    has, so it called a NULL import at every login.
 - Left alone: endpointsecurityd restarts every 31 s because there is no EndpointSecurity kext. Nothing depends on it.
 
 Finder crashed on Cmd+N, Cmd+F and the Computer window. Both causes were m27aot bugs:

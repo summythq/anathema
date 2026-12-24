@@ -164,9 +164,18 @@ pub fn make_image(mib: usize, files: &[(&str, &[u8])]) -> Mem {
     mem
 }
 
+/// Enough of a loader to be recognised as ours.
+pub fn fake_loader(fill: u8, len: usize) -> Vec<u8> {
+    let mut v = b"MZ".to_vec();
+    v.extend(anathema_xboot::update::TWO_PLACES.as_bytes());
+    v.extend("\\anathema\\xkernel".encode_utf16().flat_map(u16::to_le_bytes));
+    v.resize(len, fill);
+    v
+}
+
 pub fn standard_files() -> Vec<(&'static str, Vec<u8>)> {
     vec![
-        ("EFI/BOOT/BOOTX64.EFI", vec![1u8; 3000]),
+        ("EFI/BOOT/BOOTX64.EFI", fake_loader(1, 3000)),
         ("anathema/xkc.bin", vec![2u8; 9000]),
         ("anathema/xkernel", vec![3u8; 5000]),
         ("anathema/xargs.txt", format!("-v boot-uuid={UUID} debug=0x100\n").into_bytes()),
@@ -247,7 +256,7 @@ pub struct UpFile<'a> {
 
 pub fn standard_update() -> Vec<UpFile<'static>> {
     vec![
-        UpFile { name: "BOOTX64.EFI", target: "esp:EFI/BOOT/BOOTX64.EFI", component: "loader", data: vec![11u8; 4000] },
+        UpFile { name: "BOOTX64.EFI", target: "esp:EFI/BOOT/BOOTX64.EFI", component: "loader", data: fake_loader(11, 4000) },
         UpFile { name: "xkc.bin", target: "esp:anathema/xkc.bin", component: "kexts", data: vec![12u8; 12000] },
         UpFile { name: "xnew.bin", target: "esp:anathema/xnew.bin", component: "other", data: vec![13u8; 700] },
     ]

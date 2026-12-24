@@ -94,6 +94,7 @@ typedef struct erec {
     const u64 *x;  /* x19..x30 */
     const u64 *d;  /* d8..d15 */
     u64 sp;
+    u64 depth;     /* c->depth outside it */
 } erec;
 
 #define FSAVE (c->nzcv = (N << 3) | (Z << 2) | (C << 1) | V)
@@ -136,8 +137,9 @@ extern char __aot_img[] __attribute__((visibility("hidden")));
 
 #define CLZ64(v) ({ u64 _v = (v); _v ? (u64)__builtin_clzll(_v) : 64; })
 #define CLZ32(v) ({ u32 _v = (v); _v ? (u32)__builtin_clz(_v) : 32; })
-#define CLS64(v) ({ u64 _v = (v); CLZ64(_v ^ (u64)((i64)_v >> 1)) - 1; })
-#define CLS32(v) ({ u32 _v = (v); CLZ32(_v ^ (u32)((i32)_v >> 1)) - 1; })
+/* its own name for v: CLZ64's _v would be initialized with itself */
+#define CLS64(v) ({ u64 _s = (v); CLZ64(_s ^ (u64)((i64)_s >> 1)) - 1; })
+#define CLS32(v) ({ u32 _s = (v); CLZ32(_s ^ (u32)((i32)_s >> 1)) - 1; })
 #define REV16_64(v) ({ u64 _v = (v); ((_v & 0x00ff00ff00ff00ffull) << 8) | ((_v >> 8) & 0x00ff00ff00ff00ffull); })
 #define REV16_32(v) ({ u32 _v = (v); ((_v & 0x00ff00ffu) << 8) | ((_v >> 8) & 0x00ff00ffu); })
 #define REV32_64(v) ({ u64 _v = (v); ((u64)__builtin_bswap32((u32)(_v >> 32)) << 32) | __builtin_bswap32((u32)_v); })
@@ -155,6 +157,10 @@ extern char __aot_img[] __attribute__((visibility("hidden")));
     else { N = 0; Z = 0; C = 1; V = 0; } } while (0)
 
 /* AArch64 FMAX/FMIN: NaN if either is NaN. */
+/* To the nearest integer, ties away from zero, in every rounding mode (FRINTA, FCVTA*). The compiler makes __builtin_round
+ * trunc(x + 0.49999999999999994), an addition that rounds the way the program has set: 2.5 went to 2 when rounding down. */
+static inline double ROUNDA(double x) { double t = __builtin_trunc(x); return __builtin_fabs(x - t) >= 0.5 ? t + __builtin_copysign(1, x) : t; }
+static inline float ROUNDAf(float x) { float t = __builtin_truncf(x); return __builtin_fabsf(x - t) >= 0.5f ? t + __builtin_copysignf(1, x) : t; }
 static inline double FMAX(double a, double b) { return (a != a || b != b) ? a + b : (a > b ? a : (a < b ? b : (__builtin_signbit(a) ? b : a))); }
 static inline double FMIN(double a, double b) { return (a != a || b != b) ? a + b : (a < b ? a : (a > b ? b : (__builtin_signbit(a) ? a : b))); }
 static inline float FMAXf(float a, float b) { return (a != a || b != b) ? a + b : (a > b ? a : (a < b ? b : (__builtin_signbit(a) ? b : a))); }
@@ -191,6 +197,10 @@ u32 aot_svc(cpu_t *c);
 u64 aot_tsd_base(void);
 u64 aot_cntvct(void);
 u64 aot_cntfrq(void);
+u64 aot_fpcr_get(cpu_t *c);
+void aot_fpcr_set(cpu_t *c, u64 v);
+u64 aot_fpsr_get(cpu_t *c);
+void aot_fpsr_set(cpu_t *c, u64 v);
 extern const u32 aot_cp_zero; /* what a translated read of an arm64-only comm page field sees */
 void aot_dczva(u64 a);
 u32 aot_crc32(u32 crc, u64 v, u32 sz, u32 castagnoli);
@@ -217,6 +227,7 @@ typedef struct xframe {
 void aot_xcall(xframe *f);
 void aot_call_generic(cpu_t *c, u64 target);
 int aot_is_entry(u64 target);
+int aot_typed_stub_call(cpu_t *c, u64 target);
 int aot_find_fn(u64 addr, void (**fn)(cpu_t *, u32), u32 *entry);
 
 /* incoming frame built by aot_enter (offsets used by aot_x86.s) */

@@ -78,7 +78,7 @@ pub struct In<'a> {
     pub valist: Vec<(usize, String)>,
     /// register-argument entry points: (arm import name, plain x86 function with underscore)
     pub regarg: Vec<(String, String)>,
-    pub icsig: Vec<(&'static str, String)>,
+    pub icsig: Vec<(String, String)>,
 }
 
 struct W {

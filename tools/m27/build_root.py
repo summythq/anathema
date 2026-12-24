@@ -22,6 +22,7 @@ W = os.path.dirname(os.path.abspath(__file__))
 D = os.environ.get('M27_DATA', W)  # data dir: tahoe_x86*, exports_all.txt, dsmos, build.log (pipeline sets it)
 TAHOE = os.path.join(D, 'tahoe_x86')
 ROSETTA = srcroot.path('System/Volumes/Preboot/Cryptexes/Rosetta')
+APP = srcroot.path('System/Volumes/Preboot/Cryptexes/App')  # Safari
 TEMPLATE = srcroot.path('System/Library/Templates/Data')
 EXPORTS = os.path.join(D, 'exports_all.txt')
 AOT_TARGETS = os.path.join(W, 'r273', 'pipeline', 'aot_targets.txt')
@@ -139,6 +140,10 @@ def main():
         out[name] = (2, srcroot.path(name), srcroot.lstat(srcroot.path(name)))
     # layer 3: rosetta cryptex (x86_64 cache and dylibs)
     collect(ROSETTA, lambda r: r, ROSETTA_SKIP, 3, out)
+    # the App cryptex, whole, where /Applications/Safari.app points (nothing mounts cryptexes here)
+    if not os.path.isfile(os.path.join(APP, 'System/Applications/Safari.app/Contents/MacOS/Safari')):
+        sys.exit(f'no Safari in the App cryptex {APP} (step 05 extracts it)')
+    collect(APP, lambda r: os.path.join('System/Cryptexes/App', r), (), 3, out)
 
     aot = aot_targets()
     chk = importcheck.for_pipeline(aot)
