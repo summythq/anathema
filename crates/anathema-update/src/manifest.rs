@@ -14,6 +14,9 @@ pub const MANIFEST_MAX: u64 = 1024 * 1024;
 /// The one file of an app update.
 pub const APP_TAR: &str = "Anathema.app.tar";
 pub const APP_TARGET: &str = "app:Anathema.app";
+/// The system programs a system update replaces, one tar (programs.rs). Helpers that cannot do that refuse the target.
+pub const PROGRAMS_TAR: &str = "programs.tar";
+pub const PROGRAMS_TARGET: &str = "programs:programs.tar";
 /// Where a drivers update puts its files on the ESP. The installer links them from there.
 pub const DRIVERS_DIR: &str = "anathema/drivers";
 
@@ -243,6 +246,15 @@ pub fn validate(m: &Manifest) -> Result<(), String> {
                 return Err(format!("bad or missing match for {}", f.name));
             }
             &driver_path
+        } else if !app && f.target == PROGRAMS_TARGET {
+            if f.name != PROGRAMS_TAR || f.component != "programs" {
+                return Err(format!("the programs of an update are {PROGRAMS_TAR} for {PROGRAMS_TARGET}"));
+            }
+            // the list of system programs, which has to name them, is in the kext collection
+            if !m.files.iter().any(|f| f.target.eq_ignore_ascii_case("esp:anathema/xkc.bin")) {
+                return Err("an update that replaces programs needs a kext collection".into());
+            }
+            PROGRAMS_TARGET
         } else if !app {
             esp_path(&f.target)?
         } else if f.name == APP_TAR && f.target == APP_TARGET && f.component == "app" {
@@ -256,7 +268,7 @@ pub fn validate(m: &Manifest) -> Result<(), String> {
         if f.sha256.len() != 64 || !f.sha256.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f')) {
             return Err(format!("bad sha256 for {}", f.name));
         }
-        if !app && !matches!(f.component.as_str(), "loader" | "kernel" | "kexts" | "boot-args" | "other") {
+        if !app && path != PROGRAMS_TARGET && !matches!(f.component.as_str(), "loader" | "kernel" | "kexts" | "boot-args" | "other") {
             return Err(format!("bad component {:?}", f.component));
         }
         // FAT is case-insensitive, so compare lowercase

@@ -18,6 +18,9 @@ public enum SystemUpdate {
     /// The manifest `kind` of a drivers release.
     public static let driversKind = "drivers"
     static let driversTarget = "esp:anathema/drivers/"
+    /// System programs a system update replaces (crates/anathema-update/src/programs.rs).
+    static let programsTar = "programs.tar"
+    static let programsTarget = "programs:programs.tar"
     public static let maxFileSize = 256 * 1024 * 1024
     static let maxManifestBytes = 1024 * 1024
 
@@ -209,6 +212,7 @@ public enum ManifestRules {
         guard !app || list.count == 1 else { throw bad("an app update has exactly one file") }
         var files: [UpdateFile] = []
         var names = Set<String>(), targets = Set<String>()
+        let collection = list.contains { ($0["target"] as? String)?.lowercased() == "esp:anathema/xkc.bin" }
         for (i, f) in list.enumerated() {
             guard let name = f["name"] as? String, matches(name, max: 64),
                   ![RevocationList.listName, RevocationList.signatureName].contains(name.lowercased()) else { throw bad("file \(i + 1): bad name") }
@@ -221,13 +225,15 @@ public enum ManifestRules {
                 let stem = name.dropLast(".kext.tar".count)
                 guard name.hasSuffix(".kext.tar"), !stem.isEmpty, !stem.hasPrefix("."), match != nil else { throw bad("file \(name): not a driver") }
             }
+            // the list of system programs, which has to name them, is in the kext collection
+            let programs = kind == nil && collection && name == SystemUpdate.programsTar && f["target"] as? String == SystemUpdate.programsTarget
             guard let target = f["target"] as? String,
                   app ? name == SystemUpdate.appTar && target == SystemUpdate.appTarget
-                      : drivers ? target == SystemUpdate.driversTarget + name : validTarget(target) else { throw bad("file \(name): bad target") }
+                      : drivers ? target == SystemUpdate.driversTarget + name : programs || validTarget(target) else { throw bad("file \(name): bad target") }
             guard let size = integer(f["size"]), size >= 0, size <= SystemUpdate.maxFileSize else { throw bad("file \(name): bad size") }
             guard let sha = f["sha256"] as? String, sha.utf8.count == 64,
                   sha.utf8.allSatisfy({ ($0 >= 0x30 && $0 <= 0x39) || ($0 >= 0x61 && $0 <= 0x66) }) else { throw bad("file \(name): bad sha256") }
-            guard let comp = f["component"] as? String, app ? comp == SystemUpdate.appKind : drivers ? comp == "kexts" : components.contains(comp) else { throw bad("file \(name): bad component") }
+            guard let comp = f["component"] as? String, app ? comp == SystemUpdate.appKind : drivers ? comp == "kexts" : programs ? comp == "programs" : components.contains(comp) else { throw bad("file \(name): bad component") }
             guard names.insert(name.lowercased()).inserted else { throw bad("file \(name): listed twice") }
             guard targets.insert(target.lowercased()).inserted else { throw bad("file \(name): target used twice") }
             files.append(UpdateFile(name: name, target: target, sha256: sha, size: size, component: comp, match: match))

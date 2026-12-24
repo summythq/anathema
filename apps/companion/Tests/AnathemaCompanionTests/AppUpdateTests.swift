@@ -445,4 +445,21 @@ final class AppUpdateTests: XCTestCase {
         XCTAssertEqual(m.checker?.flavor, .system)
         XCTAssertNotEqual(m.appChecker?.cacheFile, m.checker?.cacheFile)
     }
+
+    /// The helper takes programs only beside a kext collection (crates/anathema-update/src/manifest.rs): the same here.
+    func testSystemProgramsNeedAKextCollection() throws {
+        let sha = String(repeating: "a", count: 64)
+        func file(_ name: String, _ target: String, _ component: String) -> String {
+            #"{"name":"\#(name)","target":"\#(target)","component":"\#(component)","sha256":"\#(sha)","size":10}"#
+        }
+        func parse(_ files: String..., kind: String = "") throws -> Int {
+            try ManifestRules.parse(Data(#"{"format":1,\#(kind)"version":"0.3.0","files":[\#(files.joined(separator: ","))]}"#.utf8)).files.count
+        }
+        let collection = file("xkc.bin", "esp:anathema/xkc.bin", "kexts")
+        XCTAssertEqual(try parse(collection, file("programs.tar", "programs:programs.tar", "programs")), 2)
+        XCTAssertThrowsError(try parse(file("programs.tar", "programs:programs.tar", "programs")))
+        XCTAssertThrowsError(try parse(collection, file("programs.tar", "programs:programs.tar", "other")))
+        XCTAssertThrowsError(try parse(collection, file("other.tar", "programs:programs.tar", "programs")))
+        XCTAssertThrowsError(try parse(collection, file("other.bin", "esp:anathema/other.bin", "programs")))
+    }
 }

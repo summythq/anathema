@@ -2,9 +2,10 @@
 //! inside AnathemaAMFI in `anathema/xkc.bin`, in a slot the kext was built with (tools/m27/kext/AnathemaAMFI/build.sh;
 //! anathema-media trustcache::embed writes it). An update's xkc.bin is built once for everybody, so its slot is empty:
 //! written as it comes, it would drop the list and AnathemaAMFI would mark no program as part of the system. The
-//! update only replaces boot files, the volume the list describes stays as it was, so the list is carried over.
+//! list is carried over; what an update that replaces programs changes in it is in programs.rs.
 
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 
 const SLOT_MARK: &[u8; 16] = b"AnathemaTCSlot1\0";
 const MAGIC: &[u8; 4] = b"ANTC";
@@ -36,6 +37,73 @@ fn valid(list: &[u8]) -> bool {
         && word(4) == 1
         && list.len() == HEADER_LEN + word(24) * ENTRY_LEN + TRAILER_LEN
         && Sha256::digest(&list[..list.len() - TRAILER_LEN])[..] == list[list.len() - TRAILER_LEN..]
+}
+
+/// On an entry: the last update that changed programs added this one, or replaced its program. AnathemaAMFI and the
+/// loader do not look at it. The next update takes the side out that is not on the disk any more (programs.rs).
+pub const LAST_UPDATE: u8 = 0x10;
+/// what the entry is (tools/m27/kext/AnathemaAMFI/trustcache.h)
+pub const KINDS: u8 = 0x0f;
+
+/// A list, read: cdhash to hash type and flags.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct List {
+    uuid: [u8; 16],
+    pub entries: BTreeMap<[u8; 20], (u8, u8)>,
+}
+
+impl List {
+    pub fn has(&self, h: &[u8; 20]) -> bool {
+        self.entries.contains_key(h)
+    }
+
+    fn encode(&self) -> Vec<u8> {
+        let mut b = MAGIC.to_vec();
+        b.extend_from_slice(&1u32.to_le_bytes());
+        b.extend_from_slice(&self.uuid);
+        b.extend_from_slice(&(self.entries.len() as u32).to_le_bytes());
+        b.extend_from_slice(&[0; 4]);
+        for (h, (kind, flags)) in &self.entries {
+            b.extend_from_slice(h);
+            b.extend_from_slice(&[*kind, *flags]);
+        }
+        let sum = Sha256::digest(&b);
+        b.extend_from_slice(&sum);
+        b
+    }
+}
+
+/// The list in the collection `image`. None: it has no whole one.
+pub fn read(image: &[u8]) -> Option<List> {
+    let (at, _, len) = slot(image).ok()??;
+    let b = &image[at..at + len];
+    if !valid(b) {
+        return None;
+    }
+    let mut entries = BTreeMap::new();
+    let mut last: Option<[u8; 20]> = None;
+    for e in b[HEADER_LEN..len - TRAILER_LEN].chunks(ENTRY_LEN) {
+        let h: [u8; 20] = e[..20].try_into().unwrap();
+        if last.is_some_and(|l| l >= h) {
+            return None;
+        }
+        last = Some(h);
+        entries.insert(h, (e[20], e[21]));
+    }
+    Some(List { uuid: b[8..24].try_into().unwrap(), entries })
+}
+
+/// Puts `list` into the collection `image`, in place of the one it has.
+pub fn put(image: &mut [u8], list: &List) -> Result<(), String> {
+    let Some((at, room, _)) = slot(image)? else { return Err("no place for the list of system programs".into()) };
+    let b = list.encode();
+    if b.len() > room {
+        return Err(format!("room for {room} bytes of the list of system programs, {} needed", b.len()));
+    }
+    image[at..at + room].fill(0);
+    image[at..at + b.len()].copy_from_slice(&b);
+    image[at - 4..at].copy_from_slice(&(b.len() as u32).to_le_bytes());
+    Ok(())
 }
 
 #[derive(Debug, PartialEq, Eq)]

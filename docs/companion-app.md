@@ -37,12 +37,24 @@ The [helper](../crates/anathema-update/src/lib.rs) handles files on the FAT32 EF
 2. The [Rust updater](../crates/anathema-update/src/updater.rs) rechecks the signed input and writes the ESP through the FAT filesystem library on the raw partition. The app reads progress from `/Library/Anathema/Updates/status.json`.
 3. The helper records the pending update. Another update is refused until the Mac restarts. An undo that is cut short can be run again. On a later boot it confirms the new version and removes the pending marker. [Integration tests](../crates/anathema-update/tests/loader_fallback.rs) cover the interaction with the loader.
 
+### System programs
+
+A system update can replace programs on the system volume (`programs.tar`, made by `tools/release/system-update.sh --programs`; [programs.rs](../crates/anathema-update/src/programs.rs)). A program counts as part of the system only while its hash is on the list in the kext collection, so the list always goes first:
+
+1. The update's collection gets this Mac's list plus the new programs' hashes. The programs are only laid aside.
+2. After the first good start the earlier collection gets the same list, then the programs are swapped, one rename each. A power cut in between is finished at the next start, or taken back.
+3. The next update takes out the replaced programs' hashes. "Undo last update" puts the programs back and takes the undone ones off the list at the next restart.
+
+From the installation of an update to the start after the next one, the list holds the new programs and the ones they replaced, never older ones. If the loader itself goes back to the earlier collection because the current one is damaged, the undone programs stay on the list until the next update.
+
+An update is refused, with the program's name, if a program would lose its place on the list or its keychain items: another signing identifier or designated requirement, a second copy that is not replaced, or a program that is not on the list.
+
 ### Rollback
 
 - Before the swap nothing has changed, so a failure there leaves the system exactly as it was.
 - The helper keeps each replaced file as `<name>.prev` (or a `<name>.prev-absent` marker for a new file) and lists the replaced files in `anathema/update-pending`.
 - If macOS never comes up, the loader counts the boots (`crates/anathema-xboot/src/update.rs`): after three unconfirmed ones it renames the `.prev` files back, restarts, and the helper reports "did not start, so Anathema went back". Every step survives power loss, and when anything is in doubt the boot goes on unchanged. It logs to `anathema/update.log`.
-- After a good update the `.prev` files stay, and the helper keeps the list of them as `anathema/update-undo`. The loader checks the list of system programs in the kext collection (`crates/anathema-xboot/src/trustlist.rs`) before every start. If it is damaged, missing or empty, the loader goes back to that earlier set at once, when that one has a whole list, or, on a fresh installation, to the spare `xkc.bin.prev` the installer wrote. With neither it says what is wrong and does not start the kernel: macOS would take the password and then hang at the login window.
+- After a good update the `.prev` files stay, and the helper keeps the list of them as `anathema/update-undo`. The loader checks the list of system programs in the kext collection (`crates/anathema-xboot/src/trustlist.rs`) before every start. If it is damaged, missing or empty, the loader goes back to that earlier set at once, when that one has a whole list, or, on a fresh installation, to the spare `xkc.bin.prev` the installer wrote. The spare and its record stay until an update brings another collection or kernel. With neither it says what is wrong and does not start the kernel: macOS would take the password and then hang at the login window.
 - Limit: a new loader that cannot run at all cannot count. Recovery then is the install stick.
 
 ### Reboot flow

@@ -8,7 +8,7 @@ use crate::manifest::{self, Manifest};
 use crate::revoked::Channel;
 use crate::state::*;
 use crate::trustlist;
-use anathema_xboot::update::{is_ours, knows_two_places, started_from, LOADER, OWN_LOADER};
+use anathema_xboot::update::{is_ours, knows_two_places, spare_stays, started_from, LOADER, OWN_LOADER};
 use ed25519_dalek::VerifyingKey;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -22,13 +22,14 @@ type Root<'a> = fatfs::Dir<'a, Box<dyn Dev>>;
 
 pub(crate) const PENDING: &str = "anathema/update-pending";
 /// the linked kext collection, which carries the install's trust cache (trustlist.rs)
-const KEXT_COLLECTION: &str = "anathema/xkc.bin";
+pub(crate) const KEXT_COLLECTION: &str = "anathema/xkc.bin";
 /// written by the loader after it put the old files back (anathema-xboot update.rs)
 const ROLLED_BACK: &str = "anathema/update-rolled-back";
 /// "undoing" in the record: not the user's undo, but an update that was not installed whole
 const CUT: &str = "cut";
 /// The pending file of the last good update, kept beside its `.prev` files: the loader goes back to them when it finds
-/// the kext collection damaged later on (anathema-xboot update.rs).
+/// the kext collection damaged later on (anathema-xboot update.rs). On a fresh install it names the installer's spare
+/// copy of the collection, and then it stays until an update brings another one ([`drop_record`]).
 const UNDO: &str = "anathema/update-undo";
 pub(crate) const SPOOL_MAX: u64 = 64 * 1024;
 
@@ -49,6 +50,8 @@ pub struct Updater<'a> {
     pub owner_ok: &'a dyn Fn(u32) -> bool,
     /// whether the file that turns features on counts when this user id owns it
     pub features_owner_ok: &'a dyn Fn(u32) -> bool,
+    /// called before each change to the volume an update of programs makes: the tests cut the power there
+    pub before_write: &'a dyn Fn(),
 }
 
 #[cfg(target_os = "macos")]
@@ -127,6 +130,21 @@ pub(crate) fn remove_if(root: &Root, path: &str) -> Result<(), String> {
         root.remove(path).map_err(|e| format!("remove {path}: {e}"))?;
     }
     Ok(())
+}
+
+/// Removes [`UNDO`] when `targets` are replaced or put back, but for the installer's spare copy, which stays unless they
+/// include the collection or the kernel. True: it stayed.
+fn drop_record<'a>(root: &Root, targets: impl Iterator<Item = &'a str>) -> Result<bool, String> {
+    if !exists(root, UNDO)? {
+        return Ok(false);
+    }
+    let mut record = Vec::new();
+    root.open_file(UNDO).map_err(fe)?.take(SPOOL_MAX).read_to_end(&mut record).map_err(fe)?;
+    if spare_stays(&record, targets) {
+        return Ok(true);
+    }
+    remove_if(root, UNDO)?;
+    Ok(false)
 }
 
 pub(crate) fn sha_of_esp_file(root: &Root, path: &str) -> Result<String, String> {
@@ -281,7 +299,7 @@ impl Target {
 
 impl<'a> Updater<'a> {
     pub fn new(root: impl Into<PathBuf>, key: VerifyingKey, esp: &'a dyn EspOpener) -> Self {
-        Updater { paths: Paths::new(root), key, esp, session: boot_session(), build: os_build(), started_from: started_from(&boot_args()), runner: &ProcessRunner, launch_wait: Duration::from_secs(120), owner_ok: &crate::app::admin_or_root, features_owner_ok: &crate::app::root_only }
+        Updater { paths: Paths::new(root), key, esp, session: boot_session(), build: os_build(), started_from: started_from(&boot_args()), runner: &ProcessRunner, launch_wait: Duration::from_secs(120), owner_ok: &crate::app::admin_or_root, features_owner_ok: &crate::app::root_only, before_write: &|| {} }
     }
 
     pub(crate) fn set(&self, state: &'static str, action: &'static str, version: &str, step: &'static str, progress: f64, msg: &str) {
@@ -342,6 +360,7 @@ impl<'a> Updater<'a> {
         if !staged.is_absolute() {
             return Err("The update location is not valid.".into());
         }
+        self.settle_programs()?;
         let install = read_install(&self.paths)?;
         let installed = install["system"].as_str().unwrap().to_string();
 
@@ -389,6 +408,9 @@ impl<'a> Updater<'a> {
         // one target per file, two for a loader that goes to both places. `from` is each one's file.
         let (mut targets, mut from, mut loaders) = (Vec::new(), Vec::new(), Vec::new());
         for (i, f) in m.files.iter().enumerate() {
+            if f.target == manifest::PROGRAMS_TARGET {
+                continue; // for the volume, once this update has started (programs.rs)
+            }
             let path = manifest::esp_path(&f.target)?;
             let places = if path == LOADER {
                 let new = fs::read(wd.join(&f.name)).map_err(fe)?;
@@ -408,9 +430,14 @@ impl<'a> Updater<'a> {
                 from.push(i);
             }
         }
+        let programs = m.files.iter().find(|f| f.target == manifest::PROGRAMS_TARGET).map(|f| wd.join(&f.name));
+        let mut plan = None;
         // this install's list of system programs is inside the installed xkc.bin: an update's has none
         let mut want: Vec<String> = m.files.iter().map(|f| f.sha256.clone()).collect();
         for (i, f) in m.files.iter().enumerate() {
+            if f.target == manifest::PROGRAMS_TARGET {
+                continue;
+            }
             let path = manifest::esp_path(&f.target)?;
             if !path.eq_ignore_ascii_case(KEXT_COLLECTION) || !exists(&fs.root_dir(), path)? {
                 continue;
@@ -421,6 +448,14 @@ impl<'a> Updater<'a> {
             let mut new = fs::read(&staged_kc).map_err(fe)?;
             match trustlist::carry(&old, &mut new) {
                 Ok(trustlist::Carried::List(n)) => {
+                    self.set("working", "apply", &m.version, "copy", 0.3, "Checking the programs of this Mac.");
+                    plan = self.plan(&m.version, programs.as_deref(), &old).map_err(|e| {
+                        self.log(&format!("programs: {e}"));
+                        format!("This update does not fit this Mac's programs ({e}). Nothing was changed.")
+                    })?;
+                    if let Some(p) = &plan {
+                        trustlist::put(&mut new, &p.list)?;
+                    }
                     fs::write(&staged_kc, &new).map_err(fe)?;
                     want[i] = sha_hex(&new);
                     self.log(&format!("trust cache: {n} bytes carried into the new {path}"));
@@ -432,6 +467,9 @@ impl<'a> Updater<'a> {
                 }
             }
         }
+        if programs.is_some() && plan.is_none() {
+            return Err("This update cannot keep this Mac's list of system programs. Nothing was changed.".into());
+        }
         let total: u64 = from.iter().map(|&i| m.files[i].size).sum();
         let st = fs.stats().map_err(fe)?;
         let free = st.free_clusters() as u64 * st.cluster_size() as u64;
@@ -439,6 +477,9 @@ impl<'a> Updater<'a> {
             return Err("There is not enough free space on the boot partition for this update.".into());
         }
 
+        if let Some(p) = &plan {
+            self.begin(p)?;
+        }
         let old_applied = fs::read(self.paths.applied()).ok();
         let record = install_after_apply(install, &m.version, &m.files.iter().map(|f| (f.component.clone(), m.version.clone())).collect::<Vec<_>>());
         let mut swap_started = false;
@@ -467,6 +508,12 @@ impl<'a> Updater<'a> {
         if let Err(e) = r {
             self.log(&format!("apply error: {e}"));
             let restored = if swap_started { self.restore(&m.version, &targets, &mut || ()) } else { self.drop_new(&targets) };
+            if restored.is_ok() {
+                // nothing is pending any more, so this drops the plan
+                if let Err(e) = self.settle_programs() {
+                    self.log(&format!("programs: {e}"));
+                }
+            }
             match old_applied {
                 Some(b) => {
                     let _ = write_atomic(&self.paths.applied(), &b, 0o644);
@@ -530,7 +577,7 @@ impl<'a> Updater<'a> {
         }
         // swap. Old undo files go first, for every target, so a restore only ever sees this update's.
         self.set("working", "apply", &m.version, "swap", 0.7, "Switching to the new version.");
-        remove_if(&root, UNDO)?;
+        drop_record(&root, targets.iter().map(|t| t.path.as_str()))?;
         for t in targets {
             remove_if(&root, &t.prev())?;
             remove_if(&root, &t.absent())?;
@@ -546,7 +593,7 @@ impl<'a> Updater<'a> {
         // cut short is undone too; `end` marks a complete file.
         let mut text = format!("version={}\nprevious={}\ntries=0\nsession={}\n", m.version, installed, self.session);
         // `target=` names are the manifest's, which every loader knows; `loader=` says where the loader really went
-        for f in &m.files {
+        for f in m.files.iter().filter(|f| f.target != manifest::PROGRAMS_TARGET) {
             text.push_str(&format!("target={}\n", manifest::esp_path(&f.target)?));
         }
         for p in loaders {
@@ -630,7 +677,7 @@ impl<'a> Updater<'a> {
         let root = fs.root_dir();
         remove_if(&root, PENDING)?;
         if undo {
-            remove_if(&root, UNDO)?;
+            drop_record(&root, targets.iter().map(|t| t.path.as_str()))?;
         }
         for t in targets {
             for f in which(t) {
@@ -686,6 +733,7 @@ impl<'a> Updater<'a> {
     }
 
     fn rollback_inner(&self, version: &mut String) -> Result<String, String> {
+        self.settle_programs()?;
         let nothing = || "There is no update to undo.".to_string();
         let install = read_install(&self.paths)?;
         let new_install = install_after_rollback(&install).map_err(|_| nothing())?;
@@ -728,6 +776,10 @@ impl<'a> Updater<'a> {
         write_atomic(&self.paths.applied(), &serde_json::to_vec_pretty(&applied).map_err(fe)?, 0o644).map_err(fe)?;
         drop(root);
         fs.unmount().map_err(fe)?;
+        // the programs first: the collection in use and the earlier one both list the old and the new ones
+        self.programs_undone(applied["version"].as_str().unwrap_or(""))?;
+        self.settle_programs()?;
+        self.forget_undone(applied["version"].as_str().unwrap_or(""))?;
         // cut short while the undo files were removed, what is left of them is good for nothing
         if applied["undoing"] != "tidy" {
             for t in &ours {
@@ -739,6 +791,7 @@ impl<'a> Updater<'a> {
         self.drop_undo(&ours)?;
         write_install(&self.paths, &new_install)?;
         let _ = fs::remove_file(self.paths.applied());
+        self.settle_programs()?;
         Ok(format!("Went back to version {version}. Restart to use it."))
     }
 
@@ -749,7 +802,13 @@ impl<'a> Updater<'a> {
     pub fn confirm(&self) -> Outcome {
         self.mend();
         match self.finish_cut() {
-            Ok(Some(o)) => return o,
+            Ok(Some(o)) => {
+                // files that were taken back leave a plan for programs that is not used
+                if let Err(e) = self.settle_programs() {
+                    self.log(&format!("programs: {e}"));
+                }
+                return o;
+            }
             Ok(None) => {}
             Err(e) => {
                 // still counted by the loader, which takes the update back if this goes on
@@ -757,7 +816,7 @@ impl<'a> Updater<'a> {
                 return Outcome::Failed;
             }
         }
-        let r = (|| -> Result<Option<(String, bool, bool)>, String> {
+        let r = (|| -> Result<Option<(String, bool, bool, bool)>, String> {
             let fs = open_fs(self.esp)?;
             let root = fs.root_dir();
             let (name, rolled_back) = if exists(&root, PENDING)? {
@@ -772,7 +831,9 @@ impl<'a> Updater<'a> {
             let field = |k: &str| text.lines().find_map(|l| l.strip_prefix(k)).unwrap_or("").to_string();
             let v = field("version=");
             let damaged = field("reason=") == "damaged";
-            if rolled_back {
+            // the installer's spare copy (anathema-core kc.rs) replaces one file and undoes no update
+            let spare = damaged && v == field("previous=");
+            if rolled_back && !spare {
                 // the record first: if this is cut short, the marker is still there next boot
                 let install = read_install(&self.paths)?;
                 if install["system"].as_str() == Some(v.as_str()) {
@@ -781,14 +842,16 @@ impl<'a> Updater<'a> {
                     }
                 }
                 let _ = fs::remove_file(self.paths.applied());
-            } else if !self.session.is_empty() && field("session=") == self.session {
+                self.programs_undone(&v)?;
+            } else if !rolled_back && !self.session.is_empty() && field("session=") == self.session {
                 return Ok(None); // no restart yet
             }
             if !rolled_back {
+                self.programs_started(&v)?;
                 remove_if(&root, ROLLED_BACK)?;
-                remove_if(&root, UNDO)?;
+                let spare_kept = drop_record(&root, text.lines().filter_map(|l| l.strip_prefix("target=")))?;
                 // the update works, so its counter must go whatever happens to the record
-                if root.rename(PENDING, &root, UNDO).is_err() {
+                if spare_kept || root.rename(PENDING, &root, UNDO).is_err() {
                     remove_if(&root, PENDING)?;
                 }
             }
@@ -797,24 +860,36 @@ impl<'a> Updater<'a> {
             if rolled_back {
                 self.end_of_the_way_back(&anathema_fat::swaps(&text))?;
             }
-            Ok(Some((v, rolled_back, damaged)))
+            Ok(Some((v, rolled_back, damaged, spare)))
         })();
+        // cut short after the pending file went: the programs are still to come, and so is the message
+        let r = r.map(|o| o.or_else(|| self.programs_waiting().map(|v| (v, false, false, false))));
+        if let Err(e) = self.settle_programs() {
+            self.log(&format!("programs: {e}"));
+            if !matches!(r, Err(_)) {
+                self.set("failed", "confirm", "", "check", 1.0, "Some system programs could not be replaced yet. Anathema tries again at the next start.");
+                return Outcome::Failed;
+            }
+        }
         match r {
-            Ok(Some((v, true, damaged))) => {
+            Ok(Some((v, true, damaged, spare))) => {
                 self.log(&format!("update {v} {}, the loader undid it", if damaged { "has a damaged kext collection" } else { "did not start" }));
                 let old = read_install(&self.paths).ok().and_then(|i| i["system"].as_str().map(String::from)).unwrap_or_default();
                 let msg = match damaged {
-                    // the installer's spare copy (anathema-core kc.rs), not an earlier version
-                    true if v == old => "A startup file was damaged, so Anathema put its spare copy back.".to_string(),
+                    true if spare => "A startup file was damaged, so Anathema put its spare copy back.".to_string(),
                     true => format!("The startup files of {v} were damaged, so Anathema went back to {old}."),
                     false => format!("Update {v} did not start, so Anathema went back to {old}."),
                 };
                 self.set("rolled-back", "rollback", &v, "check", 1.0, &msg);
                 self.forget_the_way_back()
             }
-            Ok(Some((v, false, _))) => {
+            Ok(Some((v, false, ..))) => {
                 self.log(&format!("confirmed update {v}"));
-                self.set("confirmed", "confirm", &v, "check", 1.0, &format!("Update {v} started fine."));
+                let msg = match self.programs_kept_back(&v) {
+                    true => format!("Update {v} started, but its system programs could not be put in place, so the earlier ones stay."),
+                    false => format!("Update {v} started fine."),
+                };
+                self.set("confirmed", "confirm", &v, "check", 1.0, &msg);
                 Outcome::Done
             }
             Ok(None) => Outcome::Nothing,
@@ -834,6 +909,9 @@ impl<'a> Updater<'a> {
             }
         }
         let fs = open_fs(self.esp)?;
+        if !swaps.is_empty() {
+            drop_record(&fs.root_dir(), swaps.iter().map(|s| s.path.as_str()))?;
+        }
         swaps.iter().try_for_each(|s| remove_if(&fs.root_dir(), &s.from))?;
         fs.unmount().map_err(fe)
     }

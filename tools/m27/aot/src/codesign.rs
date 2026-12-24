@@ -107,6 +107,18 @@ fn be32(b: &[u8], o: usize) -> Option<u32> {
     Some(u32::from_be_bytes(b.get(o..o + 4)?.try_into().ok()?))
 }
 
+/// The requirements set with `identifier "IDENT" and anchor apple`, as Apple's own system programs carry it.
+pub fn system_requirement(ident: &str) -> Vec<u8> {
+    let be = |v: usize| (v as u32).to_be_bytes();
+    let mut expr = [be(1), be(6), be(2), be(ident.len())].concat(); // an expression: and, ident
+    expr.extend(ident.as_bytes());
+    expr.resize(expr.len().next_multiple_of(4), 0);
+    expr.extend(be(3)); // anchor apple
+    let mut set = [be(0xfade_0c01), be(28 + expr.len()), be(1), be(3), be(20), be(0xfade_0c00), be(8 + expr.len())].concat();
+    set.extend(expr);
+    set
+}
+
 /// Read identifier and entitlements from a thin Mach-O's embedded signature.
 pub fn read_identity(data: &[u8]) -> Identity {
     let mut id = Identity::default();

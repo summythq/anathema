@@ -265,6 +265,16 @@ mod resign_tests {
         super::rust_sign(p.to_str().unwrap(), "x", None, None, Some(&like), false, true).unwrap();
         let id = codesign::read_identity(&std::fs::read(&p).unwrap());
         assert_eq!((id.reqs.as_deref(), id.platform), (Some(&dr[..]), 27));
+        // Automator Application Stub has none: it gets the one Apple's other programs have
+        let bare = codesign::read_identity(&codesign::sign(cs::tiny_macho(), &cs::opts(None, 0)).unwrap());
+        assert!(bare.reqs.is_none());
+        std::fs::write(&p, cs::tiny_macho()).unwrap();
+        super::rust_sign(p.to_str().unwrap(), "x", Some("com.apple.airport.airportd".into()), None, Some(&bare), false, true).unwrap();
+        assert_eq!(codesign::read_identity(&std::fs::read(&p).unwrap()).reqs.as_deref(), Some(&dr[..]));
+        // but nothing we sign ourselves does
+        std::fs::write(&p, cs::tiny_macho()).unwrap();
+        super::rust_sign(p.to_str().unwrap(), "x", None, None, None, false, true).unwrap();
+        assert!(codesign::read_identity(&std::fs::read(&p).unwrap()).reqs.is_none());
         // without keep_reqs (no trust cache in this build): the platform byte still, but the empty requirements set
         std::fs::write(&p, cs::tiny_macho()).unwrap();
         super::rust_sign(p.to_str().unwrap(), "x", None, None, Some(&like), false, false).unwrap();
@@ -326,7 +336,11 @@ fn rust_sign(path: &str, fallback: &str, ident: Option<String>, ents: Option<&st
         (Some(l), Some(e)) if l.ents_xml.as_deref().map(|x| &x[8..]) == Some(&e[..]) => l.ents_der.as_deref(),
         _ => None,
     };
-    let reqs = if keep_reqs { orig.reqs.as_deref() } else { None };
+    // Automator Application Stub is the one program of 27.3 that comes without one (it is only signed by the linker). Its requirement would be its
+    // cdhash, so every new translation would be another program to the keychain. Not for `--sign`, which signs our own
+    // helpers too: those are on no list and would never satisfy it.
+    let given = (keep_reqs && like.is_some() && orig.reqs.is_none()).then(|| codesign::system_requirement(&ident));
+    let reqs = if keep_reqs { orig.reqs.as_deref().or(given.as_deref()) } else { None };
     if keep_reqs && !orig.other_req_types.is_empty() {
         // Apple's 27.3 binaries carry only a DR; a change in Apple's signing should show in the build log
         eprintln!("m27aot: {fallback}: the original's requirements also have type(s) {:?}; only the designated requirement is copied", orig.other_req_types);

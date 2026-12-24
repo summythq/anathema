@@ -11,6 +11,10 @@
 # taken then: installs before 0.2.0 have no list of system programs for the new collection, and the loader would not
 # start it. 0.2.0 also covers the loader's place: systems before 0.1.1 have an update helper that writes
 # EFI/BOOT/BOOTX64.EFI, which brings back the file an installation beside another system keeps away from that path.
+# --programs NEW OLD adds system programs to replace: NEW is a tree with just those (NEW/usr/libexec/x), OLD the system
+# tree of the version before. Refused when one of them would lose its place on the list of system programs or its keychain
+# items on an installed system (another signing identifier or designated requirement, or a second copy left out). Needs
+# cargo, or a built pack-programs in PACK_PROGRAMS, and a kext collection among the files.
 # target is esp:EFI/BOOT/BOOTX64.EFI or esp:anathema/<name>; component is
 # loader|kernel|kexts|boot-args|other (default other). The key is an Ed25519 private key in PEM.
 set -euo pipefail
@@ -21,6 +25,8 @@ notes_file=""
 min_from=""
 macos_version=""
 macos_build=""
+programs_new=""
+programs_old=""
 args=()
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -28,6 +34,7 @@ while [ $# -gt 0 ]; do
         --min-from) [ $# -ge 2 ] || die "--min-from needs a version"; min_from=$2; shift 2 ;;
         --macos-version) [ $# -ge 2 ] || die "--macos-version needs a version"; macos_version=$2; shift 2 ;;
         --macos-build) [ $# -ge 2 ] || die "--macos-build needs a build"; macos_build=$2; shift 2 ;;
+        --programs) [ $# -ge 3 ] || die "--programs needs two folders"; programs_new=$2; programs_old=$3; shift 3 ;;
         --*) die "unknown option $1" ;;
         *) args+=("$1"); shift ;;
     esac
@@ -96,6 +103,17 @@ for spec in "${specs[@]}"; do
     cp "$path" "$out/$name"
     printf '%s\t%s\t%s\t%s\t%s\n' "$name" "$rest" "$(sha "$path")" "$(wc -c < "$path" | tr -d ' ')" "$component" >> "$rows"
 done
+
+if [ -n "$programs_new" ]; then
+    for n in ${names[@]+"${names[@]}"}; do [ "$n" != programs.tar ] || die "two files are named programs.tar"; done
+    [ "${#specs[@]}" -lt 32 ] || die "at most 32 files"
+    cut -f2 "$rows" | grep -qix 'esp:anathema/xkc.bin' || die "--programs needs a kext collection for esp:anathema/xkc.bin: the list of system programs is in it"
+    if [ -n "${PACK_PROGRAMS:-}" ]; then pack=("$PACK_PROGRAMS")
+    else pack=(cargo run -q --locked --manifest-path "$(dirname "$0")/../../Cargo.toml" -p anathema-update --bin pack-programs --); fi
+    "${pack[@]}" "$programs_new" "$programs_old" "$out/programs.tar" || die "these programs cannot go into an update"
+    names+=(programs.tar)
+    printf '%s\t%s\t%s\t%s\t%s\n' programs.tar programs:programs.tar "$(sha "$out/programs.tar")" "$(wc -c < "$out/programs.tar" | tr -d ' ')" programs >> "$rows"
+fi
 
 if [ -n "$boot_files" ]; then
     min_from=${min_from:-$BOOT_FROM}

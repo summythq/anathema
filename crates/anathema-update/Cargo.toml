@@ -13,6 +13,11 @@ path = "src/lib.rs"
 name = "anathema-update-helper"
 path = "src/main.rs"
 
+# for releases only (tools/release/system-update.sh)
+[[bin]]
+name = "pack-programs"
+path = "src/bin/pack-programs.rs"
+
 [dependencies]
 # what a new home looks like, for the one-time repair of an existing home
 anathema-rootapply = { path = "../anathema-rootapply" }
@@ -26,6 +31,7 @@ fatfs = "0.3"
 plist = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha1 = "0.10"
 sha2 = "0.10"
 tar = { version = "0.4", default-features = false }
 
@@ -36,4 +42,5 @@ libc = "0.2"
 core-foundation = "0.10"
 
 [dev-dependencies]
+ed25519-dalek = { version = "2", features = ["pkcs8", "pem"] }
 tempfile = "3"

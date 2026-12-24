@@ -33,6 +33,14 @@ impl Paths {
     pub fn applied(&self) -> PathBuf {
         self.abs("/Library/Anathema/Updates/applied.json")
     }
+    /// Programs an update replaces: the new ones, the ones they replaced, and what was done so far. Root only.
+    pub fn programs(&self) -> PathBuf {
+        self.abs("/Library/Anathema/Updates/programs")
+    }
+    /// A path of the running system.
+    pub fn system(&self, p: &str) -> PathBuf {
+        self.abs(p)
+    }
     pub fn install(&self) -> PathBuf {
         self.abs("/Library/Anathema/install.json")
     }

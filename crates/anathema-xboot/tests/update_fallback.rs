@@ -445,3 +445,46 @@ fn a_damaged_collection_goes_back_in_every_layout() {
         assert_eq!((m.get(PENDING), m.get(UNDO)), (None, None), "{places:?}");
     }
 }
+
+/// An unconfirmed loader update on a fresh install, whose spare collection and its record are still there.
+fn loader_update_with_spare() -> Mem {
+    let mut m = updated(1);
+    m.files.remove(T[2]);
+    m.files.remove("anathema/xnew.bin.prev-absent");
+    m.files.insert(PENDING.into(), pending(1, &[LOADER]));
+    m.files.insert(UNDO.into(), b"version=0.1.0\nprevious=0.1.0\ntries=0\ntarget=anathema/xkc.bin\nend\n".to_vec());
+    m
+}
+
+#[test]
+fn power_loss_while_a_loader_update_and_the_spare_collection_go_back_is_finished_on_the_next_start() {
+    for fuel in 0..14 {
+        let mut m = loader_update_with_spare();
+        m.fuel = Some(fuel);
+        let first = undo(&mut m);
+        m.fuel = None;
+        if first != Outcome::RolledBack && run(&mut m) != Outcome::RolledBack {
+            assert_eq!(undo(&mut m), Outcome::RolledBack, "fuel {fuel}");
+        }
+        assert_undone(&m);
+    }
+}
+
+#[test]
+fn power_loss_while_only_the_loader_update_goes_back_keeps_the_spare_collection() {
+    for fuel in 0..14 {
+        let mut m = loader_update_with_spare();
+        m.files.insert(PENDING.into(), pending(3, &[LOADER]));
+        let record = m.files[UNDO].clone();
+        m.fuel = Some(fuel);
+        let first = run(&mut m);
+        m.fuel = None;
+        if first != Outcome::RolledBack {
+            assert_eq!(run(&mut m), Outcome::RolledBack, "fuel {fuel}");
+        }
+        assert_eq!(m.get(LOADER), Some(&ours("boot-old")[..]));
+        assert_eq!((m.get(UNDO), m.get("anathema/xkc.bin.prev")), (Some(&record[..]), Some(&b"kc-old"[..])), "fuel {fuel}");
+        assert_eq!(undo(&mut m), Outcome::RolledBack, "fuel {fuel}");
+        assert_eq!(m.get(T[1]), Some(&b"kc-old"[..]));
+    }
+}
