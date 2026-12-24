@@ -8,7 +8,8 @@
 //                                     mpsint (MPSImageIntegral, which WindowServer runs for window shadows, vs the CPU),
 //                                     allocperf (newBuffer/release time by size and storage mode),
 //                                     queuespi (setCompletionQueue:/setSubmissionQueue:/setGPUPriority:, SPI CoreDisplay uses),
-//                                     cdlib (CoreDisplay's own metallib, what its MetalDevice builds: gpu-cleanroom spec 01/03)
+//                                     cdlib (CoreDisplay's own metallib, what its MetalDevice builds: gpu-cleanroom spec 01/03),
+//                                     import (IOSurfaces and client memory, used in place where the driver can)
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #import <IOSurface/IOSurface.h>
@@ -16,6 +17,7 @@
 #import <objc/message.h>
 #import <MetalPerformanceShaders/MetalPerformanceShaders.h>
 #include <math.h>
+#include <sys/mman.h>
 
 static NSString *const kSource = @"#include <metal_stdlib>\n"
 	"using namespace metal;\n"
@@ -736,6 +738,87 @@ static void t2Cases(void)
 		result("03-T2-24", ok, @"indexed: vid %u %u %u base %u; from 5: vid %u %u %u base %u (base unverified for non-indexed)", a[4], a[5], a[6], a[12],
 		       b[5], b[6], b[7], b[13]);
 	}
+}
+
+// client memory the GPU uses in place (VK_EXT_external_memory_host): what the processor wrote is what the GPU reads and the other way
+// round, a changed surface goes up again, and bytes beside the picture stay
+static void importCases(void)
+{
+	const NSUInteger W = 2880, H = 1800;
+	IOSurfaceRef s = IOSurfaceCreate((__bridge CFDictionaryRef)@{(id)kIOSurfaceWidth: @(W), (id)kIOSurfaceHeight: @(H), (id)kIOSurfaceBytesPerElement: @4,
+	                                                              (id)kIOSurfaceBytesPerRow: @(W * 4 + 256), (id)kIOSurfacePixelFormat: @((uint32_t)'BGRA')});
+	MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:W height:H mipmapped:NO];
+	td.usage = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget;
+	id<MTLTexture> t = [dev newTextureWithDescriptor:td iosurface:s plane:0];
+	id<MTLBuffer> out = [dev newBufferWithLength:W * H * 4 options:MTLResourceStorageModeShared];
+	const size_t bpr = IOSurfaceGetBytesPerRow(s);
+	uint32_t *px = IOSurfaceGetBaseAddress(s);
+	int badUp = 0, badDown = 0, beside = 0;
+	double up = 0, down = 0;
+	for (uint32_t round = 0; round < 8; round++) {
+		IOSurfaceLock(s, 0, NULL);
+		for (NSUInteger y = 0; y < H; y++)
+			for (NSUInteger x = 0; x < bpr / 4; x++) px[y * bpr / 4 + x] = x < W ? (uint32_t)(y * W + x) * 2654435761u + round : 0xdeadbeef;
+		IOSurfaceUnlock(s, 0, NULL);
+		CFTimeInterval t0 = CACurrentMediaTime();
+		id<MTLCommandBuffer> cb = [queue commandBuffer];
+		id<MTLBlitCommandEncoder> b = [cb blitCommandEncoder];
+		[b copyFromTexture:t sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0) sourceSize:MTLSizeMake(W, H, 1) toBuffer:out
+		        destinationOffset:0 destinationBytesPerRow:W * 4 destinationBytesPerImage:W * H * 4];
+		[b endEncoding];
+		[cb commit];
+		[cb waitUntilCompleted];
+		CFTimeInterval t1 = CACurrentMediaTime();
+		const uint32_t *o = out.contents;
+		for (NSUInteger i = 0; i < W * H; i++) badUp += o[i] != (uint32_t)i * 2654435761u + round;
+		const uint32_t seed = IOSurfaceGetSeed(s);
+		uint32_t *w = out.contents;
+		for (NSUInteger i = 0; i < W * H; i++) w[i] = ~w[i];
+		CFTimeInterval t2 = CACurrentMediaTime();
+		cb = [queue commandBuffer];
+		b = [cb blitCommandEncoder];
+		[b copyFromBuffer:out sourceOffset:0 sourceBytesPerRow:W * 4 sourceBytesPerImage:W * H * 4 sourceSize:MTLSizeMake(W, H, 1) toTexture:t
+		        destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(0, 0, 0)];
+		[b endEncoding];
+		[cb commit];
+		[cb waitUntilCompleted];
+		CFTimeInterval t3 = CACurrentMediaTime();
+		badDown += IOSurfaceGetSeed(s) == seed; // the others must see that it changed
+		IOSurfaceLock(s, kIOSurfaceLockReadOnly, NULL);
+		for (NSUInteger y = 0; y < H; y++)
+			for (NSUInteger x = 0; x < bpr / 4; x++) {
+				if (x < W) badDown += px[y * bpr / 4 + x] != w[y * W + x];
+				else beside += px[y * bpr / 4 + x] != 0xdeadbeef;
+			}
+		IOSurfaceUnlock(s, kIOSurfaceLockReadOnly, NULL);
+		if (round) up += t1 - t0, down += t3 - t2;
+	}
+	result("import-surface", t && !badUp && !badDown && !beside, @"2880x1800, 8 rounds: %d pixels wrong on the GPU, %d back, %d beside the picture; %.2f ms up, %.2f ms back",
+	       badUp, badDown, beside, up / 7 * 1e3, down / 7 * 1e3);
+	CFRelease(s);
+
+	const size_t n = 3 << 20;
+	int bad = 0;
+	__block int freed = 0;
+	for (int round = 0; round < 32; round++) @autoreleasepool {
+		uint32_t *mem = mmap(NULL, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+		id<MTLBuffer> c = [dev newBufferWithBytesNoCopy:mem length:n options:MTLResourceStorageModeShared deallocator:^(void *p, NSUInteger l) {
+			munmap(p, l);
+			freed++;
+		}];
+		bad += c.contents != mem;
+		for (size_t i = 0; i < n / 4; i++) mem[i] = (uint32_t)i ^ round;
+		id<MTLCommandBuffer> cb = [queue commandBuffer];
+		id<MTLBlitCommandEncoder> b = [cb blitCommandEncoder];
+		[b copyFromBuffer:c sourceOffset:0 toBuffer:out destinationOffset:0 size:n];
+		[b fillBuffer:c range:NSMakeRange(n / 2, n / 2) value:0x5a];
+		[b endEncoding];
+		[cb commit];
+		[cb waitUntilCompleted];
+		const uint32_t *o = out.contents;
+		for (size_t i = 0; i < n / 4; i++) bad += o[i] != ((uint32_t)i ^ round) || mem[i] != (i < n / 8 ? ((uint32_t)i ^ round) : 0x5a5a5a5a);
+	}
+	result("import-buffer", !bad && freed == 32, @"32 buffers over 3 MiB of client memory: %d words wrong, %d given back", bad, freed);
 }
 
 static void textureCases(void)
@@ -2147,6 +2230,7 @@ int main(int argc, char **argv)
 			printf("time %d textured passes %dx%d: %.3f us per pass\n", frames, S, S, us);
 		}
 
+		if (want(only, @"import")) importCases();
 		if (want(only, @"surfperf")) { // frames into a 1280x800 IOSurface texture, each waited for (T2-G4 without CoreAnimation)
 			NSDictionary *props = @{(id)kIOSurfaceWidth: @1280, (id)kIOSurfaceHeight: @800, (id)kIOSurfaceBytesPerElement: @4,
 			                        (id)kIOSurfacePixelFormat: @((uint32_t)'BGRA')};

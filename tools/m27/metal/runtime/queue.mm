@@ -678,10 +678,7 @@ static std::atomic<long> gLiveCommandBuffers{0}, gMadeCommandBuffers{0};
 {
 	if (_needSegment) {
 		AnaSegment s;
-		VkCommandBufferAllocateInfo ai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
-		ai.commandPool = _pool;
-		ai.commandBufferCount = 1;
-		_vk->vkAllocateCommandBuffers(_vk->dev, &ai, &s.cb);
+		s.cb = _vk->takeCommandBuffer(_pool);
 		VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
 		bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
 		_vk->vkBeginCommandBuffer(s.cb, &bi);
@@ -722,10 +719,7 @@ static std::atomic<long> gLiveCommandBuffers{0}, gMadeCommandBuffers{0};
 - (VkCommandBuffer)prologueCb
 {
 	if (!_prologue) {
-		VkCommandBufferAllocateInfo ai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
-		ai.commandPool = _pool;
-		ai.commandBufferCount = 1;
-		_vk->vkAllocateCommandBuffers(_vk->dev, &ai, &_prologue);
+		_prologue = _vk->takeCommandBuffer(_pool);
 		VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
 		bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
 		_vk->vkBeginCommandBuffer(_prologue, &bi);

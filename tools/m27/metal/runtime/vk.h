@@ -136,6 +136,13 @@ public:
 	uint64_t zeroAddr();
 	std::once_flag zeroOnce;
 	AnaAlloc zeroPage;
+	// VK_EXT_external_memory_host: memory of this process as a buffer, no copies (IOSurfaces, newBufferWithBytesNoCopy). The
+	// buffer covers whole pages around the bytes, *off is where they start; out.map stays nil. false: the caller copies. Plist
+	// HostImport = false: never
+	bool hostImport = false;
+	uint64_t hostAlign = 0;
+	std::atomic<uint32_t> hostFailed{0}, hostMade{0};
+	bool importHost(const void *p, uint64_t size, AnaAlloc &out, uint64_t *off);
 	std::atomic<uint64_t> allocated{0};
 	std::atomic<uint64_t> heapUsed[VK_MAX_MEMORY_HEAPS] = {};
 
@@ -157,8 +164,12 @@ public:
 	// command buffers come from pools that are recycled whole after their work completed
 	VkCommandPool takePool();
 	void givePool(VkCommandPool p);
+	// a command buffer of a taken pool. A reset pool keeps its command buffers: they are used again, not allocated anew
+	VkCommandBuffer takeCommandBuffer(VkCommandPool p);
 	// runs `rec` in a command buffer and waits for it (zeroing Private memory, small copies)
 	bool immediate(const std::function<void(VkCommandBuffer)> &rec);
+	// the same without the wait: whatever is submitted after it finds the work done. Returns its timeline value, 0: failed
+	uint64_t later(const std::function<void(VkCommandBuffer)> &rec);
 
 private:
 	bool init(std::string &why);
@@ -167,6 +178,9 @@ private:
 	uint64_t timelineNext = 0;
 	std::mutex poolLock;
 	std::vector<VkCommandPool> pools;
+	struct PoolBuffers { std::vector<VkCommandBuffer> all; size_t used = 0; };
+	std::map<VkCommandPool, PoolBuffers> poolBuffers; // under poolLock
+	std::vector<std::pair<uint64_t, VkCommandPool>> unwaited; // under poolLock: later()'s pools, by the value they end at
 	std::mutex slotLock;
 	std::vector<uint32_t> slotFree[5];
 	uint32_t slotNext[5] = {0, 0, 0, 0, 0};

@@ -12,12 +12,16 @@ bool gRecycle = [] {
 	return on;
 }();
 
+// client memory from this size on is used in place (AnaVk::importHost), below that a copy costs less than the mapping
+static constexpr NSUInteger kInPlaceMin = 256 << 10;
+
 @implementation AnaBuffer {
 	AnaMemRef _mem;
 	NSUInteger _length;
 	MTLResourceOptions _options;
 	MTLPurgeableState _purgeable;
 	void *_client;
+	BOOL _inPlace; // the client's pages are the buffer
 	void (^_dealloc)(void *, NSUInteger);
 	std::atomic<bool> _needsZero;
 }
@@ -40,6 +44,14 @@ bool gRecycle = [] {
 	// Shared and Managed (deprecated: same as Shared, spec 01 §1.0) are host-visible; Private is device-local
 	bool host = sm != MTLStorageModePrivate || noCopy;
 	AnaAlloc a;
+	uint64_t at = 0;
+	if (noCopy && len >= kInPlaceMin && !((uint64_t)noCopy & 4095) && d.vk->importHost(noCopy, len, a, &at)) {
+		_mem = std::make_shared<AnaMem>(a);
+		_client = noCopy;
+		_dealloc = dealloc;
+		_inPlace = YES;
+		return self;
+	}
 	std::string why;
 	const bool rec = noCopy && gRecycle;
 	if (rec ? !d.vk->takeRecycled(len, a) : !d.vk->alloc(len, host, a, &why)) {
@@ -88,7 +100,7 @@ bool gRecycle = [] {
 }
 
 - (AnaMemRef)mem { return _mem; }
-- (void *)clientBytes { return _client; }
+- (void *)clientBytes { return _inPlace ? nullptr : _client; }
 - (NSUInteger)length { return _length; }
 - (void *)contents { return _client ? _client : _mem->a.map; }
 - (BOOL)takeNeedsZero { return _needsZero.exchange(false); }

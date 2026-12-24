@@ -165,6 +165,8 @@ bool AnaVk::init(std::string &why)
 	vkGetPhysicalDeviceMemoryProperties(phys, &memProps);
 
 	VkPhysicalDeviceSubgroupSizeControlProperties ssc{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_PROPERTIES};
+	VkPhysicalDeviceExternalMemoryHostPropertiesEXT emh{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_MEMORY_HOST_PROPERTIES_EXT};
+	ssc.pNext = &emh;
 	VkPhysicalDeviceMaintenance4Properties m4{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_4_PROPERTIES, &ssc};
 	VkPhysicalDeviceDriverProperties drv{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES, &m4};
 	subgroup = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES, &drv};
@@ -173,6 +175,7 @@ bool AnaVk::init(std::string &why)
 	minSubgroup = ssc.minSubgroupSize;
 	maxSubgroup = ssc.maxSubgroupSize;
 	maxBuffer = m4.maxBufferSize;
+	hostAlign = emh.minImportedHostPointerAlignment;
 	driverName = drv.driverName;
 
 	// robustness2: null descriptors for unbound textures (03 §10.4) and Metal's out-of-bounds texel reads (§10.3)
@@ -203,6 +206,8 @@ bool AnaVk::init(std::string &why)
 				prioExt = VK_KHR_GLOBAL_PRIORITY_EXTENSION_NAME;
 			else if (!strcmp(e.extensionName, VK_EXT_GLOBAL_PRIORITY_EXTENSION_NAME) && !prioExt)
 				prioExt = VK_EXT_GLOBAL_PRIORITY_EXTENSION_NAME;
+			else if (!strcmp(e.extensionName, VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME))
+				hostImport = true;
 	}
 	fdv.pNext = hasRobust2 ? &fr2 : nullptr;
 	flr.pNext = hasDivisor ? (void *)&fdv : hasRobust2 ? (void *)&fr2 : nullptr;
@@ -344,7 +349,11 @@ bool AnaVk::init(std::string &why)
 		if (prioExt && gp.globalPriority != VK_QUEUE_GLOBAL_PRIORITY_MEDIUM_KHR) qci.pNext = &gp;
 	}
 	VkDeviceCreateInfo dci{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, &e2};
-	const char *devExts[6];
+	{
+		NSDictionary *pl = [NSDictionary dictionaryWithContentsOfFile:@"/Library/Preferences/net.summyt.anathema.metal.plist"];
+		if (!hostAlign || ([pl[@"HostImport"] isKindOfClass:[NSNumber class]] && ![pl[@"HostImport"] boolValue])) hostImport = false;
+	}
+	const char *devExts[7];
 	uint32_t nde = 0;
 	if (hasRobust2) devExts[nde++] = VK_EXT_ROBUSTNESS_2_EXTENSION_NAME;
 	if (localRead) devExts[nde++] = VK_KHR_DYNAMIC_RENDERING_LOCAL_READ_EXTENSION_NAME;
@@ -352,6 +361,7 @@ bool AnaVk::init(std::string &why)
 		devExts[nde++] = VK_EXT_ATTACHMENT_FEEDBACK_LOOP_LAYOUT_EXTENSION_NAME;
 		devExts[nde++] = VK_EXT_ATTACHMENT_FEEDBACK_LOOP_DYNAMIC_STATE_EXTENSION_NAME;
 	}
+	if (hostImport) devExts[nde++] = VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME;
 	if (divisor) devExts[nde++] = VK_KHR_VERTEX_ATTRIBUTE_DIVISOR_EXTENSION_NAME;
 	dci.enabledExtensionCount = nde;
 	dci.ppEnabledExtensionNames = devExts;
@@ -817,6 +827,12 @@ void AnaVk::subFree(AnaAlloc &a)
 	}
 }
 
+static constexpr VkBufferUsageFlags kBufferUsage =
+	VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
+	VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT |
+	VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT | // any MTLBuffer may feed vertex input
+	VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_TEXEL_BUFFER_BIT; // or back a texture buffer
+
 bool AnaVk::alloc(uint64_t size, bool host, AnaAlloc &out, std::string *why)
 {
 	out = AnaAlloc();
@@ -824,10 +840,7 @@ bool AnaVk::alloc(uint64_t size, bool host, AnaAlloc &out, std::string *why)
 	out.host = host;
 	VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
 	bi.size = (out.size + 15) & ~15ull;
-	bi.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT |
-	           VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT |
-	           VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT | // any MTLBuffer may feed vertex input
-	           VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_TEXEL_BUFFER_BIT; // or back a texture buffer
+	bi.usage = kBufferUsage;
 	bool created;
 	{
 		ANA_STEP("alloc: vkCreateBuffer");
@@ -929,6 +942,50 @@ bool AnaVk::alloc(uint64_t size, bool host, AnaAlloc &out, std::string *why)
 	heapUsed[memProps.memoryTypes[type].heapIndex] += req.size;
 	out.heap = memProps.memoryTypes[type].heapIndex;
 	out.charged = req.size;
+	return true;
+}
+
+bool AnaVk::importHost(const void *p, uint64_t size, AnaAlloc &out, uint64_t *off)
+{
+	out = AnaAlloc();
+	// a kernel driver without it refuses every time: not asked for ever
+	if (!hostImport || !size || (!hostMade && hostFailed >= 64))
+		return false;
+	const uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+	const uint64_t start = (uint64_t)p & ~(hostAlign - 1), len = (((uint64_t)p + size + hostAlign - 1) & ~(hostAlign - 1)) - start;
+	const VkExternalMemoryHandleTypeFlagBits ht = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT;
+	VkMemoryHostPointerPropertiesEXT hp{VK_STRUCTURE_TYPE_MEMORY_HOST_POINTER_PROPERTIES_EXT};
+	if (vkGetMemoryHostPointerPropertiesEXT(dev, ht, (void *)start, &hp) != VK_SUCCESS)
+		return false;
+	VkExternalMemoryBufferCreateInfo eb{VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO, nullptr, (VkExternalMemoryHandleTypeFlags)ht};
+	VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, &eb};
+	bi.size = len;
+	bi.usage = kBufferUsage;
+	if (vkCreateBuffer(dev, &bi, nullptr, &out.buf) != VK_SUCCESS)
+		return false;
+	VkMemoryRequirements req;
+	vkGetBufferMemoryRequirements(dev, out.buf, &req);
+	const uint32_t types = req.memoryTypeBits & hp.memoryTypeBits;
+	VkImportMemoryHostPointerInfoEXT ih{VK_STRUCTURE_TYPE_IMPORT_MEMORY_HOST_POINTER_INFO_EXT, nullptr, ht, (void *)start};
+	VkMemoryAllocateFlagsInfo fl{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO, &ih, VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT};
+	VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, &fl, len, types ? (uint32_t)__builtin_ctz(types) : 0};
+	if (!types || req.size > len || vkAllocateMemory(dev, &ai, nullptr, &out.mem) != VK_SUCCESS) {
+		vkDestroyBuffer(dev, out.buf, nullptr);
+		out = AnaAlloc();
+		const uint32_t k = ++hostFailed;
+		if ((k & (k - 1)) == 0)
+			anaLog("client memory: %u times not taken by the driver (%llu KiB at %#llx): copied", k, (unsigned long long)(len >> 10), (unsigned long long)start);
+		return false;
+	}
+	vkBindBufferMemory(dev, out.buf, out.mem, 0);
+	VkBufferDeviceAddressInfo da{VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO, nullptr, out.buf};
+	*off = (uint64_t)p - start;
+	out.addr = vkGetBufferDeviceAddress(dev, &da);
+	out.size = len;
+	const uint32_t k = ++hostMade;
+	if ((k & (k - 1)) == 0)
+		anaLog("client memory: %u times used in place; this one %llu KiB in %.2f ms", k, (unsigned long long)(len >> 10),
+		       (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0) / 1e6);
 	return true;
 }
 
@@ -1085,26 +1142,66 @@ void AnaVk::givePool(VkCommandPool p)
 {
 	vkResetCommandPool(dev, p, 0);
 	std::lock_guard<std::mutex> g(poolLock);
+	poolBuffers[p].used = 0;
 	pools.push_back(p);
 }
 
-bool AnaVk::immediate(const std::function<void(VkCommandBuffer)> &rec)
+VkCommandBuffer AnaVk::takeCommandBuffer(VkCommandPool p)
 {
-	VkCommandPool pool = takePool();
+	{
+		std::lock_guard<std::mutex> g(poolLock);
+		PoolBuffers &b = poolBuffers[p];
+		if (b.used < b.all.size()) return b.all[b.used++];
+	}
 	VkCommandBufferAllocateInfo ai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
-	ai.commandPool = pool;
+	ai.commandPool = p;
 	ai.commandBufferCount = 1;
-	VkCommandBuffer cb;
-	vkAllocateCommandBuffers(dev, &ai, &cb);
+	VkCommandBuffer cb = VK_NULL_HANDLE;
+	if (vkAllocateCommandBuffers(dev, &ai, &cb) == VK_SUCCESS) {
+		std::lock_guard<std::mutex> g(poolLock);
+		PoolBuffers &b = poolBuffers[p];
+		b.all.push_back(cb);
+		b.used = b.all.size();
+	}
+	return cb;
+}
+
+uint64_t AnaVk::later(const std::function<void(VkCommandBuffer)> &rec)
+{
+	std::vector<VkCommandPool> done;
+	{
+		std::lock_guard<std::mutex> g(poolLock);
+		const uint64_t c = unwaited.empty() ? 0 : completed();
+		for (size_t i = 0; i < unwaited.size();)
+			if (unwaited[i].first <= c) {
+				done.push_back(unwaited[i].second);
+				unwaited[i] = unwaited.back();
+				unwaited.pop_back();
+			} else
+				i++;
+	}
+	for (VkCommandPool p : done) givePool(p);
+	VkCommandPool pool = takePool();
+	VkCommandBuffer cb = takeCommandBuffer(pool);
 	VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
 	bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
 	vkBeginCommandBuffer(cb, &bi);
 	rec(cb);
 	vkEndCommandBuffer(cb);
-	uint64_t v = submit(cb);
-	bool ok = v && wait(v);
-	givePool(pool);
-	return ok;
+	const uint64_t v = submit(cb);
+	if (!v) {
+		givePool(pool);
+		return 0;
+	}
+	std::lock_guard<std::mutex> g(poolLock);
+	unwaited.push_back({v, pool});
+	return v;
+}
+
+bool AnaVk::immediate(const std::function<void(VkCommandBuffer)> &rec)
+{
+	const uint64_t v = later(rec);
+	return v && wait(v);
 }
 
 // ---- bindless descriptor slots ----
