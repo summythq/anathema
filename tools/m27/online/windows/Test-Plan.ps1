@@ -204,6 +204,8 @@ try {
         !$default.Settings.StartsWith("default=other") -or !$menu.Settings.StartsWith("default=macos")) {
         throw 'Wrong menu defaults'
     }
+    [IO.File]::WriteAllText("$stage\long.cfg",$menu.Settings.Replace('Windows Boot Manager',('W' * 64)))
+    $null = Read-StartSettings "$stage\long.cfg"
     Assert-BootVariables $menu.Before
     $script:failOrder = $true
     Expect-Refusal { Set-AnathemaMenu $menu } 'Firmware refused'

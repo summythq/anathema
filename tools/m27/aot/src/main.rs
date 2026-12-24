@@ -39,6 +39,7 @@ mod lift;
 mod link;
 mod macho;
 mod objc;
+mod progfix;
 mod rtsyms;
 mod variadic_db;
 mod x86names;
@@ -802,13 +803,18 @@ fn real_main() -> Result<(), String> {
     let mut tm = Timer::new();
     let data = std::fs::read(&input).map_err(|e| format!("{input}: {e}"))?;
     // an input m27aot cannot take (not arm64, encrypted, an odd file type) exits 2, not 3
-    let m = macho::Macho::parse(data).map_err(|e| {
+    let mut m = macho::Macho::parse(data).map_err(|e| {
         EXIT_CLASS.store(2, std::sync::atomic::Ordering::SeqCst);
         e
     })?;
     if m.encrypted {
         EXIT_CLASS.store(2, std::sync::atomic::Ordering::SeqCst);
         return Err(format!("{input}: encrypted (LC_ENCRYPTION_INFO_64 with cryptid set)"));
+    }
+    match progfix::apply(codesign::read_identity(&m.data).ident.as_deref(), &mut m.data) {
+        Ok(0) => {}
+        Ok(n) => eprintln!("m27aot: {name}: {n} change(s) to its code (progfix.rs)"),
+        Err(e) => eprintln!("m27aot: warning: {e} (progfix.rs)"),
     }
     tm.mark("parse");
     eprintln!(

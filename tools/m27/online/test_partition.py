@@ -51,6 +51,7 @@ class MenuTests(unittest.TestCase):
             self.assertEqual(mac.after["BootOrder"][4:], b"\0\0\1\0")
             self.assertIn("part=" + UUID(guid).bytes_le.hex(), mac.settings)
             self.assertEqual(start.plan(root, guid, "1:2048:327680", "", mac.settings), mac)
+            self.assertEqual(start.parse_settings(mac.settings.replace("Debian", "D" * 64).encode())[1], "D" * 64)
             start.verify(mac.before)
             def simulate_write(name, data):
                 path = start.VARS / (name + start.GLOBAL)

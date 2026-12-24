@@ -18,7 +18,7 @@ PLANNER = Path(__file__).resolve().with_name("boot-plan.exe" if os.name == "nt" 
 SAVED = "anathema/boot-order-before.txt"
 OWN = r"\EFI\Anathema\menu.efi"
 FALLBACK = r"\EFI\BOOT\BOOTX64.EFI"
-CFG = re.compile(r"default=(other|macos)\nname=([ -~]{1,48})\npart=([a-f0-9]{32})\npath=(\\[ -~]+)\n")
+CFG = re.compile(r"default=(other|macos)\nname=([ -~]{1,64})\npart=([a-f0-9]{32})\npath=(\\[ -~]+)\n")
 
 
 def parse_settings(data):

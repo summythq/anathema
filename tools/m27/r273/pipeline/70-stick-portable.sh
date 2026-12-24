@@ -402,7 +402,7 @@ esac
 # comes through on AMD laptops (kext/AnathemaAMDGPIO). They look for their devices in ACPI and touch nothing without them.
 # M27_LAPTOP=1 (experimental, off by default; as in 70-stick.sh) adds ACPI battery, AC, lid, backlight and embedded
 # controller (kext/AnathemaPlatform), and boot-arg anacpi_events=1, which gives it the firmware's ACPI events (Notify());
-# without it it polls.
+# without it it polls. It also adds AMD's hardware P-states (kext/AnathemaCPPC, boot-arg anxcppc=0 turns it off).
 LAPTOP_ROOTS=; LAPTOP_ARGS=
 if [ -n "$KEXT_BUILD" ] && [ "${M27_INPUT:-1}" = 1 ]; then
   for k in AnathemaPS2 AnathemaI2CHID AnathemaAMDGPIO; do log "$k ($KEXT_BUILD build)"; kext_build $k; done
@@ -410,11 +410,13 @@ if [ -n "$KEXT_BUILD" ] && [ "${M27_INPUT:-1}" = 1 ]; then
 fi
 if [ "${M27_LAPTOP:-0}" = 1 ]; then
   [ -n "$KEXT_BUILD" ] || die "M27_LAPTOP=1 builds its drivers from source: on Linux that needs M27_KEXT_LINUX=1 (and tools/m27/kext/fetch_kernel_headers.py)"
-  log "AnathemaPlatform ($KEXT_BUILD build)"; kext_build AnathemaPlatform
-  LAPTOP_ROOTS="$LAPTOP_ROOTS net.summyt.anathema.platform"; LAPTOP_ARGS=" anacpi_events=1"
+  for k in AnathemaPlatform AnathemaCPPC; do log "$k ($KEXT_BUILD build)"; kext_build $k; done
+  LAPTOP_ROOTS="$LAPTOP_ROOTS net.summyt.anathema.platform net.summyt.anathema.cppc"; LAPTOP_ARGS=" anacpi_events=1"
 fi
 
 # ---- 4. kext collection (+ the IONDRV timing patch)
+# AppleKeyStore, as in anathema-core's kc.rs: the software key bag of a Mac without a Secure Enclave. Without it the
+# keychain cannot encrypt a data protection item (0xe00002bc), and routined ends and starts again every 10 s
 log "kcbuild (a few minutes)"
 O=$S/ext_ovr
 python3 "$REPO/tools/kcbuild.py" --kernel "$KDK273/Kernels/kernel" \
@@ -434,7 +436,7 @@ python3 "$REPO/tools/kcbuild.py" --kernel "$KDK273/Kernels/kernel" \
   --drop-lib com.apple.driver.AppleEFINVRAM --drop-lib com.apple.driver.AppleBusPowerController \
   --codeless com.apple.driver.AppleMobileFileIntegrity --base 0xffffff8002000000 --out "$S/xkc_raw.bin" \
   $(cat "$REPO/tools/kc-roots.txt") com.apple.iokit.IOSurface com.apple.iokit.IOAcceleratorFamily2 com.apple.AppleGPUWrangler \
-  com.apple.AppleGraphicsDeviceControl net.summyt.anathema.accel $USBMAP_ROOT $AMFI_ROOT $ACPI_ROOTS $NET_ROOTS $LAPTOP_ROOTS >"$S/kcbuild.log" 2>&1 || { tail -20 "$S/kcbuild.log" >&2; die "kcbuild failed (log: $S/kcbuild.log)"; }
+  com.apple.AppleGraphicsDeviceControl net.summyt.anathema.accel $USBMAP_ROOT $AMFI_ROOT com.apple.driver.AppleKeyStore $ACPI_ROOTS $NET_ROOTS $LAPTOP_ROOTS >"$S/kcbuild.log" 2>&1 || { tail -20 "$S/kcbuild.log" >&2; die "kcbuild failed (log: $S/kcbuild.log)"; }
 # a symbol of one of our own kexts that nothing defines is a call to address 0 at run time (seen: a C header without
 # extern "C" for a C++ caller), and kcbuild only lists it: stop here (Apple's AMFI entries are expected)
 if grep -A200 '^UNRESOLVED' "$S/kcbuild.log" | grep -q "\['net\.summyt\."; then
@@ -446,6 +448,8 @@ if [ -n "$TC" ]; then
     die "the kext collection does not carry the trust cache intact"
   log "trust cache in the collection: $(($(sizef "$TC") - 64)) bytes of entries"
 fi
+# AnathemaAMFI answers its entitlement question; bound to the stub it would refuse every caller (0xe00002c1)
+! grep -A200 '^UNRESOLVED' "$S/kcbuild.log" | grep -q AMFIEntitlementGetBoolEP5ucredPKcPb || die "AppleKeyStore's entitlement question is unresolved (log: $S/kcbuild.log)"
 python3 -I - "$S/xkc_raw.bin" "$S/xkc.bin" <<'PY'
 import sys
 d = bytearray(open(sys.argv[1], 'rb').read())

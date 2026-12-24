@@ -45,7 +45,7 @@ pub fn is_menu(bytes: &[u8]) -> bool {
 
 /// `start.cfg` where the menu has nothing of another drive to start: it asks at every start, or counts down to macOS.
 pub fn unread_settings(on: &str, old: bool, macos: bool) -> String {
-    let on: String = on.chars().filter(|c| c.is_ascii() && !c.is_ascii_control()).take(48).collect();
+    let on: String = on.chars().filter(|c| c.is_ascii() && !c.is_ascii_control()).take(64).collect();
     format!("unread={}\nwhy={}\ndefault={}\n", if on.trim().is_empty() { "A drive" } else { &on }, if old { "old" } else { "read" }, if macos { "macos" } else { "ask" })
 }
 

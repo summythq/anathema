@@ -1,6 +1,6 @@
 use anathema_xboot::boot_data::{
     align_up, build_fake_system_table, crc32, efi_memory_map_len, finalize_boot_args_mmap, init_boot_args, pages,
-    prepare_efi_memory_map, ring_text, set_boot_args_video, tsc_ratio_from_delta, bus_for_lapic, write_amfi_standin,
+    prepare_efi_memory_map, ring_text, set_boot_args_video, tsc_ratio_from_delta, tsc_100ms_by_pm_timer, bus_for_lapic, write_amfi_standin,
     write_identity_tables_and_gdt, write_runtime_stub, kc_takes_over_amfi, amfi_pairing, AMFI_TAKE_OVER_TEXT,
 };
 use anathema_xboot::macho::{rd32, rd64, KBASE};
@@ -23,6 +23,12 @@ fn aligns_pages_computes_crc32_and_clamps_tsc_ratio() {
     assert_eq!(tsc_ratio_from_delta(240_000_000), 24);
     assert_eq!(tsc_ratio_from_delta(246_000_000), 25);
     assert_eq!(tsc_ratio_from_delta(10_000_000_000), 80);
+
+    // a stall of 100.2 ms, over the end of a 24 bit timer; no timer, a dead one, one that disagrees
+    assert_eq!(tsc_100ms_by_pm_timer(200_400_000, Some(0xff_ff00), Some(358_671 - 0x100)), Some(199_999_949));
+    assert_eq!(tsc_100ms_by_pm_timer(200_400_000, None, None), None);
+    assert_eq!(tsc_100ms_by_pm_timer(200_400_000, Some(u32::MAX), Some(u32::MAX)), None);
+    assert_eq!(tsc_100ms_by_pm_timer(200_400_000, Some(0), Some(1_000_000)), None);
 
     // krackan: 1996 MHz tsc, 24 MHz apic timer
     assert_eq!(bus_for_lapic(1_996_251_000, 24_000_000), (24_051_216, 83));

@@ -26,7 +26,7 @@ mod uefi_app {
     };
     use anathema_xboot::boot_data::{
         align_up, build_fake_system_table, finalize_boot_args_mmap, gop_framebuffer_base, init_boot_args, pages,
-        efi_memory_map_len, prepare_efi_memory_map, ring_text, set_boot_args_video, tsc_ratio_from_delta, bus_for_lapic, write_amfi_standin,
+        efi_memory_map_len, prepare_efi_memory_map, ring_text, set_boot_args_video, tsc_ratio_from_delta, tsc_100ms_by_pm_timer, bus_for_lapic, write_amfi_standin,
         amfi_pairing, write_amfi_trace, AMFI_TRACE_SIZE, AMFI_TRACE_ENTS_OFF,
         with_vm_lock_timeout, without_serial_arg, write_identity_tables_and_gdt, write_runtime_stub, AMFI_GLOBAL_PA,
         DEFAULT_ARGS,
@@ -226,6 +226,15 @@ mod uefi_app {
             let xsdt = acpi_table(core::ptr::read_unaligned((rsdp + 24) as *const u64));
             xsdt_entries(xsdt).map(|at| acpi_table(at)).find(|t| t.starts_with(sig))
         }
+    }
+
+    /// The ACPI power management timer (3.579545 MHz on every PC), None without one.
+    fn acpi_pm_timer() -> Option<u32> {
+        let port = u32::from_le_bytes(acpi_find(b"FACP")?.get(76..80)?.try_into().ok()?);
+        let port = u16::try_from(port).ok().filter(|&p| p != 0)?;
+        let v: u32;
+        unsafe { core::arch::asm!("in eax, dx", out("eax") v, in("dx") port, options(nomem, nostack)) };
+        Some(v)
     }
 
     // every table the XSDT lists
@@ -2331,21 +2340,24 @@ mod uefi_app {
         }
         // tsc speed in units of the 100 MHz bus, measured against the firmware timer: the kernel's tsc_init
         // reads it from MSR_PLATFORM_INFO, which qemu leaves at zero and amd cpus don't have
-        let t_tsc0 = unsafe { core::arch::x86_64::_rdtsc() };
+        let (pm0, t_tsc0) = (acpi_pm_timer(), unsafe { core::arch::x86_64::_rdtsc() });
         boot::stall(core::time::Duration::from_micros(100_000));
-        let t_tsc1 = unsafe { core::arch::x86_64::_rdtsc() };
+        let (pm1, t_tsc1) = (acpi_pm_timer(), unsafe { core::arch::x86_64::_rdtsc() });
+        // some firmware stalls for too long (0.2 % on a Lenovo 83JN), and macOS's clock would be slow by as much
+        let tsc_100ms = tsc_100ms_by_pm_timer(t_tsc1 - t_tsc0, pm0, pm1).unwrap_or(t_tsc1 - t_tsc0);
+        println!("tsc: {} ticks in 100 ms, {} in the firmware's", tsc_100ms, t_tsc1 - t_tsc0);
         let tsc_ratio: u32 = if want_tsc_patch || want_amd_patch || true {
-            let r = tsc_ratio_from_delta(t_tsc1 - t_tsc0);
-            println!("tsc: about {} MHz, ratio {}", (t_tsc1 - t_tsc0) / 100_000, r);
+            let r = tsc_ratio_from_delta(tsc_100ms);
+            println!("tsc: about {} MHz, ratio {}", tsc_100ms / 100_000, r);
             r
         } else {
             0
         };
         // the kernel converts every apic timer deadline with FSBFrequency; amd krackan's apic timer runs at about
         // 24 MHz, so with 100 MHz each timer fired about four times late
-        let (fsb_hz, tsc_ratio) = match unsafe { lapic_timer_hz((t_tsc1 - t_tsc0) * 10) } {
+        let (fsb_hz, tsc_ratio) = match unsafe { lapic_timer_hz(tsc_100ms * 10) } {
             Some(hz) if tsc_ratio != 0 => {
-                let (bus, r) = bus_for_lapic((t_tsc1 - t_tsc0) * 10, hz);
+                let (bus, r) = bus_for_lapic(tsc_100ms * 10, hz);
                 println!("apic timer: {} kHz, passed as FSBFrequency {} Hz with tsc ratio {}", hz / 1000, bus, r);
                 (bus, r)
             }
@@ -3145,7 +3157,7 @@ mod uefi_app {
         // the last moment with the firmware's usb drivers: they lose the controllers in the handoff below
         if twin_choice != twin::Choice::Off {
             checkpoint!("looking for copies of the drive");
-            let checked = check_copies(&mut fs, twin_choice, (t_tsc1 - t_tsc0) / 100_000, update);
+            let checked = check_copies(&mut fs, twin_choice, tsc_100ms / 100_000, update);
             print!("{}", checked);
             com1(&checked);
             copies_note.push_str(&checked);
@@ -3463,7 +3475,7 @@ mod uefi_app {
                 core::ptr::copy_nonoverlapping(LOG_AREA_MAGIC.as_ptr(), LOG_AREA_PA as *mut u8, 8);
                 // never (u64::MAX) unless armed: the trampoline only compares
                 let deadline = match watchdog_secs {
-                    Some(secs) => core::arch::x86_64::_rdtsc() + secs * (t_tsc1 - t_tsc0) * 10,
+                    Some(secs) => core::arch::x86_64::_rdtsc() + secs * tsc_100ms * 10,
                     None => u64::MAX,
                 };
                 core::ptr::write_volatile((LOG_AREA_PA + HDR_WATCHDOG_DEADLINE) as *mut u64, deadline);

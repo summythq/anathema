@@ -111,7 +111,7 @@ pub fn variable(value: &[u8]) -> Vec<u8> {
 /// `start.cfg`, as the start menu reads it.
 pub fn settings(other: &Loader, name: &str, macos_first: bool) -> String {
     let part: String = other.unique.iter().map(|b| format!("{b:02x}")).collect();
-    let name: String = name.chars().filter(|c| c.is_ascii() && !c.is_ascii_control()).take(48).collect();
+    let name: String = name.chars().filter(|c| c.is_ascii() && !c.is_ascii_control()).take(64).collect();
     // the menu draws ASCII only, and refuses settings with no name in them
     let name = if name.trim().is_empty() { "the other system".to_string() } else { name };
     // an entry can name its file without the first backslash; the menu takes that for a damaged file
