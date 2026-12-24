@@ -70,6 +70,11 @@ public static class Autorun
             return 1;
         }
         var drive = c.Drives[0];
+        // Only the plain file a debug helper lists in place of a drive. Nobody confirms anything here, so never a real one.
+        if (drive.Id != "testfile")
+        {
+            return 1;
+        }
         c.Select(drive);
         if (c.Screen != Screen.Confirm)
         {

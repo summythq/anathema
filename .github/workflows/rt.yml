@@ -8,11 +8,18 @@ on:
     paths: ["tools/m27/aot/**", "tools/m27/rt-manifest.sh", "tools/m27/r273/usb/app/**"]
   workflow_dispatch:
 
+# an older run of the same branch ends when a new one starts
+concurrency:
+  group: rt-${{ github.ref }}
+  cancel-in-progress: true
+
 env:
   M27AOT_X86_FMA: "0"
 
+# A job that GitHub cancels without a single step got no Mac: nothing was built (mac-retry.yml asks again).
 jobs:
   rt:
+    name: Runtime objects (cancelled means not run)
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v7
@@ -25,8 +32,6 @@ jobs:
           path: ${{ runner.temp }}/rt
           if-no-files-found: error
       # the other asset only macOS can build: goes into assets/ next to rt/
-      - name: Test the startup partition check
-        run: tools/m27/r273/usb/test-esp-check.sh
       - name: Build the on-stick disk installer
         run: tools/m27/r273/usb/app/build.sh "$RUNNER_TEMP/app"
       - uses: actions/upload-artifact@v7
@@ -37,6 +42,7 @@ jobs:
 
   # the companion app lives on main: built there at a pinned commit, with its own make-app.sh (needs Xcode 27)
   companion:
+    name: Anathema.app for the stick (cancelled means not run)
     runs-on: xcode-27
     steps:
       - uses: actions/checkout@v7

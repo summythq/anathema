@@ -17,7 +17,9 @@ defaults read $P autoLoginUser >/dev/null 2>&1 &&
 # 2. No display, disk or system sleep by itself: the idle lock starts from them. Asked for (pmset sleepnow, the menu)
 #    system sleep works where the drivers do. The kernel refuses it until it is told that the system has booted, which
 #    loginwindow does; a headless machine has none.
-pmset -a displaysleep 0 disksleep 0 sleep 0 >/dev/null 2>&1
+#    Only at the first start: what the person chooses in System Settings afterwards stays.
+S=/var/db/.anathema-sleep-off
+[ -e $S ] || { pmset -a displaysleep 0 disksleep 0 sleep 0 >/dev/null 2>&1 && : > $S; }
 launchctl print system/com.apple.loginwindow >/dev/null 2>&1 || pmset boot >/dev/null 2>&1
 
 # 3. dyld looks for the x86_64 shared cache where a real 27 keeps it and prints "open() failed due to 2" at every

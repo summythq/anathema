@@ -30,7 +30,7 @@ macro_rules! patch {
 
 /// 27.3 26C62 (cache 2faf0e8b-2109-3e8d-a587-e0885e369d8f): the file offsets gen_cache.py's symbol lookup gives for its
 /// sites, with the same expected bytes (tools/m27/r273/PORT-26C62.md). A new build needs new offsets here.
-const PATCHES: [Patch; 14] = [
+const PATCHES: [Patch; 16] = [
     patch!("", 127225696, [0x80, 0x3d, 0x16], [0x31, 0xc0, 0xc3], "fix40 CoreDisplay UseIOPresentment() -> false"),
     patch!("", 127452752, [0x80, 0xb8, 0x4c, 0x01, 0x00, 0x00, 0x01, 0x74, 0x0a], [0x80, 0xb8, 0x4c, 0x01, 0x00, 0x00, 0x01, 0x90, 0x90], "fix42 MetalDevice assert"),
     patch!("", 96375315, [0xe8, 0xc0, 0x30, 0xfa, 0xff, 0x41, 0x80, 0x7c, 0x24, 0x34, 0x01], [0x0f, 0x1f, 0x44, 0x00, 0x00, 0x41, 0x80, 0x7c, 0x24, 0x34, 0x01], "fix43 SkyLight display-state header decode"),
@@ -44,6 +44,12 @@ const PATCHES: [Patch; 14] = [
     patch!("", 133768188, [0x85, 0xc0, 0x75, 0x10], [0x85, 0xc0, 0xeb, 0x10], "fix273y libxpc _xpc_objc_main sandbox_check trap skipped"),
     patch!("", 99429317, [0x84, 0xc0, 0x74, 0x2e], [0x84, 0xc0, 0xeb, 0x2e], "fix273cs SkyLight XSecureCursorPositionTakeAssertion refused"),
     patch!(".02", 8369072, [0x41, 0xff, 0xd7, 0x48, 0x89, 0x83, 0x70, 0x01, 0x00, 0x00], [0x31, 0xc0, 0x90, 0x48, 0x89, 0x83, 0x70, 0x01, 0x00, 0x00], "fix273sq SpotlightDaemon unimplemented compiledRankingFactsConfiguration send -> nil"),
+    // SECURITY, an accepted relaxed check (PROGRESS.md 2026-12-16): nothing is sandboxed here (fix273m), so no app extension
+    // has a container and all of them died with "plugin has invalid sandbox or container: error 22". A missing container is
+    // accepted only when the extension's own program is under /System (not /System/Volumes), where only root can put one.
+    // Every other extension is refused as before. gen_cache.py explains the code.
+    patch!("", 268039595, [0xbf, 0x04, 0x00, 0x00, 0x00, 0xe8, 0xa5, 0xfe, 0x10, 0x00, 0x48, 0x89, 0xc7, 0xe8, 0x0d, 0xfe, 0x10, 0x00, 0x49, 0x89, 0xc6, 0x48, 0x89, 0xc7, 0xbe, 0x10, 0x00, 0x00, 0x00, 0xe8, 0x4b, 0xfe, 0x10, 0x00, 0x84, 0xc0, 0x0f, 0x85, 0x67, 0x01, 0x00, 0x00, 0x4c, 0x89, 0xf7, 0xff, 0x15, 0x12, 0x5f, 0x0b, 0x30, 0x31, 0xdb, 0xeb, 0x13], [0xe8, 0x80, 0xa9, 0x69, 0xf3, 0x99, 0xb6, 0x04, 0x97, 0x4c, 0x89, 0xf6, 0xe8, 0x1e, 0xbc, 0x69, 0xf3, 0x91, 0xe3, 0x17, 0x48, 0xb8, 0x2f, 0x53, 0x79, 0x73, 0x74, 0x65, 0x6d, 0x2f, 0x49, 0x39, 0x06, 0x0f, 0x94, 0xc3, 0x41, 0x80, 0x7e, 0x08, 0x56, 0x75, 0x02, 0x31, 0xdb, 0xeb, 0x1b, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90], "fix273pk ExtensionFoundation /System extension without a sandbox container accepted"),
+    patch!("", 403782298, [0xbf, 0x04, 0x00, 0x00, 0x00, 0xe8, 0x7c, 0xe5, 0xfd, 0xff, 0x48, 0x89, 0xc7, 0xe8, 0xc2, 0x7a, 0x01, 0x00, 0x49, 0x89, 0xc6, 0x48, 0x89, 0xc7, 0xbe, 0x10, 0x00, 0x00, 0x00, 0xe8, 0xf4, 0x7a, 0x01, 0x00, 0x84, 0xc0, 0x0f, 0x85, 0x6b, 0x01, 0x00, 0x00, 0x4c, 0x89, 0xf7, 0xff, 0x15, 0x23, 0x1a, 0xf4, 0x27, 0x45, 0x31, 0xe4, 0xeb, 0x14], [0xe8, 0x91, 0x64, 0x52, 0xeb, 0x99, 0xb6, 0x04, 0x97, 0x4c, 0x8d, 0xb5, 0xd0, 0xfb, 0xff, 0xff, 0x4c, 0x89, 0xf6, 0xe8, 0x28, 0x77, 0x52, 0xeb, 0x91, 0xe3, 0x18, 0x48, 0xb8, 0x2f, 0x53, 0x79, 0x73, 0x74, 0x65, 0x6d, 0x2f, 0x49, 0x39, 0x06, 0x41, 0x0f, 0x94, 0xc4, 0x41, 0x80, 0x7e, 0x08, 0x56, 0x75, 0x03, 0x45, 0x31, 0xe4, 0xeb, 0x14], "fix273pk PlugInKit /System extension without a sandbox container accepted"),
     patch!("", 144140761, [0x9b, 0x04, 0x00, 0x00, 0x00], [0x1b, 0x48, 0x1b, 0xbc, 0xfa], "unwind273 libdispatch CIE personality -> ___objc_personality_v0"),
 ];
 
@@ -271,6 +277,8 @@ fn dict<const N: usize>(kv: [(&str, Value); N]) -> Value {
 pub fn credentials(dir: &Path, user: &str, full_name: &str, password: &str, autologin: bool) -> Result<String> {
     let ok = user.starts_with(|c: char| c.is_ascii_alphabetic()) && user.len() <= 31 && user.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
     ensure!(ok, "the user name must be ascii letters, digits or _, starting with a letter");
+    // Apple's own accounts and /Users/Shared: the volume ignores case, so writing it would fail at the very end
+    ensure!(!["root", "daemon", "nobody", "shared"].contains(&user.to_ascii_lowercase().as_str()), "macOS keeps the user name {user} for itself");
     ensure!(password.chars().count() >= 4 && !password.chars().any(char::is_control), "the password must be at least 4 characters");
     ensure!(full_name.chars().count() <= 80 && !full_name.chars().any(char::is_control), "the full name must be one line of at most 80 characters");
     fs::create_dir_all(dir)?;
@@ -325,6 +333,25 @@ fn base64(d: &[u8]) -> String {
         }
     }
     s
+}
+
+/// Keeps the keyboard layout chosen in the installer (its id, "de") beside the account for root-apply, and returns what
+/// it adds to the stamp of the root step. A layout nobody mapped is no reason to stop: macOS then starts with U.S.
+pub fn keyboard(dir: &Path, id: Option<&str>) -> Result<String> {
+    let file = dir.join("keyboard");
+    match id.filter(|i| anathema_rootapply::mac_layout(i).is_some()) {
+        Some(id) => {
+            fs::write(&file, format!("{id}\n"))?;
+            Ok(format!(" keyboard {id}"))
+        }
+        None => {
+            if let Some(id) = id {
+                ev::log(format!("no macOS keyboard layout is known for {id:?}: macOS starts with U.S."));
+            }
+            let _ = fs::remove_file(&file);
+            Ok(String::new())
+        }
+    }
 }
 
 /// A still picture through the wallpaper image extension: no GPU for aerials (gen_wallpaper_index.py).
@@ -455,7 +482,7 @@ pub fn make(inputs: &Path, aot_dir: &Path, out: &Path, account: &Path, app: Opti
     let _ = fs::remove_dir_all(out);
     fs::create_dir_all(out)?;
     fs::create_dir_all(out.join("creds"))?;
-    for name in ["user", "fullname", "shd.b64", "kcpassword"] {
+    for name in ["user", "fullname", "keyboard", "shd.b64", "kcpassword"] {
         if account.join(name).exists() {
             fs::copy(account.join(name), out.join("creds").join(name))?;
         }
@@ -557,6 +584,10 @@ mod tests {
         super::credentials(&d, "alice", "", "correct horse", false).unwrap();
         assert!(!d.join("kcpassword").exists());
         assert!(super::credentials(&d, "alice", "", "abc", false).is_err());
+        for name in ["root", "Root", "DAEMON", "nobody", "shared", "Shared"] {
+            assert!(super::credentials(&d, name, "", "correct horse", false).is_err(), "{name}");
+        }
+        assert!(super::credentials(&d, "shared1", "", "correct horse", false).is_ok());
         // a full name is kept beside the account name and changes the stamp; taking it away removes it again
         let named = super::credentials(&d, "alice", "Alice Liddell", "correct horse", false).unwrap();
         assert_ne!(named, a);
@@ -578,6 +609,86 @@ mod tests {
 
     use super::*;
 
+    /// This list and the one of the image builders' pipeline (gen_cache.py) patch the same cache. fix273pk was in that one
+    /// only, and every app extension died on installed systems. Places differ in kind (a file offset here, a function
+    /// there), so the names and the bytes are compared.
+    #[test]
+    fn the_cache_patches_are_those_of_gen_cache_py() {
+        let py = include_str!("../../../tools/m27/r273/pipeline/gen_cache.py");
+        let list = py.split_once("\nPATCHES = [").unwrap().1.split_once("\n]").unwrap().0;
+        let code: String = list.lines().filter(|l| !l.trim_start().starts_with('#')).collect::<Vec<_>>().join("\n");
+        let quoted: Vec<&str> = code.split('\'').skip(1).step_by(2).collect();
+        let name = |what: &str| what.split(' ').next().unwrap().to_string();
+        let mut theirs: Vec<(String, String, String)> = (2..quoted.len()).filter(|&i| quoted[i].starts_with("fix")).map(|i| (name(quoted[i]), quoted[i - 2].into(), quoted[i - 1].into())).collect();
+        assert!(theirs.len() >= 15 && py.contains("what = 'unwind273 "), "gen_cache.py is written differently now");
+        let hex = |b: &[u8]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
+        // gen_cache.py works unwind273's bytes out from the cache
+        let mut ours: Vec<(String, String, String)> = PATCHES.iter().filter(|p| name(p.what) != "unwind273").map(|p| (name(p.what), hex(p.old), hex(p.new))).collect();
+        assert_eq!(ours.len() + 1, PATCHES.len());
+        theirs.sort();
+        ours.sort();
+        assert_eq!(ours, theirs);
+        assert!(PATCHES.iter().all(|p| p.old.len() == p.new.len()));
+    }
+
+    #[test]
+    fn every_layout_the_installer_offers_has_one_in_macos() {
+        let offered: Vec<&str> = include_str!("../../../tools/m27/gui/installer/assets/keymaps/keymaps.txt").lines().filter_map(|l| l.strip_prefix('@')?.split('\t').next()).collect();
+        assert!(offered.len() > 60);
+        for id in offered {
+            assert!(anathema_rootapply::mac_layout(id).is_some(), "{id}");
+        }
+        assert_eq!(anathema_rootapply::mac_layout("us"), Some(("US", "U.S.", 0)));
+        for id in ["", "#", "xx"] {
+            assert_eq!(anathema_rootapply::mac_layout(id), None);
+        }
+    }
+
+    /// Only the chosen layout is enabled in macOS, so it has to type the Latin letters a password may hold. The
+    /// installer offers no Cyrillic, Greek, Arabic or other such layout (make-keymaps.py leaves them out); one that is
+    /// added needs U.S. enabled beside it and the input menu at the login window.
+    #[test]
+    fn every_layout_the_installer_offers_types_latin_letters() {
+        let (mut id, mut letters) = ("", std::collections::BTreeMap::<&str, String>::new());
+        for l in include_str!("../../../tools/m27/gui/installer/assets/keymaps/keymaps.txt").lines() {
+            if let Some(head) = l.strip_prefix('@') {
+                id = head.split('\t').next().unwrap();
+                letters.insert(id, String::new());
+            } else if let Some(c) = l.split(' ').nth(1).filter(|_| l.starts_with(|c: char| c.is_ascii_digit())).and_then(|v| char::from_u32(u32::from_str_radix(v, 16).ok()?)) {
+                letters.get_mut(id).unwrap().push(c);
+            }
+        }
+        for (id, has) in &letters {
+            let missing: String = ('a'..='z').filter(|c| !has.contains(*c)).collect();
+            // these two have no such keys, in the installer and in macOS alike
+            let known = match *id {
+                "az" => "w",
+                "tm" => "cqvx",
+                _ => "",
+            };
+            assert_eq!(missing, known, "{id}");
+        }
+        for id in ["us", "de", "fr", "tr", "lt"] {
+            assert!(letters.contains_key(id), "{id}");
+        }
+        for id in ["ru", "ua", "gr", "ara", "il", "bg", "rs", "th"] {
+            assert!(!letters.contains_key(id), "{id} is offered now: enable U.S. beside it");
+        }
+    }
+
+    #[test]
+    fn an_unknown_layout_does_not_stop_the_build_or_leave_an_old_one() {
+        let d = std::env::temp_dir().join(format!("anathema-keyboard-{}", std::process::id()));
+        fs::create_dir_all(&d).unwrap();
+        assert_eq!(keyboard(&d, Some("fr")).unwrap(), " keyboard fr");
+        assert_eq!(fs::read_to_string(d.join("keyboard")).unwrap(), "fr\n");
+        for id in [Some("xx"), None] {
+            assert_eq!(keyboard(&d, id).unwrap(), "");
+            assert!(!d.join("keyboard").exists());
+        }
+        let _ = fs::remove_dir_all(&d);
+    }
+
     /// `build --password-stdin --user NAME` as far as it can run without Apple's packages: the account the build
     /// writes (creds/user, creds/shd.b64) is copied into the payload like `make` does, and root-apply puts the hash
     /// into the user record. Only `--test-autologin` (a kcpassword) turns autologin on; otherwise nothing logs in.
@@ -595,6 +706,9 @@ mod tests {
             assert_eq!(fs::read_to_string(account.join("user")).unwrap(), "mallory\n");
             assert!(!fs::read_to_string(account.join("shd.b64")).unwrap().is_empty());
             assert_eq!(account.join("kcpassword").exists(), autologin);
+            // and one has a keyboard layout: it must reach the file the login window reads
+            let layout = (!autologin).then_some("de");
+            assert_eq!(keyboard(&account, layout).unwrap(), if autologin { "" } else { " keyboard de" });
 
             // `make` copies the account and the two apps, then stops for want of Apple's files; the rest of the
             // payload root-apply reads is made up here
@@ -652,6 +766,22 @@ mod tests {
             assert_eq!(p.get("iterations").unwrap().as_unsigned_integer(), Some(ITERATIONS as u64));
             let salt = p.get("salt").unwrap().as_data().unwrap();
             assert_eq!(p.get("entropy").unwrap().as_data().unwrap(), pbkdf2_sha512(b"correct horse", salt, ITERATIONS, 128));
+
+            let hi = tree.join("Library/Preferences/com.apple.HIToolbox.plist");
+            assert_eq!(hi.exists(), layout.is_some());
+            if layout.is_some() {
+                let hi = Value::from_file(hi).unwrap();
+                let hi = hi.as_dictionary().unwrap();
+                assert_eq!(hi.get("AppleCurrentKeyboardLayoutInputSourceID").unwrap().as_string(), Some("com.apple.keylayout.German-DIN-2137"));
+                for k in ["AppleEnabledInputSources", "AppleSelectedInputSources"] {
+                    let l = hi.get(k).unwrap().as_array().unwrap();
+                    assert_eq!(l.len(), 1);
+                    let l = l[0].as_dictionary().unwrap();
+                    assert_eq!(l.get("InputSourceKind").unwrap().as_string(), Some("Keyboard Layout"));
+                    assert_eq!(l.get("KeyboardLayout Name").unwrap().as_string(), Some("German-DIN-2137"));
+                    assert_eq!(l.get("KeyboardLayout ID").unwrap().as_signed_integer(), Some(-18133));
+                }
+            }
 
             let lw = Value::from_file(tree.join(ll)).unwrap();
             let lw = lw.as_dictionary().unwrap();

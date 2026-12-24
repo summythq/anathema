@@ -22,7 +22,7 @@ mod uefi_app {
     use alloc::vec::Vec;
     use anathema_xboot::acpi::{
         append_table_to_xsdt, build_amd_cpu_ssdt, save_firmware_tables, saved_table_name, scan_aml_for_cpus,
-        tables_to_add, update_rsdp_xsdt, xsdt_block_len, xsdt_with_tables, TableDir,
+        tables_to_add, update_rsdp_xsdt, xsdt_block_len, xsdt_entries, xsdt_with_tables, TableDir,
     };
     use anathema_xboot::boot_data::{
         align_up, build_fake_system_table, finalize_boot_args_mmap, gop_framebuffer_base, init_boot_args, pages,
@@ -150,7 +150,11 @@ mod uefi_app {
         out
     }
 
+    // empty when the firmware gave no address
     unsafe fn acpi_table(at: u64) -> &'static [u8] {
+        if at == 0 {
+            return &[];
+        }
         let len = core::ptr::read_unaligned((at + 4) as *const u32) as usize;
         core::slice::from_raw_parts(at as *const u8, len.min(0x40_0000))
     }
@@ -173,10 +177,7 @@ mod uefi_app {
                 return None;
             }
             let xsdt = acpi_table(core::ptr::read_unaligned((rsdp + 24) as *const u64));
-            xsdt.get(36..)?
-                .chunks_exact(8)
-                .map(|e| acpi_table(u64::from_le_bytes(e.try_into().unwrap())))
-                .find(|t| &t[..4] == sig)
+            xsdt_entries(xsdt).map(|at| acpi_table(at)).find(|t| t.starts_with(sig))
         }
     }
 
@@ -201,14 +202,7 @@ mod uefi_app {
                 return Vec::new();
             }
             let xsdt = acpi_table(core::ptr::read_unaligned((rsdp + 24) as *const u64));
-            xsdt.get(36..)
-                .unwrap_or(&[])
-                .chunks_exact(8)
-                .map(|e| u64::from_le_bytes(e.try_into().unwrap()))
-                .filter(|&a| a != 0)
-                .map(|a| acpi_table(a))
-                .filter(|t| t.len() >= 36)
-                .collect()
+            xsdt_entries(xsdt).map(|at| acpi_table(at)).filter(|t| t.len() >= 36).collect()
         }
     }
 
@@ -370,13 +364,12 @@ mod uefi_app {
             let xsdt = acpi_table(core::ptr::read_unaligned((rsdp + 24) as *const u64));
             let mut has_processor = false;
             let mut threads = 0usize;
-            for e in xsdt[36..].chunks_exact(8) {
-                let at = u64::from_le_bytes(e.try_into().unwrap());
+            for at in xsdt_entries(xsdt) {
                 let t = acpi_table(at);
                 let mut aml: &[u8] = &[];
-                if &t[..4] == b"SSDT" {
+                if t.starts_with(b"SSDT") {
                     aml = t;
-                } else if &t[..4] == b"FACP" && t.len() >= 148 {
+                } else if t.starts_with(b"FACP") && t.len() >= 148 {
                     let x = u64::from_le_bytes(t[140..148].try_into().unwrap());
                     let d = if x != 0 {
                         x
@@ -1131,11 +1124,11 @@ mod uefi_app {
             let xsdt = acpi_table(core::ptr::read_unaligned((rsdp + 24) as *const u64));
             let mut aml = Vec::new();
             let mut dsdt = false;
-            for e in xsdt.get(36..)?.chunks_exact(8) {
-                let t = acpi_table(u64::from_le_bytes(e.try_into().unwrap()));
-                if &t[..4] == b"SSDT" {
+            for at in xsdt_entries(xsdt) {
+                let t = acpi_table(at);
+                if t.starts_with(b"SSDT") {
                     aml.push(t);
-                } else if &t[..4] == b"FACP" && t.len() >= 44 {
+                } else if t.starts_with(b"FACP") && t.len() >= 44 {
                     let x = t.get(140..148).map_or(0, |b| u64::from_le_bytes(b.try_into().unwrap()));
                     let d = if x != 0 { x } else { u32::from_le_bytes(t[40..44].try_into().unwrap()) as u64 };
                     if d != 0 {

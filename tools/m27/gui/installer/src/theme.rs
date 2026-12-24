@@ -99,7 +99,7 @@ pub enum Type {
     Title,
     /// 20: sentences
     Body,
-    /// 18: helper lines, the license
+    /// 20: helper lines, the license (18 read as too thin in the condensed face)
     Small,
     /// machine text: Martian Mono 12 at 87 percent width (kit)
     Mono,
@@ -116,7 +116,7 @@ pub fn font(t: Type) -> FontId {
         Type::SysBodyBold => FontId::new(16.0, fam("sys-bold")),
         Type::SysLabel => FontId::new(15.0, fam("sys")),
         Type::SysLabelBold => FontId::new(15.0, fam("sys-bold")),
-        Type::SysSmall => FontId::new(14.0, fam("sys")),
+        Type::SysSmall => FontId::new(15.0, fam("sys")),
         Type::Headline => FontId::new(52.0, FontFamily::Proportional),
         Type::HeadlineSmall => FontId::new(38.0, FontFamily::Proportional),
         Type::Lead => FontId::new(34.0, FontFamily::Proportional),
@@ -124,8 +124,8 @@ pub fn font(t: Type) -> FontId {
         Type::Item => FontId::new(24.0, FontFamily::Proportional),
         Type::Title => FontId::new(22.0, FontFamily::Proportional),
         Type::Body => FontId::new(20.0, FontFamily::Proportional),
-        Type::Small => FontId::new(18.0, FontFamily::Proportional),
-        Type::Mono => FontId::new(12.0, FontFamily::Monospace),
+        Type::Small => FontId::new(20.0, FontFamily::Proportional),
+        Type::Mono => FontId::new(13.0, FontFamily::Monospace),
     }
 }
 
@@ -163,6 +163,10 @@ pub fn install(ctx: &egui::Context) {
     f.families.insert(FontFamily::Name("sys-bold".into()), with("pixelify-600"));
     f.families.insert(FontFamily::Monospace, with("martian"));
     ctx.set_fonts(f);
+
+    // egui takes a press of more than 0.8 s for a drag and then nothing happens. A button held for longer is still pressed
+    // here: by a careful person, and on a slow PC, where 0.8 s can pass between two pictures.
+    ctx.options_mut(|o| o.input_options.max_click_duration = f64::INFINITY);
 
     let mut st = (*ctx.global_style()).clone();
     st.visuals = egui::Visuals::light();

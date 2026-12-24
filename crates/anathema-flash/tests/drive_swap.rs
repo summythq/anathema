@@ -80,6 +80,12 @@ impl Read for Open {
     }
 }
 
+impl Seek for Open {
+    fn seek(&mut self, to: io::SeekFrom) -> io::Result<u64> {
+        self.f.seek(to)
+    }
+}
+
 impl Write for Open {
     fn write(&mut self, b: &[u8]) -> io::Result<usize> {
         self.computer.lock().unwrap().done.push("write".into());
@@ -94,6 +100,9 @@ impl Target for Open {
     fn identity(&self) -> Result<Identity, String> {
         self.computer.lock().unwrap().done.push("identity".into());
         Ok(self.is.clone())
+    }
+    fn geometry(&self) -> io::Result<(u64, u64)> {
+        Ok((self.is.size, 512))
     }
     fn clear(&mut self) -> io::Result<()> {
         self.computer.lock().unwrap().done.push("clear".into());
@@ -189,7 +198,7 @@ fn the_drive_is_identified_before_it_is_cleared_and_written() {
     let r = run(t.path(), std::slice::from_ref(&stick), "Stick AAA1", When::Never, &[]);
     r.result.unwrap();
     assert!(written(&stick));
-    assert_eq!(r.done[..4], ["open", "identity", "clear", "write"]);
+    assert_eq!(r.done[..5], ["open", "identity", "clear", "identity", "write"]);
     assert_eq!(r.done.iter().filter(|d| *d == "open").count(), 1, "the drive was opened by name a second time");
 }
 

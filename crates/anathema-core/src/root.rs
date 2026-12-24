@@ -389,8 +389,8 @@ pub fn aot(ctx: &Ctx, mode: &str, from: Option<&Path>, out: &Path) -> Result<()>
     // 8 x 1 finished the 1,072 programs of 26C62 about 10 % sooner than 4 x 2 (ANATHEMA_AOT_THREADS overrides). The
     // biggest programs need ~1.2 GiB each, so no more run at once than the free memory holds.
     let per = std::env::var("ANATHEMA_AOT_THREADS").ok().and_then(|v| v.parse::<usize>().ok()).filter(|&n| n > 0).unwrap_or(1);
-    let by_memory = mem_available().map(|b| (b / AOT_MEM_EACH).max(1) as usize).unwrap_or(usize::MAX);
-    let workers = (ctx.jobs / per).max(1).min(by_memory).min(queue.len().max(1));
+    let workers = aot_workers(ctx.jobs, per, queue.len(), mem_available());
+    ev::log(format!("{workers} programs at a time"));
     // biggest programs first: the run ends with many small ones in parallel instead of one huge one alone
     // (ANATHEMA_AOT_ORDER=name: the old order). The outputs do not depend on the order.
     let mut order: Vec<usize> = (0..queue.len()).collect();
@@ -433,7 +433,12 @@ pub fn aot(ctx: &Ctx, mode: &str, from: Option<&Path>, out: &Path) -> Result<()>
     // per-program wall times, for finding what the stage waits on
     let _ = fs::write(out.join("times.tsv"), times.into_inner().unwrap());
     ev::log(format!("recompiling took {:.0} s on {workers} workers of {per} threads", t_all.elapsed().as_secs_f64()));
-    let failed: HashSet<String> = done.into_inner().unwrap().2.into_iter().collect();
+    // one that failed beside others may only have been short of memory (the kernel ends the biggest then): once more, alone
+    let failed = try_alone(done.into_inner().unwrap().2, |rel| {
+        let (_, src) = queue.iter().find(|(r, _)| r == rel).context("not in the queue")?;
+        let how = How { backend: &ctx.aot_backend, glue: &ctx.aot_glue, clang: ctx.clang.as_deref() };
+        one(&tool, &rt, how, rel, src, out, 1)
+    });
     if let Some(r) = failed.iter().find(|r| required.contains(*r)) {
         bail!("m27aot could not build {r}, which the desktop needs (log in {})", out.display());
     }
@@ -634,10 +639,33 @@ impl Early {
 const AOT_MEM_EACH: u64 = 1536 << 20;
 
 /// Free memory as the kernel counts it (MemAvailable), when it says.
-fn mem_available() -> Option<u64> {
+pub(crate) fn mem_available() -> Option<u64> {
     let m = fs::read_to_string("/proc/meminfo").ok()?;
     let kb: u64 = m.lines().find_map(|l| l.strip_prefix("MemAvailable:"))?.trim().trim_end_matches("kB").trim().parse().ok()?;
     Some(kb * 1024)
+}
+
+/// How many m27aot run side by side: `per` jobs each, and no more than the free memory holds.
+pub(crate) fn aot_workers(jobs: usize, per: usize, programs: usize, available: Option<u64>) -> usize {
+    let by_memory = available.map_or(usize::MAX, |b| (b / AOT_MEM_EACH).max(1) as usize);
+    (jobs / per).max(1).min(by_memory).min(programs.max(1))
+}
+
+/// Tries each of `failed` once more, one after the other. What fails again.
+fn try_alone(failed: Vec<String>, mut again: impl FnMut(&str) -> Result<()>) -> HashSet<String> {
+    failed
+        .into_iter()
+        .filter(|rel| match again(rel) {
+            Ok(()) => {
+                ev::log(format!("m27aot: {rel}: worked on its own"));
+                false
+            }
+            Err(e) => {
+                ev::warn(format!("m27aot: {rel}, on its own: {e:#}"));
+                true
+            }
+        })
+        .collect()
 }
 
 fn one(tool: &Path, rt: &Path, how: How, rel: &str, src: &Loc, out: &Path, jobs: usize) -> Result<()> {
@@ -949,6 +977,38 @@ mod tests {
         assert!(aot_list("all").len() > 900);
         assert!(!aot_list("all").contains("usr/bin/shortcuts"));
         assert!(aot_list("none").is_empty());
+    }
+
+    #[test]
+    fn no_more_translators_run_than_the_memory_holds() {
+        let gib = |n: u64| Some(n << 30);
+        // 4 GB with 8 threads, 8 GB with 16: half the threads would not fit
+        assert_eq!(aot_workers(8, 2, 1072, gib(3)), 2);
+        assert_eq!(aot_workers(16, 2, 1072, gib(6)), 4);
+        // enough memory, or none known: as before
+        assert_eq!(aot_workers(16, 2, 1072, gib(28)), 8);
+        assert_eq!(aot_workers(16, 2, 1072, None), 8);
+        // never none
+        assert_eq!(aot_workers(8, 2, 1072, Some(200 << 20)), 1);
+        assert_eq!(aot_workers(1, 2, 1072, gib(3)), 1);
+        assert_eq!(aot_workers(8, 2, 0, gib(28)), 1);
+        assert_eq!(aot_workers(8, 2, 3, gib(28)), 3);
+        // one thread each, what a build uses unless ANATHEMA_AOT_THREADS says otherwise
+        assert_eq!(aot_workers(8, 1, 1072, gib(28)), 8);
+        assert_eq!(aot_workers(8, 1, 1072, gib(6)), 4);
+    }
+
+    #[test]
+    fn a_program_that_failed_is_tried_once_more_alone() {
+        let mut asked = vec![];
+        let still = try_alone(vec!["a".into(), "b".into(), "c".into()], |rel| {
+            asked.push(rel.to_string());
+            ensure!(rel == "b", "exit None");
+            Ok(())
+        });
+        assert_eq!(asked, ["a", "b", "c"], "each once, one after the other");
+        assert_eq!(still, HashSet::from(["a".to_string(), "c".to_string()]));
+        assert!(try_alone(vec![], |_| panic!("nothing failed")).is_empty());
     }
 
     #[test]

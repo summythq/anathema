@@ -150,11 +150,10 @@ fn kdk(cache: &Path, k: &Kdk) -> Result<PathBuf> {
 /// The kernel and the kexts out of the KDK's needed chunks only (a resumable block store; each chunk checked
 /// against the pinned index's SHA-256). The store goes once the tree is there, like the dmg does.
 fn kdk_ranged(cache: &Path, k: &Kdk, ix: &anathema_media::chunkindex::Index, tree: &Path) -> Result<()> {
-    use anathema_media::{blockstore::Store, kdk::extract};
+    use anathema_media::kdk::extract;
     let dir = cache.join("kdk").join(format!("{}.store", k.build));
-    let store = std::sync::Arc::new(Store::open(&dir, k.url, None)?);
-    ensure!(anathema_media::readat::ReadAt::len(&*store) == k.size, "the KDK on the server is not the pinned one");
     let plan = extract::index_plan(ix);
+    let store = std::sync::Arc::new(kdk_store(&dir, k.url, k.size, &plan)?);
     ev::log(format!("downloading the kernel and kexts of Kernel Debug Kit {} ({:.2} of {:.2} GB)", k.build, plan.iter().map(|(a, b)| b - a).sum::<u64>() as f64 / 1e9, k.size as f64 / 1e9));
     let mut prog = ev::Progress::new("bytes");
     store.ensure(&plan, crate::fetch::FETCH_CONNECTIONS, &mut |a, b| prog.at(a, b))?;
@@ -165,6 +164,21 @@ fn kdk_ranged(cache: &Path, k: &Kdk, ix: &anathema_media::chunkindex::Index, tre
     drop(store);
     let _ = fs::remove_dir_all(&dir);
     Ok(())
+}
+
+/// The KDK's block store. One that already holds the whole plan (the installer's USB drive filled it, or an earlier
+/// run) is used as it is, with no network; otherwise the server is asked for the file first.
+fn kdk_store(dir: &Path, url: &str, size: u64, plan: &[(u64, u64)]) -> Result<anathema_media::blockstore::Store> {
+    use anathema_media::{blockstore::Store, readat::ReadAt};
+    if Store::is_store(dir) {
+        match Store::open_existing(dir) {
+            Ok(s) if s.len() == size && s.has(plan) => return Ok(s),
+            _ => {}
+        }
+    }
+    let store = Store::open(dir, url, None)?;
+    ensure!(store.len() == size, "the KDK on the server is not the pinned one");
+    Ok(store)
 }
 
 fn va_to_off(m: &Macho, va: u64) -> Result<usize> {
@@ -589,6 +603,20 @@ mod tests {
             assert_eq!(pci_match(VIRTIO_PCI_MATCH, d, 0x1af4), virtio && d != 0x1005 && d != 0x1044, "{d:#x}");
         }
         assert!(!pci_match(VIRTIO_PCI_MATCH, 0x1000, 0x8086));
+    }
+
+    #[test]
+    fn a_complete_kdk_store_needs_no_server() {
+        use anathema_media::blockstore::Store;
+        let dir = std::env::temp_dir().join(format!("anathema-kdkstore-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        // nothing listens there: any question to the server is an error
+        let url = "http://127.0.0.1:1/kdk.dmg";
+        Store::open_offline(&dir, url, 100, None).unwrap().put(0, &[7; 100]).unwrap();
+        let s = kdk_store(&dir, url, 100, &[(10, 90)]).unwrap();
+        assert_eq!(anathema_media::readat::ReadAt::read_vec(&s, 0, 100).unwrap(), [7; 100]);
+        assert!(kdk_store(&dir, url, 101, &[(10, 90)]).is_err(), "another size: the server is asked");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     /// IOHIDFamily goes in as Apple built it: a renamed entitlement check let every program read the keyboard

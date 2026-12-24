@@ -121,6 +121,8 @@ nothing.
 - `SHA256SUMS.sig`: base64 of the raw 64 byte Ed25519 signature over the exact bytes of `SHA256SUMS`, made on the
   machine that holds the release key with `tools/release/sign-sums.sh <tag>`, while the release is still a draft.
 - `installer-manifest.json`: `{"installer":"1.2.3","core":"<core version string>","assets":"<assets version string>","notes":"..."}`.
+  Optional: `min_app` (the oldest app that may write this installer) and `macos_copy` (SHA-256 of the list of the copy of
+  macOS the installer knows). `anathema-flash fetch` stops before the download when they do not fit.
 
 Each app carries `bundle.json` in its resources, written at build time: `{"installer":"1.2.3","core":"...","assets":"..."}`
 (`"unknown"` when a version is not known). A new core always arrives as an installer update. It is never fetched

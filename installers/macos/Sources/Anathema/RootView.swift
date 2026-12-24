@@ -157,6 +157,8 @@ struct Footer: View {
             SysLink(title: Texts.licenses) { controller.dialog = .licenses }
         case .fetch where controller.failure == nil:
             SysButton(title: Texts.cancel) { controller.cancelFetch() }
+        case .drives where controller.copyingFor != nil:
+            SysButton(title: Texts.cancel, escapeKey: true) { controller.cancelCopy() }
         case .drives:
             SysLink(title: Texts.lookAgain) { Task { await controller.refreshDrives() } }
         case .done:

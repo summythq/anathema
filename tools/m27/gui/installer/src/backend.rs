@@ -27,6 +27,15 @@ pub enum Cmd {
     InstallStart { disk: Disk, licence_sha256: String, macos: Option<u64>, place: Place },
     /// The user confirmed erasing a drive that holds only an unfinished installation of ours.
     EraseUnfinished(Disk),
+    /// look at what "Put my other system first" would do, do it (or undo it)
+    BootPlan(Disk),
+    BootMove(Disk, Option<Start>),
+    /// look for other systems that will be there after installing to this place
+    OtherLook(Disk, Place),
+    /// which system should start when the PC is turned on
+    StartChoice(Start),
+    /// restart, with macOS asked for this once
+    StartMacos(Disk),
     InstallAccount(Account),
     /// after a failure: carry on from the stage that failed
     InstallRetry,
@@ -51,6 +60,8 @@ pub struct Shared {
     busy_net: AtomicBool,
     /// the newest network command that arrived while another one was under way; it runs when that one ends
     net_next: Mutex<Option<NetWork>>,
+    /// the interfaces that were asked for an address since their link came up, without an answer
+    net_tried: Mutex<std::collections::HashSet<String>>,
     busy_licence: AtomicBool,
     busy_hw: AtomicBool,
     busy_install: AtomicBool,
@@ -139,6 +150,7 @@ impl Backend {
             macos_size: Mutex::new(None),
             busy_net: AtomicBool::new(false),
             net_next: Mutex::new(None),
+            net_tried: Mutex::default(),
             busy_licence: AtomicBool::new(false),
             busy_hw: AtomicBool::new(false),
             busy_install: AtomicBool::new(false),
@@ -151,12 +163,19 @@ impl Backend {
             Some(p) => sh.log("error", format!("self-test: the translator is not usable: {p}")),
         }
         let versions = sh.platform.versions();
+        let vendor = sh.platform.vendor();
+        sh.set(|s| s.vendor = vendor);
         let pack = sh.platform.wifi_pack();
         sh.log("info", format!("{}; kexts, loader and companion app from bundle {}; engine {} holds {}; installer {} ({}, {}); image {}", versions.line(), versions.bundle, versions.engine_commit, versions.engine_contains, versions.installer, versions.installer_commit, versions.built, if versions.image_id.is_empty() { "none" } else { &versions.image_id }));
         if versions.safe_mode {
             sh.log("warn", "started in safe mode (kernel arguments for PCs that do not come up with the usual ones)");
         }
+        let media = sh.platform.media();
+        if let Some(m) = &media {
+            sh.log("info", format!("the USB drive this PC was started from has a copy of macOS ({}): no connection is needed", m.display()));
+        }
         sh.set(|s| {
+            s.media = media;
             s.hw.ram_mib = ram;
             s.hw.cpus = cpus;
             s.hw.on_battery = battery;
@@ -170,6 +189,10 @@ impl Backend {
         std::thread::Builder::new().name("director".into()).spawn(move || {
             for cmd in rx {
                 let sh = s2.clone();
+                // here and not in the thread: the login typed for this installation may already be the next command
+                if matches!(cmd, Cmd::InstallStart { .. }) {
+                    *sh.account.lock().unwrap() = None;
+                }
                 let name = match &cmd {
                     Cmd::InstallStart { .. } | Cmd::InstallRetry => "install",
                     _ => "worker",
@@ -242,6 +265,53 @@ fn run(sh: &Arc<Shared>, cmd: Cmd) {
             install(sh, Some(disk));
         }),
         Cmd::EraseUnfinished(disk) => guarded(&sh.busy_install, || erase_unfinished(sh, disk)),
+        Cmd::BootPlan(disk) => guarded(&sh.busy_install, || {
+            sh.set(|s| s.boot_move = BootMove::Looking);
+            let r = sh.platform.boot_move_plan(&disk);
+            if let Err(e) = &r {
+                sh.log("warn", format!("put my other system first: {e}"));
+            }
+            sh.set(|s| s.boot_move = r.map(BootMove::Plan).unwrap_or_else(BootMove::Failed));
+        }),
+        Cmd::BootMove(disk, start) => guarded(&sh.busy_install, || {
+            sh.set(|s| s.boot_move = BootMove::Working);
+            sh.log("info", format!("changing which system starts first ({start:?}) on {} was confirmed on the screen", disk.model));
+            let note = |t: &str| sh.log("info", t.to_string());
+            let r = sh.platform.boot_move(&disk, start, &note);
+            if let Err(e) = &r {
+                sh.log("error", format!("changing which system starts first failed: {e}"));
+            }
+            save_log(sh, "boot-order");
+            let disks = sh.platform.disks();
+            sh.set(|s| {
+                s.disks = disks;
+                s.boot_move = r.map(BootMove::Done).unwrap_or_else(BootMove::Failed);
+            });
+        }),
+        Cmd::OtherLook(disk, place) => {
+            sh.set(|s| s.other = OtherSystem::Looking);
+            let found = sh.platform.other_system(&disk, &place);
+            sh.log("info", format!("other systems: {found:?}"));
+            sh.set(|s| s.other = found);
+        }
+        Cmd::StartMacos(disk) => guarded(&sh.busy_install, || {
+            let note = |t: &str| sh.log("info", t.to_string());
+            match sh.platform.start_macos_once(&disk, &note) {
+                Ok(()) => {
+                    save_log(sh, "start-macos");
+                    sh.platform.power(false);
+                }
+                Err(e) => {
+                    sh.log("error", format!("starting macOS once: {e}"));
+                    sh.set(|s| s.boot_move = BootMove::Failed(format!("macOS could not be asked for: {e}")));
+                }
+            }
+        }),
+        Cmd::StartChoice(start) => {
+            sh.platform.choose_start(start);
+            sh.log("info", format!("which system should start was chosen: {start:?}"));
+            sh.set(|s| s.install.start = start);
+        }
         Cmd::InstallRetry => guarded(&sh.busy_install, || install(sh, None)),
         Cmd::InstallAccount(a) => {
             sh.secret(&a.password);
@@ -314,11 +384,12 @@ fn offline(sh: &Shared, problem: Option<String>) {
 
 fn online(sh: &Arc<Shared>, iface: &str, ip: Ipv4, manual: bool) {
     sh.log("info", format!("network: {iface} is up at {} (router {}, DNS {}){}", ip.address, ip.gateway, ip.dns, if manual { ", set by hand" } else { "" }));
-    // one connection at a time: whatever was used before lets go of its address
-    let before = sh.state.lock().unwrap().net.active.clone();
-    if let Some(b) = before.filter(|b| b != iface) {
-        sh.platform.release(&b);
+    // one connection at a time: whatever was used before lets go of its address, and whatever is still being asked for
+    // one stops, or its late answer would take over
+    for i in sh.platform.ifaces().iter().filter(|i| i.name != iface) {
+        sh.platform.release(&i.name);
     }
+    sh.net_tried.lock().unwrap().clear();
     sh.set(|s| {
         s.net.phase = NetPhase::Online;
         s.net.active = Some(iface.to_string());
@@ -329,12 +400,16 @@ fn online(sh: &Arc<Shared>, iface: &str, ip: Ipv4, manual: bool) {
     check_apple(sh);
 }
 
-/// One piece of network work asked for by the user or by a cable being plugged in.
+/// One piece of network work asked for by the user or by the watch on the links.
 enum NetWork {
     Auto,
     Dhcp(String),
     Static(String, Ipv4),
     Join(WifiNet, String),
+    /// a link came up, or came back; the address set by hand, if it had one
+    Back(String, Option<Ipv4>),
+    /// an answer that arrived after the attempt somebody waited for
+    Late(String, Ipv4),
 }
 
 /// Runs a network command; if another is under way (joining a Wi-Fi network takes seconds, longer with a wrong
@@ -343,6 +418,16 @@ enum NetWork {
 /// sending settings by hand during a join did nothing.
 fn net_command(sh: &Arc<Shared>, work: NetWork) {
     *sh.net_next.lock().unwrap() = Some(work);
+    net_run(sh);
+}
+
+/// Network work nobody asked for: never in place of something the person asked for a moment ago.
+fn net_unasked(sh: &Arc<Shared>, work: NetWork) {
+    sh.net_next.lock().unwrap().get_or_insert(work);
+    net_run(sh);
+}
+
+fn net_run(sh: &Arc<Shared>) {
     let mut scan = false;
     loop {
         if sh.busy_net.swap(true, Ordering::SeqCst) {
@@ -359,6 +444,12 @@ fn net_command(sh: &Arc<Shared>, work: NetWork) {
             }
             Some(NetWork::Static(iface, ip)) => net_static(sh, &iface, ip),
             Some(NetWork::Join(net, password)) => wifi_join(sh, net, &password),
+            Some(NetWork::Back(iface, fixed)) => net_back(sh, &iface, fixed),
+            Some(NetWork::Late(iface, ip)) => {
+                if sh.state.lock().unwrap().net.phase == NetPhase::Offline {
+                    online(sh, &iface, ip, false);
+                }
+            }
             None => {}
         }
         sh.busy_net.store(false, Ordering::SeqCst);
@@ -418,6 +509,7 @@ fn net_dhcp(sh: &Arc<Shared>, iface: &str) -> bool {
         }
         Err(e) => {
             sh.log("warn", format!("network: no address on {iface}: {e}"));
+            sh.net_tried.lock().unwrap().insert(iface.to_string());
             false
         }
     }
@@ -428,7 +520,10 @@ fn net_static(sh: &Arc<Shared>, iface: &str, ip: Ipv4) {
     sh.platform.link_up(iface);
     match sh.platform.apply_static(iface, &ip) {
         Ok(()) => online(sh, iface, ip, true),
-        Err(e) => offline(sh, Some(format!("Those settings could not be used: {e}."))),
+        Err(e) => {
+            sh.log("warn", format!("network settings: {e}"));
+            offline(sh, Some("Those settings didn’t work. Check the numbers and try again.".into()))
+        }
     }
 }
 
@@ -494,6 +589,9 @@ fn wifi_scan(sh: &Arc<Shared>) {
         return;
     }
     let r = sh.platform.wifi_scan(&iface);
+    if let Err(e) = &r {
+        sh.log("warn", format!("wifi: looking for networks failed: {e}"));
+    }
     sh.set(|s| {
         s.net.wifi.scanning = false;
         s.net.wifi.scanned = true;
@@ -505,7 +603,7 @@ fn wifi_scan(sh: &Arc<Shared>) {
                 nets.retain(|n| !n.ssid.is_empty() && seen.insert(n.ssid.clone()));
                 s.net.wifi.nets = nets;
             }
-            Err(e) => s.net.wifi.error = Some(format!("Looking for Wi-Fi networks failed: {e}.")),
+            Err(_) => s.net.wifi.error = Some("Couldn’t look for Wi-Fi networks. Try again, or use a cable.".into()),
         }
     });
 }
@@ -525,7 +623,6 @@ fn wifi_join(sh: &Arc<Shared>, net: WifiNet, password: &str) {
             sh.set(|s| {
                 s.net.wifi.joining = None;
                 if !ok {
-                    s.net.wifi.connected = None;
                     s.net.wifi.error = Some(format!("Joined \"{}\", but the network did not give this PC an address.", net.ssid));
                     s.net.phase = NetPhase::Offline;
                 }
@@ -536,7 +633,10 @@ fn wifi_join(sh: &Arc<Shared>, net: WifiNet, password: &str) {
                 JoinError::WrongPassword => "That password did not work. Check it and try again.".to_string(),
                 JoinError::NotFound => format!("\"{}\" is no longer in range.", net.ssid),
                 JoinError::Timeout => format!("\"{}\" did not answer in time. Try again, or move closer to the router.", net.ssid),
-                JoinError::Other(t) => format!("Could not join \"{}\": {t}.", net.ssid),
+                JoinError::Other(t) => {
+                    sh.log("warn", format!("wifi: joining failed: {t}"));
+                    format!("Couldn’t join \"{}\". Check the password and try again, or use a cable.", net.ssid)
+                }
             };
             sh.log("warn", format!("wifi: {text}"));
             sh.set(|s| {
@@ -558,8 +658,8 @@ fn fetch_b43(sh: &Arc<Shared>, legacy: bool) {
     let r = sh.platform.fetch_b43_firmware(legacy, &note);
     sh.set(|s| {
         s.net.wifi.fetching = None;
-        if let Err(e) = &r {
-            s.net.wifi.error = Some(format!("The firmware could not be fetched: {e}."));
+        if r.is_err() {
+            s.net.wifi.error = Some("The Wi-Fi files couldn’t be downloaded. Check the cable or phone connection and try again.".into());
         }
     });
     if let Err(e) = &r {
@@ -571,7 +671,6 @@ fn fetch_b43(sh: &Arc<Shared>, legacy: bool) {
     }
 }
 
-/// Follows cables being plugged in and pulled out, so the user never has to press "try again" for that.
 /// What the kernel says about heat, hardware faults, the power button and going down goes into the installer's own
 /// log as it happens (the whole kernel log is there for the asking: `logs --source kernel`).
 fn kernel_watch(sh: &Arc<Shared>) {
@@ -580,6 +679,12 @@ fn kernel_watch(sh: &Arc<Shared>) {
     loop {
         for note in sh.platform.notes() {
             sh.log("info", note);
+        }
+        // the power adapter comes and goes while the installer runs
+        let battery = sh.platform.machine().2;
+        if battery != sh.state.lock().unwrap().hw.on_battery {
+            sh.log(if battery == Some(true) { "warn" } else { "info" }, if battery == Some(true) { "this PC runs on its battery now" } else { "this PC has power from the wall again" });
+            sh.set(|s| s.hw.on_battery = battery);
         }
         let (lines, n) = sh.platform.kernel_log(next);
         // what was said before the installer started is history: only what is new is passed on
@@ -599,41 +704,82 @@ fn kernel_watch(sh: &Arc<Shared>) {
     }
 }
 
+/// Follows cables being plugged in and pulled out and a Wi-Fi network going and coming back, so the user never has to
+/// press "try again" for that. A router that restarts brings the link back long before it hands out addresses: after the
+/// one attempt somebody waits for, the question stays open, and an answer that comes later is taken then.
 fn net_watch(sh: &Arc<Shared>) {
-    let mut had_link = false;
+    // settings by hand are used again when their link comes back
+    let mut by_hand: Option<(String, Ipv4)> = None;
     loop {
         std::thread::sleep(Duration::from_secs(2));
         let ifs = refresh_ifaces(sh);
-        let link = ifs.iter().any(|i| i.kind != IfKind::Wifi && i.carrier);
-        let (phase, active, wifi_known) = { let s = sh.state.lock().unwrap(); (s.net.phase.clone(), s.net.active.clone(), s.net.wifi.iface.is_some()) };
+        let (phase, active, ip, manual, wifi_known) = { let s = sh.state.lock().unwrap(); (s.net.phase.clone(), s.net.active.clone(), s.net.ip.clone(), s.net.manual, s.net.wifi.iface.is_some()) };
         // a Wi-Fi adapter that appears later (a USB one plugged in, a driver that took its time) is scanned at once
         if phase == NetPhase::Offline && !wifi_known && ifs.iter().any(|i| i.kind == IfKind::Wifi) {
             sh.log("info", "network: a Wi-Fi adapter appeared");
             let sh = sh.clone();
             std::thread::spawn(move || wifi_prepare(&sh));
         }
+        // a link that went away gets a new attempt when it is back
+        let linked = |n: &str| ifs.iter().any(|i| i.name == n && i.carrier);
+        sh.net_tried.lock().unwrap().retain(|n| linked(n));
         match phase {
-            NetPhase::Offline if link && !had_link => {
-                sh.log("info", "network: a cable was plugged in");
-                let sh = sh.clone();
-                // never in place of something the person asked for a moment ago
-                if !sh.busy_net.load(Ordering::SeqCst) {
-                    std::thread::spawn(move || net_command(&sh, NetWork::Auto));
+            NetPhase::Offline if !sh.busy_net.load(Ordering::SeqCst) => {
+                let up: Vec<String> = ifs.iter().filter(|i| i.carrier).map(|i| i.name.clone()).collect();
+                let new = { let tried = sh.net_tried.lock().unwrap(); up.iter().find(|n| !tried.contains(*n)).cloned() };
+                let work = match new {
+                    Some(name) => {
+                        let fixed = by_hand.clone().filter(|(n, _)| *n == name).map(|(_, ip)| ip);
+                        Some(NetWork::Back(name, fixed))
+                    }
+                    None => up.into_iter().find_map(|n| sh.platform.lease(&n).map(|ip| NetWork::Late(n, ip))),
+                };
+                if let Some(work) = work {
+                    let sh = sh.clone();
+                    std::thread::spawn(move || net_unasked(&sh, work));
                 }
             }
             NetPhase::Online => {
-                let gone = active.as_ref().is_some_and(|a| !ifs.iter().any(|i| &i.name == a && i.carrier));
+                if let Some(a) = &active {
+                    by_hand = manual.then(|| (a.clone(), ip));
+                }
+                let gone = active.as_ref().is_some_and(|a| !linked(a));
                 if gone && !sh.busy_net.load(Ordering::SeqCst) {
                     offline(sh, Some("The network connection was lost.".into()));
                 }
             }
             _ => {}
         }
-        had_link = link;
+    }
+}
+
+/// A cable was plugged in, or a connection that was lost has its link again.
+fn net_back(sh: &Arc<Shared>, iface: &str, fixed: Option<Ipv4>) {
+    sh.log("info", format!("network: {iface} has a link"));
+    // one attempt for each time the link comes up, however it ends
+    sh.net_tried.lock().unwrap().insert(iface.to_string());
+    if let Some(ip) = fixed {
+        return net_static(sh, iface, ip);
+    }
+    if !net_dhcp(sh, iface) {
+        offline(sh, Some("This PC has a link to the network, but no address yet. It keeps asking. If you just restarted your router, wait a moment.".into()));
     }
 }
 
 // ---- this PC, the licence ------------------------------------------------------------------------------------
+
+/// Intel family 6 models of the 12th to 14th generation Core processors: Alder Lake (0x97, 0x9a) and Raptor Lake
+/// (0xb7, 0xba, 0xbf).
+const STOPS_STARTING: [u32; 5] = [0x97, 0x9a, 0xb7, 0xba, 0xbf];
+/// Low-power Pentium, Celeron and Atom: Bonnell and Saltwell (0x1c, 0x26, 0x27, 0x35, 0x36), Silvermont (0x37, 0x4a,
+/// 0x4d), Airmont (0x4c, 0x5a), Goldmont (0x5c, 0x5f, 0x7a), Tremont (0x86, 0x96, 0x9c, Lakefield's 0x8a) and Gracemont
+/// alone (0xbe, the N100). A Pentium N3710 (0x4c) stopped right after the loader handed over; the others are its kin.
+const LOW_POWER: [u32; 18] = [0x1c, 0x26, 0x27, 0x35, 0x36, 0x37, 0x4a, 0x4d, 0x4c, 0x5a, 0x5c, 0x5f, 0x7a, 0x86, 0x96, 0x9c, 0x8a, 0xbe];
+
+/// Whether macOS most likely doesn't start on this Intel processor, by family and model.
+fn most_likely_stops((family, model): (u32, u32)) -> bool {
+    family == 6 && (STOPS_STARTING.contains(&model) || LOW_POWER.contains(&model))
+}
 
 fn hw_check(sh: &Arc<Shared>) {
     sh.set(|s| {
@@ -660,6 +806,14 @@ fn hw_check(sh: &Arc<Shared>) {
         CoreEvent::Text(t) => sh.core_log("info", t),
         _ => {}
     });
+    // the core marks every Intel model the macOS kernel has no entry for. The loader presents those as an older one, and
+    // only the 12th to 14th generation and the low-power ones are known to stop all the same; the others are simply untried
+    let id = sh.platform.cpu_id();
+    for i in &mut items {
+        if i.item == "cpu" && i.status == Support::Unsupported && i.detail.contains("kernel does not know") && !id.is_some_and(most_likely_stops) {
+            i.status = Support::Unknown;
+        }
+    }
     let error = match r {
         Ok(0) => None,
         Ok(c) => Some(format!("the hardware check stopped (exit {c})")),
@@ -682,7 +836,8 @@ fn licence_fetch(sh: &Arc<Shared>) {
     let _ = std::fs::remove_dir_all(&cache);
     let mut got = None;
     let mut error = None;
-    let args = vec!["fetch".to_string(), "--cache".into(), cache.display().to_string()];
+    let mut args = vec!["fetch".to_string(), "--cache".into(), cache.display().to_string()];
+    args.extend(media_args(sh));
     let r = core::run(&cmd, &args, None, &Running::default(), &|l| sh.raw_event(l), &mut |e| match e {
         CoreEvent::License { sha256, text } => got = Some((sha256, text)),
         CoreEvent::Error { code, text, hint } if code != "license" => error = Some(if hint.is_empty() { text } else { format!("{text} ({hint})") }),
@@ -710,6 +865,12 @@ fn licence_fetch(sh: &Arc<Shared>) {
     sh.set(|s| s.licence = lic);
 }
 
+/// `fetch --media` when the installer's USB drive has a copy of macOS.
+fn media_args(sh: &Shared) -> Vec<String> {
+    let media = sh.state.lock().unwrap().media.clone();
+    media.map(|m| vec!["--media".to_string(), m.display().to_string()]).unwrap_or_default()
+}
+
 // ---- the installation ------------------------------------------------------------------------------------
 
 struct Run<'a> {
@@ -728,7 +889,8 @@ impl Run<'_> {
     }
     fn begin(&self, id: &str) {
         let i = Self::index(id);
-        self.sh.log("info", format!("stage: {}", eta::STAGES[i].title));
+        let title = self.sh.state.lock().unwrap().install.stages[i].title;
+        self.sh.log("info", format!("stage: {title}"));
         self.sh.set(|s| {
             let st = &mut s.install.stages[i];
             if st.state != StageState::Active {
@@ -893,24 +1055,88 @@ impl Run<'_> {
     }
 }
 
-fn fresh_stages() -> Vec<Stage> {
-    eta::STAGES.iter().map(|s| Stage { id: s.id, title: s.title, state: StageState::Pending, done: 0, total: 0, unit: String::new(), rate: None, secs: 0.0, left: 0.0, note: String::new() }).collect()
+/// The connection is there, but Apple does not answer: asked again this often, for this long.
+const ASK_AGAIN: Duration = Duration::from_secs(30);
+const GIVE_UP: Duration = Duration::from_secs(600);
+/// `Stage::note` while a stage waits for the internet connection.
+pub const NO_NET: &str = "waiting for the internet connection";
+
+impl Run<'_> {
+    /// `core`, and when it ends because the network went away, again as soon as that is back. The core keeps what it
+    /// finished. Without any connection this waits for as long as it takes: whoever left the PC alone wants it done.
+    fn core_patiently(&self, args: Vec<String>, stdin: Option<&str>, first: &'static str) -> Result<(), ()> {
+        let mut unanswered: Option<Instant> = None;
+        let mut furthest = 0;
+        loop {
+            if self.core(args.clone(), stdin, first).is_ok() {
+                return Ok(());
+            }
+            let code = self.last_error.lock().unwrap().as_ref().map(|e| e.0.clone());
+            if code.as_deref() != Some("fetch") || self.sh.stop.load(Ordering::SeqCst) {
+                return Err(());
+            }
+            // it got further than ever before: the time for giving up starts afresh
+            let (at, done) = self.sh.state.lock().unwrap().install.stages.iter().enumerate().find(|(_, s)| s.state == StageState::Active).map_or((0, 0), |(i, s)| (i, s.done));
+            if done > furthest {
+                (furthest, unanswered) = (done, None);
+            }
+            self.sh.log("warn", "the network does not answer; what is done is kept, and it goes on by itself");
+            self.sh.set(|s| s.install.stages[at].note = NO_NET.into());
+            let again = self.network_back(&mut unanswered);
+            self.sh.set(|s| s.install.stages[at].note.clear());
+            if !again {
+                return Err(());
+            }
+            *self.last_error.lock().unwrap() = None;
+            self.sh.log("info", "trying the network again");
+        }
+    }
+
+    /// Waits for the moment to try again. False: stopped, or there was a connection all the time and no answer.
+    fn network_back(&self, unanswered: &mut Option<Instant>) -> bool {
+        let real = |d: Duration| d.div_f64(self.sh.platform.time_scale().max(1.0));
+        let asked = Instant::now();
+        let mut away = false;
+        loop {
+            if self.sh.stop.load(Ordering::SeqCst) {
+                return false;
+            }
+            if self.sh.state.lock().unwrap().net.phase != NetPhase::Online {
+                away = true;
+                *unanswered = None;
+            } else if away {
+                return true;
+            } else if unanswered.get_or_insert(asked).elapsed() >= real(GIVE_UP) {
+                return false;
+            } else if asked.elapsed() >= real(ASK_AGAIN) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+}
+
+fn fresh_stages(from_drive: bool) -> Vec<Stage> {
+    let title = |s: &eta::Spec| if from_drive && s.id == "download" { "Copying macOS from the USB drive…" } else { s.title };
+    eta::STAGES.iter().map(|s| Stage { id: s.id, title: title(s), state: StageState::Pending, done: 0, total: 0, unit: String::new(), rate: None, secs: 0.0, left: 0.0, note: String::new() }).collect()
 }
 
 /// `disk` is Some for a new installation and None to carry on after a failure.
 fn install(sh: &Arc<Shared>, disk: Option<Disk>) {
     sh.stop.store(false, Ordering::SeqCst);
+    sh.core.begin();
     let resume = disk.is_none() && sh.target.lock().unwrap().is_some();
     let Some(disk) = disk.or_else(|| sh.state.lock().unwrap().install.disk.clone()) else { return };
     let (_, cpus, _) = sh.platform.machine();
     sh.set(|s| {
+        let from_drive = s.media.is_some();
         let i = &mut s.install;
         if resume {
             for st in i.stages.iter_mut().filter(|st| st.state == StageState::Failed) {
                 st.state = StageState::Pending;
             }
         } else {
-            i.stages = fresh_stages();
+            i.stages = fresh_stages(from_drive);
             i.elapsed = 0.0;
             i.fraction = 0.0;
         }
@@ -1030,8 +1256,9 @@ fn install_steps(run: &Run, disk: &Disk, resume: bool) -> Result<(), String> {
 
     // 2. the download starts now, while the account is still being typed
     let sha = sh.licence_sha.lock().unwrap().clone();
-    let fetch = vec!["fetch".to_string(), "--cache".into(), cache.clone(), "--accept-license".into(), "--license-sha256".into(), sha];
-    run.core(fetch, None, "download").map_err(|()| "download".to_string())?;
+    let mut fetch = vec!["fetch".to_string(), "--cache".into(), cache.clone(), "--accept-license".into(), "--license-sha256".into(), sha];
+    fetch.extend(media_args(sh));
+    run.core_patiently(fetch, None, "download").map_err(|()| "download".to_string())?;
     if stopped() {
         return Err("download".into());
     }
@@ -1041,7 +1268,7 @@ fn install_steps(run: &Run, disk: &Disk, resume: bool) -> Result<(), String> {
         let mut a = sh.account.lock().unwrap();
         if a.is_none() {
             sh.set(|s| s.install.waiting_for_account = true);
-            sh.log("info", "the download is done; waiting for the account details");
+            sh.log("info", "macOS is here; waiting for the account details");
         }
         while a.is_none() && !stopped() {
             a = sh.account_cv.wait_timeout(a, Duration::from_millis(500)).unwrap().0;
@@ -1091,7 +1318,7 @@ fn install_steps(run: &Run, disk: &Disk, resume: bool) -> Result<(), String> {
     if !account.keyboard.is_empty() {
         build.extend(["--keyboard".to_string(), account.keyboard.clone()]);
     }
-    run.core(build, Some(&account.password), "unpack").map_err(|()| {
+    run.core_patiently(build, Some(&account.password), "unpack").map_err(|()| {
         sh.state.lock().unwrap().install.stages.iter().find(|s| s.state == StageState::Active).map(|s| s.id.to_string()).unwrap_or_else(|| "build".into())
     })?;
     if stopped() {
@@ -1158,7 +1385,8 @@ fn teardown_ok(sh: &Arc<Shared>, target: &Target) -> Result<(), String> {
     let note = |t: &str| sh.log("info", t.to_string());
     let r = sh.platform.finish_target(target, true, &note);
     let entry = sh.platform.boot_entry();
-    sh.set(|s| s.install.boot_entry = entry);
+    let outcome = sh.platform.outcome();
+    sh.set(|s| { s.install.boot_entry = entry; s.install.outcome = outcome; });
     *sh.target.lock().unwrap() = None;
     r
 }
@@ -1225,6 +1453,7 @@ fn ticker(run: &Run, done: &AtomicBool) {
     let mut n = 0u32;
     let mut cooling = crate::cooling::Cooling::default();
     let mut no_speed_control = false;
+    let mut calm = eta::Calm::default();
     while !done.load(Ordering::SeqCst) {
         std::thread::sleep(Duration::from_millis(250));
         let dt = last.elapsed().as_secs_f64() * sh.platform.time_scale();
@@ -1285,6 +1514,16 @@ fn ticker(run: &Run, done: &AtomicBool) {
             for st in i.stages.iter_mut().filter(|st| st.state == StageState::Active) {
                 st.secs += dt;
             }
+            let copying = i.stages.iter().any(|st| st.id == "download" && st.title.starts_with("Copying"));
+            i.step_time = i.stages.iter().position(|st| st.state == StageState::Active).and_then(|k| {
+                let st = &i.stages[k];
+                match calm.see(k, now, st.done, st.total, st.id == "download") {
+                    eta::StepTime::Unknown => None,
+                    eta::StepTime::Left(words) => Some(format!("{} left in this step", words)),
+                    eta::StepTime::Waiting if copying => Some("Waiting for the USB drive. The time will show when it moves again.".into()),
+                    eta::StepTime::Waiting => Some("Waiting for the download. The time will show when it moves again.".into()),
+                }
+            });
             let (left, rough, fraction) = est.update(&mut i.stages, now);
             i.eta = Some(left);
             i.eta_rough = rough;
@@ -1303,4 +1542,22 @@ fn ticker(run: &Run, done: &AtomicBool) {
         let _ = sh.platform.set_speed(100);
     }
     sh.set(|s| s.install.cooling = crate::cooling::Cooling::default());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::most_likely_stops;
+
+    #[test]
+    fn low_power_and_12th_to_14th_generation_processors_get_the_warning() {
+        // Pentium N3710 (the reported one), Celeron N3350, N4020, N5105, an Atom Z3735F, the N100, i5-12400, i5-1340P
+        for m in [0x4c, 0x5c, 0x7a, 0x9c, 0x37, 0xbe, 0x97, 0xba] {
+            assert!(most_likely_stops((6, m)), "{m:#x}");
+        }
+        // the kernel's own list, and models nobody has told us about (11th generation, Broadwell-E)
+        for m in [0x3c, 0x8e, 0x9e, 0xa5, 0x8c, 0xa7, 0x4f] {
+            assert!(!most_likely_stops((6, m)), "{m:#x}");
+        }
+        assert!(!most_likely_stops((25, 0x4c)), "another family's model with the same number");
+    }
 }

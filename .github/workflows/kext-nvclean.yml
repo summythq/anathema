@@ -1,0 +1,57 @@
+name: NVClean and the Metal nub
+
+# Both build on Linux, against MacKernelSDK's headers and NVIDIA's open sources, fetched at pinned versions.
+# NVClean's build.sh runs its own host checks first. No NVIDIA firmware goes in (NVC_NO_FIRMWARE).
+on:
+  push:
+    branches: [main]
+    paths:
+      - "tools/m27/kext/NVClean/**"
+      - "tools/m27/kext/AnathemaMetalNub/**"
+      - "tools/m27/kext/AnathemaAccel/AnaScanout.h"
+      - "tools/m27/kext/AnathemaFB/AnaScanout.h"
+      - "crates/anathema-kc/**"
+      - ".github/workflows/kext-nvclean.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "tools/m27/kext/NVClean/**"
+      - "tools/m27/kext/AnathemaMetalNub/**"
+      - "tools/m27/kext/AnathemaAccel/AnaScanout.h"
+      - "tools/m27/kext/AnathemaFB/AnaScanout.h"
+      - "crates/anathema-kc/**"
+      - ".github/workflows/kext-nvclean.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nvclean-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: "1.99.1"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      # NVClean's makefiles call clang and llvm-link by their plain names
+      - name: LLVM
+        run: |
+          [ -x /usr/lib/llvm-18/bin/llvm-link ] || { sudo apt-get update && sudo apt-get install -y clang-18 llvm-18; }
+          echo /usr/lib/llvm-18/bin >>"$GITHUB_PATH"
+      - run: cargo build --locked --release -p anathema-kc --bin anathema-kextld
+      - name: NVClean
+        env:
+          NVC_WORK: ${{ runner.temp }}/nvw
+          NVC_NO_FIRMWARE: "1"
+          ANATHEMA_KEXTLD: ${{ github.workspace }}/target/release/anathema-kextld
+        run: bash tools/m27/kext/NVClean/build.sh
+      - name: AnathemaMetalNub
+        env:
+          SDK_HEADERS: ${{ runner.temp }}/nvw/MacKernelSDK/Headers
+          ANATHEMA_KEXTLD: ${{ github.workspace }}/target/release/anathema-kextld
+        run: bash tools/m27/kext/AnathemaMetalNub/build.sh "$RUNNER_TEMP/metalnub"

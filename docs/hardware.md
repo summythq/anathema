@@ -1,6 +1,44 @@
 # Hardware compatibility
 
-Use the [progress table](../PROGRESS.md#where-it-stands) for current results. These reports describe individual tests. Check the image, firmware settings and CPU count before comparing two machines.
+## What works, in short
+
+For the installer 0.1.2 (beta 1). Problems and what to try are in [troubleshooting](troubleshooting.md).
+
+- **Processor:** Intel from the 4th to the 10th generation works best. AMD Ryzen is experimental. 12th to 14th generation Intel and low-power Pentium, Celeron and Atom chips most likely stop while macOS starts.
+- **BIOS:** UEFI, Secure Boot off, Resize BAR off.
+- **Graphics:** not accelerated on most PCs. The drivers that draw with the graphics card are in development and not in this installer.
+- **Network:** use an Ethernet cable. Built-in Wi-Fi doesn't work yet. Realtek 2.5 Gbit Ethernet (RTL8125) doesn't work in 0.1.2.
+- **Laptops:** built-in keyboards and touchpads don't work yet.
+
+## Real PCs, December 20 to 23, 2026
+
+These are reports from testers, mostly not repeated by us. They used different builds, so a result holds for that build. "Desktop" means macOS 27.3 showed its desktop.
+
+| PC | Result | What didn't work, or what it took |
+| --- | --- | --- |
+| Gigabyte B550I board, AMD, beside Windows | Desktop | Resize BAR off. One screen (with two, the PC restarts while macOS starts). RTL8125B Ethernet only with a newer driver. |
+| B550 board, Ryzen 5 5500, RTX 3050 6GB | Booted | Safari froze when "Adaptive Dark Mode" was tried. |
+| A520 board, Ryzen 3 4100, Radeon 550 | Desktop | Resize BAR and Above 4G Decoding off. Ethernet, front audio and 1080p video worked. |
+| Intel i9-10900, RTX 2070 Super, beside Windows | Desktop, installed in 12 minutes | One screen. Disk images don't open. |
+| Intel i9-9900K, Gigabyte AORUS Pro Wifi, UHD 630 | Desktop | 0.1.1. Sound and wired network worked. |
+| Intel NUC8 | Desktop | With 0.1.0 the PC then started Anathema instead of the other system. |
+| Dell XPS 8700, beside Linux | Desktop | Installed with a candidate of 0.1.2. Needed a fix for a black screen after the start menu, which is in the released 0.1.2. The picture stays at 800 by 600. |
+| HP laptop from 2017, beside Windows | Desktop | 0.1.1. Built-in keyboard and touchpad dead, USB keyboard works. White wallpaper. |
+| ASUS Vivobook M513UA, Ryzen 5 5500U | Booted | No keyboard or touchpad. |
+| Lenovo ThinkPad T14s Gen 2 AMD, Ryzen 7 PRO 5850U | Desktop | Keyboard and trackpad dead. |
+| MacBook Pro 2019 (16 inch) | Booted from USB | Needs a changed loader for the T2 chip. It is on `main`, not in 0.1.2. |
+| HP 14 inch laptop, Core 3 100U (Raptor Lake) | Login window and desktop with local builds | Needs loader and driver changes that are not released. |
+| ASUS ROG Flow X13 | Start menu only | 19 of 19 starts went to Linux. macOS was not installed. |
+| Acer Nitro ANV15-51, i5-13400H | Stops when the loader hands over | |
+| Dell PC with a 12th generation Intel processor | Stops when the loader hands over | |
+| Lenovo Legion Pro 7, Ryzen 9 9955HX3D | Stops with a kernel panic | |
+| HP Pavilion x360 11-ab047TU, Pentium N3710 | Installs, then stops while macOS starts | |
+
+Some people reported that macOS stopped with Resize BAR on and started with it off.
+
+## Earlier tests and device notes
+
+The rest of this page is about developer builds made with the pipeline in `tools/m27`, not the installer. It was written before the installer was released. Check the [progress table](../PROGRESS.md#where-it-stands) for newer results.
 
 ## How status is judged
 

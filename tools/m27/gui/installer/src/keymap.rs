@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::sync::OnceLock;
 
 const DATA: &str = include_str!("../assets/keymaps/keymaps.txt");
+const ON_MACOS: &str = include_str!("../assets/keymaps/on-macos.txt");
 const DEAD: u32 = 0x110000;
 
 pub struct Layout {
@@ -54,6 +55,12 @@ pub fn layouts() -> &'static [Layout] {
 
 pub fn find(id: &str) -> Option<&'static Layout> {
     layouts().iter().find(|l| l.id == id)
+}
+
+/// Whether every character of `text` is on the same key in macOS, which starts with its own layout for this one.
+pub fn same_on_macos(layout: &str, text: &str) -> bool {
+    let same = ON_MACOS.lines().find_map(|l| l.split_once('\t').filter(|(id, _)| *id == layout)).map_or("", |(_, chars)| chars);
+    text.chars().all(|c| c == ' ' || same.contains(c))
 }
 
 /// A short tag for the layout, as printed on a status line ("US", "DE").
@@ -173,6 +180,21 @@ mod tests {
         assert_eq!(t.press(KEY_A, Mods { caps: true, shift: true, ..Mods::default() }).as_deref(), Some("q"));
         let mut us = Typist::new("us");
         assert_eq!(us.press(KEY_2, Mods { caps: true, ..Mods::default() }).as_deref(), Some("2"));
+    }
+
+    #[test]
+    fn a_password_is_compared_with_the_keys_of_macos() {
+        assert!(same_on_macos("us", "P@ss w0rd! ~`<>\\|"));
+        assert!(same_on_macos("de", "lazy Größe 123 a@b{}"));
+        assert!(!same_on_macos("de", "a<b"), "beside the left Shift here, left of 1 there");
+        assert!(!same_on_macos("de", "é"), "typed with a dead key");
+        assert!(same_on_macos("fr", "azerty 42 é") && same_on_macos("cz", "ěšč řžý"));
+        assert!(!same_on_macos("hu", "2026"), "0 is left of 1 on a Hungarian keyboard");
+        assert!(!same_on_macos("de:neo", "hallo"), "macOS has no such layout");
+        assert!(same_on_macos("xx", "") && !same_on_macos("xx", "a"));
+        for l in layouts() {
+            assert!(ON_MACOS.lines().any(|x| x.split('\t').next() == Some(l.id)), "{}", l.id);
+        }
     }
 
     #[test]

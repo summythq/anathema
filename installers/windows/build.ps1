@@ -3,7 +3,7 @@
   Builds the Anathema USB installer for Windows (x64) and zips it.
 
 .EXAMPLE
-  .\build.ps1 -Flash ..\..\target\release\anathema-flash.exe -Out dist -Version 0.1.0
+  .\build.ps1 -Flash ..\..\target\release\anathema-flash.exe -Out dist -Version 0.1.2
 
   The output folder gets Anathema-windows-x64-VERSION.zip, and the unpacked app in Anathema-windows-x64-VERSION\.
   This script never runs cargo: build anathema-flash.exe yourself and pass its path.
@@ -11,7 +11,7 @@
 param(
     [Parameter(Mandatory = $true)][string]$Flash,
     [Parameter(Mandatory = $true)][string]$Out,
-    [string]$Version = "0.1.0"
+    [string]$Version = "0.1.2"
 )
 
 $ErrorActionPreference = "Stop"
@@ -47,8 +47,9 @@ $license = Join-Path $here "..\..\LICENSE"
 if (-not (Test-Path -LiteralPath $license)) { throw "LICENSE not found at $license" }
 Copy-Item -LiteralPath $license -Destination (Join-Path $stage "LICENSE") -Force
 Copy-Item -LiteralPath (Join-Path $here "THIRD_PARTY.txt") -Destination (Join-Path $stage "THIRD_PARTY.txt") -Force
+Copy-Item -LiteralPath (Join-Path $here "..\..\THIRD_PARTY_CRATES.txt") -Destination (Join-Path $stage "THIRD_PARTY_CRATES.txt") -Force
 
-foreach ($f in @("Anathema.exe", "anathema-flash.exe", "LICENSE", "THIRD_PARTY.txt")) {
+foreach ($f in @("Anathema.exe", "anathema-flash.exe", "LICENSE", "THIRD_PARTY.txt", "THIRD_PARTY_CRATES.txt")) {
     if (-not (Test-Path -LiteralPath (Join-Path $stage $f))) { throw "missing from the package: $f" }
 }
 

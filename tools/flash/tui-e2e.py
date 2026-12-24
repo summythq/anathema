@@ -19,8 +19,8 @@ if pid != 0:
 if pid == 0:
     os.execve(exe, [exe, "tui", "--version", "0.0.1", "--base", work + "/rel", "--cache", work + "/cache"], env)
 
-def pump(screen, timeout=90):
-    """Waits until the TUI says it shows `screen` (debug trace), draining the terminal meanwhile."""
+def pump(*screens, timeout=90):
+    """Waits until the TUI says it shows one of `screens` (debug trace), draining the terminal meanwhile. Returns it."""
     end = time.time() + timeout
     tail = b""
     while time.time() < end:
@@ -31,11 +31,12 @@ def pump(screen, timeout=90):
             except OSError:
                 pass
         seen = open(trace).read().split() if os.path.exists(trace) else []
-        if screen in seen:
-            return
+        for screen in screens:
+            if screen in seen:
+                return screen
         if "failed" in seen:
             sys.exit(f"TUI e2e: the TUI failed; screens {seen}; tail {tail!r}")
-    sys.exit(f"TUI e2e: never reached {screen!r}")
+    sys.exit(f"TUI e2e: never reached {screens}")
 
 def send(s):
     os.write(fd, s.encode())
@@ -45,7 +46,10 @@ pump("welcome")
 send("\r")
 pump("pick")
 send("\r")
-pump("confirm")
+# a build with a macOS manifest asks about the copy first; Enter is no
+if pump("macos", "confirm") == "macos":
+    send("\r")
+    pump("confirm")
 for ch in "Test drive (file) FILE":
     send(ch)
 send("\r")

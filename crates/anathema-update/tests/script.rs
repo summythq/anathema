@@ -66,6 +66,20 @@ fn release_script_output_verifies_with_the_library() {
     // the embedded project key must not verify a test signature
     assert!(manifest::verify_signature(&mbytes, &sig, &anathema_update::embedded_key()).is_err());
 
+    // a loader for systems whose update helper may not know where the loader is (before 0.1.1) is refused: 0.2.0, the
+    // floor for every boot file, covers it
+    for extra in [&[][..], &["--min-from", "0.1.0"][..], &["--min-from", "0.1.1"][..]] {
+        let out = Command::new("bash").arg(&script).args(extra).arg("0.3.0").arg(p("o3")).arg(p("key.pem")).arg(format!("{}=esp:EFI/BOOT/BOOTX64.EFI:loader", p("BOOTX64.EFI").display())).output().unwrap();
+        if extra.is_empty() {
+            // left out: the script fills 0.2.0 in
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+            let m = manifest::parse(&std::fs::read(p("o3/manifest.json")).unwrap()).unwrap();
+            assert_eq!(m.min_from.as_deref(), Some("0.2.0"));
+        } else {
+            assert!(!out.status.success() && String::from_utf8_lossy(&out.stderr).contains("needs 0.2.0 or newer"), "{extra:?}");
+        }
+    }
+
     // bad input is refused
     let bad = Command::new("bash").arg(&script).arg("1.2").arg(p("o2")).arg(p("key.pem")).arg(format!("{}=esp:anathema/x", p("xkc.bin").display())).output().unwrap();
     assert!(!bad.status.success());

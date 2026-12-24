@@ -224,6 +224,11 @@ fn applies_like_apply_sh() {
     assert_eq!(v.as_dictionary().unwrap().get("MiniBuddyLaunch").unwrap().as_boolean(), Some(false));
     assert_eq!(v.as_dictionary().unwrap().get("autoLoginUserScreenLocked").unwrap().as_boolean(), Some(false));
     assert_eq!(fs::read(tree.join("private/etc/kcpassword")).unwrap(), b"kc");
+    // the login window has no screen saver; a session keeps macOS's own idle time, its saver is the only idle lock
+    let (v, _) = load(&tree.join("Library/Preferences/com.apple.screensaver.plist"));
+    assert_eq!(v.as_dictionary().unwrap().get("loginWindowIdleTime").unwrap().as_signed_integer(), Some(0));
+    assert!(!v.as_dictionary().unwrap().contains_key("idleTime"));
+    assert!(!tree.join("Users/alice/Library/Preferences/ByHost").exists());
     assert!(fs::read_to_string(tree.join("Library/LaunchDaemons/com.anathema.necp.plist")).unwrap().contains("net.necp.drop_management_level=0"));
     let da = Value::from_file(tree.join("Library/Preferences/SystemConfiguration/com.apple.DiskArbitration.diskarbitrationd.plist")).unwrap();
     assert_eq!(da.as_dictionary().unwrap().get("DADisableUnreadableNotification").unwrap().as_boolean(), Some(true));
@@ -261,6 +266,7 @@ fn applies_like_apply_sh() {
     assert_eq!(m["/usr/local/sbin/anathema-datavol"], (0, 0, 0o755));
     assert_eq!(m["/Library/LaunchDaemons/com.anathema.bootfix.plist"], (0, 0, 0o644));
     assert_eq!(m["/private/etc/kcpassword"], (0, 0, 0o600));
+    assert_eq!(m["/Library/Preferences/com.apple.screensaver.plist"], (0, 0, 0o644));
     assert_eq!(m["/System/Library/dyld/dyld_shared_cache_x86_64"], (0, 0, 0o755));
     assert!(m.contains_key("/System/Library/CoreServices/UAUPlugins.off/ScreenTimeUAU.bundle"));
     assert!(m.contains_key("/System/Library/CoreServices/UAUPlugins.off/ScreenTimeUAU.bundle/Contents/file"));

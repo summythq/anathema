@@ -4,15 +4,17 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches: [main]
+    branches: [main, "release/**"]
 
 permissions:
   contents: read
 
-# a new push to a pull request cancels its older run; runs on main always finish
+# Linux and Windows only, so a missing Mac never holds this up. Everything that needs a Mac is in mac.yml.
+# An older run of the same branch ends when a new one starts: nothing here is filtered by files, so the newer
+# run tests all the older one would have.
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always
@@ -37,36 +39,6 @@ jobs:
           if-no-files-found: error
           path: |
             target/x86_64-unknown-uefi/release/anathema-xboot.efi
-
-  swift:
-    name: Companion app and macOS installer (Swift)
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - run: swift --version
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
-        with:
-          toolchain: "1.99.1"
-      - run: cargo build --locked -p anathema-flash
-      - name: AnathemaKit and the installer, with the real helper and a fake drive
-        working-directory: installers/macos
-        env:
-          ANATHEMA_FLASH: ${{ github.workspace }}/target/debug/anathema-flash
-        run: swift test
-      - name: The packaged app carries its licences and flashes a test image to a file
-        working-directory: installers/macos
-        run: |
-          set -euo pipefail
-          OUT="$RUNNER_TEMP/app" ./make-app.sh --flash "$GITHUB_WORKSPACE/target/debug/anathema-flash"
-          info=$("$GITHUB_WORKSPACE/target/debug/anathema-flash" test-release --out "$RUNNER_TEMP/rel" --version 0.0.1 --mb 8)
-          key=$(python3 -c 'import sys,json;print(json.loads(sys.argv[1])["test_key"])' "$info")
-          want=$(python3 -c 'import sys,json;print(json.loads(sys.argv[1])["raw_sha256"])' "$info")
-          ANATHEMA_FLASH_AUTORUN=1 ANATHEMA_FLASH_TEST_KEY="$key" ANATHEMA_FLASH_FAKE_DISK="$RUNNER_TEMP/drive.img" \
-            ANATHEMA_FLASH_BASE="$RUNNER_TEMP/rel" ANATHEMA_FLASH_VERSION=0.0.1 "$RUNNER_TEMP/app/Anathema.app/Contents/MacOS/Anathema"
-          [ "$(shasum -a 256 "$RUNNER_TEMP/drive.img" | cut -d' ' -f1)" = "$want" ]
-      - name: Anathema.app
-        working-directory: apps/companion
-        run: swift test
 
   installer-linux:
     name: Linux installer (GTK4)
@@ -116,7 +88,7 @@ jobs:
           workspaces: tools/m27/gui
       - run: cargo test --locked --manifest-path tools/m27/gui/Cargo.toml
       - name: Scripts parse
-        run: python3 tools/m27/gui/test_e2e.py && python3 -m py_compile tools/m27/gui/e2e.py tools/m27/gui/image/mkefi.py tools/m27/gui/image/mkimage.py tools/m27/gui/image/board/firmware.py && python3 -c "import ast,sys; ast.parse(open('tools/m27/gui/anathema-installer-debug').read())"
+        run: python3 tools/m27/gui/test_e2e.py && python3 tools/m27/gui/image/test_mkimage.py && python3 -m py_compile tools/m27/gui/e2e.py tools/m27/gui/image/mkefi.py tools/m27/gui/image/mkimage.py tools/m27/gui/image/board/firmware.py && python3 -c "import ast,sys; ast.parse(open('tools/m27/gui/anathema-installer-debug').read())"
 
   m27aot:
     # m27aot is a workspace of its own (tools/m27/aot): the workspace jobs above never build or test it
@@ -154,7 +126,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -164,30 +136,6 @@ jobs:
           targets: x86_64-unknown-uefi
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - run: cargo test --locked -p anathema-bootlog
-      - name: Test PS/2 negotiation and HID reports
-        if: runner.os == 'Linux'
-        working-directory: tools/m27/kext/AnathemaPS2
-        run: clang++ -std=gnu++17 -Wall -Wextra -Werror test.cpp -o "$RUNNER_TEMP/ps2-test" && "$RUNNER_TEMP/ps2-test"
-      - name: Test AnathemaAMFI's trust cache reader and AMFI call 0x5f
-        if: runner.os == 'Linux'
-        env:
-          ANX_SANITIZE: "1"
-        run: bash tools/m27/kext/AnathemaAMFI/tests/run.sh
-      - name: Test the framebuffer driver's probe policy
-        if: runner.os == 'Linux'
-        working-directory: tools/m27/kext/AnathemaFB
-        run: clang++ -std=gnu++17 -Wall -Wextra -Werror test.cpp -o "$RUNNER_TEMP/fb-test" && "$RUNNER_TEMP/fb-test"
-      - name: The display pipe contract's two copies are the same (AnathemaFB is built from its folder alone)
-        if: runner.os == 'Linux'
-        run: cmp tools/m27/kext/AnathemaAccel/AnaScanout.h tools/m27/kext/AnathemaFB/AnaScanout.h
-      - name: Test the accelerator's Metal and display pipe policy
-        if: runner.os == 'Linux'
-        working-directory: tools/m27/kext/AnathemaAccel
-        run: clang++ -std=gnu++17 -Wall -Wextra -Werror test.cpp -o "$RUNNER_TEMP/accel-test" && "$RUNNER_TEMP/accel-test"
-      - name: Test the display pipe's busy marks
-        if: runner.os == 'Linux'
-        working-directory: tools/m27/kext/AnathemaFB
-        run: clang++ -std=gnu++17 -Wall -Wextra -Werror busymarks_test.cpp -o "$RUNNER_TEMP/busy-test" && "$RUNNER_TEMP/busy-test"
       - name: Updater (signed ESP updates)
         if: runner.os != 'Windows'
         run: cargo test --locked -p anathema-update
@@ -212,49 +160,6 @@ jobs:
           name: windows-bootlog
           if-no-files-found: error
           path: target/release/anathema-bootlog.exe
-      - name: Build Intel boot logger
-        if: runner.os == 'macOS'
-        run: |
-          rustup target add x86_64-apple-darwin
-          cargo build --release --locked -p anathema-bootlog --target x86_64-apple-darwin
-          codesign -s - -f target/x86_64-apple-darwin/release/anathema-bootlog
-          export WORK="$RUNNER_TEMP/bootlog-staging"
-          . tools/m27/r273/pipeline/config.sh
-          mkdir -p "$WORK/prebuilt" "$WORK/payload"
-          cp target/x86_64-apple-darwin/release/anathema-bootlog "$WORK/prebuilt/"
-          M27_BOOTLOG=1 stage_bootlog "$WORK/payload"
-          cmp "$WORK/prebuilt/anathema-bootlog" "$WORK/payload/anathema-bootlog"
-          plutil -lint "$WORK/payload/com.anathema.bootlog.plist"
-          M27_BOOTLOG=0 stage_bootlog "$WORK/payload"
-          test ! -e "$WORK/payload/anathema-bootlog"
-          test ! -e "$WORK/payload/com.anathema.bootlog.plist"
-      - name: Build the platform driver with disk enumeration support
-        if: runner.os == 'macOS'
-        run: bash tools/m27/kext/AnathemaACPIPlatform/build.sh
-      - name: Build the Intel Ethernet driver
-        if: runner.os == 'macOS'
-        run: bash tools/m27/kext/AnathemaGbE/build.sh
-      - name: Build the PS/2 driver
-        if: runner.os == 'macOS'
-        run: bash tools/m27/kext/AnathemaPS2/build.sh
-      - name: Build the framebuffer driver (Intel, stdvga, virtio-gpu)
-        if: runner.os == 'macOS'
-        run: bash tools/m27/kext/AnathemaFB/build.sh
-      - name: Build the accelerator (AnathemaGA, AGDC)
-        if: runner.os == 'macOS'
-        run: bash tools/m27/kext/AnathemaAccel/build.sh
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: runner.os == 'macOS'
-        with:
-          name: bootlog-acpi
-          path: tools/m27/kext/AnathemaACPIPlatform/AnathemaACPIPlatform.kext
-          if-no-files-found: error
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: runner.os == 'macOS'
-        with:
-          name: intel-bootlog
-          if-no-files-found: error
-          path: target/x86_64-apple-darwin/release/anathema-bootlog
       # the outside APFS checkers, built from pinned sources (GPL, used only to check our images, never shipped):
       # without them the apfsck and apfs-fuse tests would have nothing to check with
       - name: Build apfsck and apfs-fuse
@@ -295,7 +200,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -304,8 +209,19 @@ jobs:
           toolchain: "1.99.1"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       # signed sums, resumable download, the drive gate (system, internal and wrong drives refused), write and read back
-      - run: cargo test --locked -p anathema-flash
+      # the tests on real block devices run beside this, in flash-devices
+      - run: cargo test --locked -p anathema-flash --lib --bins --test drive_swap --test flash --test macos --test mac_device --test readback
       - run: cargo build --locked -p anathema-flash
+      # to try on a real PC before it is released
+      - name: Build a release binary to try
+        if: runner.os == 'Windows'
+        run: cargo build --locked --release -p anathema-flash
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: runner.os == 'Windows'
+        with:
+          name: flash-windows-test
+          if-no-files-found: error
+          path: target/release/anathema-flash.exe
       # the commands the three apps run, then the terminal app's auto mode, flashing a file with a throwaway test key
       - name: Flash a test image to a file (fetch, disks, write, TUI auto mode)
         run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} -I tools/flash/auto-e2e.py target/debug/anathema-flash
@@ -318,9 +234,31 @@ jobs:
           cargo build --locked --release -p anathema-flash
           ! strings target/release/anathema-flash | grep -q -e ANATHEMA_FLASH_FAKE_DISK -e ANATHEMA_FLASH_TEST_KEY
 
+  flash-devices:
+    name: USB flasher on block devices (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: "1.99.1"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      # windows_device.rs writes virtual disks, linux_device.rs loop devices (which takes root): a skip is a failure
+      - name: The writer on virtual disks
+        if: runner.os == 'Windows'
+        run: cargo test --locked -p anathema-flash --test windows_device
+        env:
+          ANATHEMA_DEVICE_TESTS: required
+      - name: The writer on loop devices
+        if: runner.os == 'Linux'
+        run: CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER='sudo -E' ANATHEMA_DEVICE_TESTS=required cargo test --locked -p anathema-flash --test linux_device
+
   installer-windows:
     name: Windows app (WinUI 3)
-    needs: flash
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -338,6 +276,18 @@ jobs:
       - name: Build the app
         shell: pwsh
         run: installers/windows/build.ps1 -Flash "$PWD\target\debug\anathema-flash.exe" -Out "$PWD\out" -Version 0.0.0
+      - name: Pictures of the error screens
+        shell: pwsh
+        run: |
+          cargo build --locked -p anathema-flash --example fake_errors
+          $app = (Get-ChildItem -Directory out/Anathema-windows-* | Select-Object -First 1).FullName
+          installers/windows/screenshots.ps1 -App "$app/Anathema.exe" -Fake "$PWD/target/debug/examples/fake_errors.exe" -Out "$PWD/shots"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: windows-error-screens
+          if-no-files-found: ignore
+          path: shots
       - name: The app flashes a test image to a file (auto mode)
         shell: bash
         run: |
@@ -356,54 +306,14 @@ jobs:
           echo "got $got want $want"
           [ "$got" = "$want" ] || { echo "::error::the written file is not the image"; exit 1; }
 
-  beta1-logger:
-    name: Beta1 diagnostic image
-    needs: [uefi, test]
-    runs-on: ubuntu-latest
+  kext-tests:
+    # every host test of our kexts, with the address and undefined behaviour sanitizers. They need no kernel
+    # headers. That the kexts compile and link is checked on a Mac (mac.yml).
+    name: Kext host tests
+    runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          ref: 8b13168b541ddfb2ff9c352060b411e0fc1ab288
-          path: beta1-source
-          persist-credentials: false
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
-        with:
-          toolchain: "1.99.1"
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
-        with:
-          workspaces: beta1-source
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          name: intel-bootlog
-          path: addon/assets
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          name: bootlog-acpi
-          path: addon/assets/AnathemaACPIPlatform.kext
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          name: uefi-loader
-          path: loader
-      - run: |
-          git -C beta1-source apply "$PWD/tools/m27/r273/beta1/core.patch"
-          cp tools/m27/r273/beta1/bootlog.rs beta1-source/crates/anathema-core/src/
-          cargo build --locked -p anathema-bootlog
-          cargo build --locked --release --manifest-path beta1-source/Cargo.toml -p anathema-core
-          cp beta1-source/target/release/anathema-core addon/
-          cp loader/anathema-xboot.efi addon/assets/BOOTX64.EFI
-          cp tools/m27/r273/pipeline/guest/com.anathema.bootlog.plist addon/assets/
-          test -s addon/assets/AnathemaACPIPlatform.kext/Contents/MacOS/AnathemaACPIPlatform
-          mkdir -p beta1-source/crates/anathema-core/tests
-          cp tools/m27/r273/beta1/logger_stage.rs beta1-source/crates/anathema-core/tests/
-          TEST_ASSETS="$PWD/addon/assets" cargo test --locked --release --manifest-path beta1-source/Cargo.toml -p anathema-core --test logger_stage
-          python3 -B tools/m27/r273/beta1/test_image.py addon/anathema-core target/debug/anathema-bootlog
-          tar -C addon -cf bootlog-beta1.tar anathema-core assets
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: beta1-addon
-          path: bootlog-beta1.tar
-          if-no-files-found: error
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: tools/ci/kext-host-tests.sh
 
   scripts:
     name: Script syntax
@@ -429,6 +339,10 @@ jobs:
         run: bash tools/m27/r273/pipeline/test-kdk.sh
       - name: Boot log comparison
         run: python3 -B tools/test_boot_compare.py
+      - name: Which parts the Mac workflow runs
+        run: tools/ci/test-changes.sh
+      - name: Startup partition check
+        run: tools/m27/r273/usb/test-esp-check.sh
       - name: Boot logger utility selection
         run: python3 -B tools/m27/r273/pipeline/test_bootlog_tools.py
       - name: python scripts
