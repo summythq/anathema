@@ -115,14 +115,13 @@ A frame has 6.9 ms. Expect uneven ones in this first version:
 - The vertical blank is the card's own since `cc6a23a24767`, with a timer in reserve ([VBLANK.md](VBLANK.md)). `nvc_vbl=0` brings back the accelerator's timer, which drifts against the screen: the boot to compare with.
 - After a flip `scanpipe.cpp` waits in steps of a millisecond, for up to 100 ms.
 - With `nvc_pipecopy=0` the processor copies each frame, 8.3 MB, over PCIe. With `xpat-wc` that should take a few milliseconds (15 in QEMU), without it about 200: five frames a second.
-- One copy by the card that takes longer than 200 ms turns the card's copying off until the next start: it shares the card with WindowServer's own drawing. The processor copies from then on, and the log says so.
+- One copy by the card that takes longer than 200 ms pauses the card's copying until that copy is done; the processor copies meanwhile, and the last picture is shown once more afterwards. An error of the card still ends it until the next start.
 
 `nvc_60hz=1` in the boot line lights the same picture at 60 Hz: the comparison to make if 144 Hz looks uneven. It works for every line here.
 
 ## 26C5056a or 26C62?
 
-26C5056a can do it: what is needed there is known byte for byte, checked before it is changed, and can be taken back. 26C62 would not be safer by itself: its shared cache is another file, so the two places, the checksums and all the tests
-here would have to be done again, and `cachefix` and the installer refuse it as they are. It is worth the move only for other reasons, such as following what Anathema's main branch supports.
+The package knows both, each with its own places and checksums, and refuses every other build: [26C62.md](26C62.md). On the card only 26C5056a has run.
 
 ## Writing to video memory: `\anathema\xpat-wc`
 

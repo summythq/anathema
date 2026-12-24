@@ -22,10 +22,10 @@ frame time and could not overlap with anything. *Now:* interface 1.4. The layer 
 frame until the marks set before it are gone, woken by the last of them, 100 ms at most. After 100 ms the frame is shown as it is, and once more when its drawing is done, unless a newer one came. `nvc_pipehold=0`: as before.
 
 **2. The frame's copy waited in the graphics engine's queue.** *From the code; it fits the single copies of 17 and 59 ms.* The copy engine used is the one that shares its queue (runlist) with the graphics, so a copy starts only when the card gets to it
-between other programs' drawing. The chip has copy engines with a queue of their own. *Now:* `nvc_pipequeue=1` uses the first of those. Off, because it has not run on a card. When there is none or it is refused, all stays as before.
+between other programs' drawing. The chip has copy engines with a queue of their own. *Now:* `nvc_pipequeue=1` uses the first of those. Off: on the card it ran once, for 8 seconds, 77.3 frames a second against 75.7. When there is none or it is refused, all stays as before.
 
 **3. The card's clocks stay low between short frames.** *A guess that fits the copy times.* A desktop gives the card a few milliseconds of work and then a pause. *Now:* `nvc_boost=1` or `2` asks RM for higher clocks while pictures come
-(`NV2080_CTRL_CMD_PERF_BOOST`, three seconds, asked again each second). Off, because it has not run on a card and costs power and noise. The test counts the performance levels it sees either way.
+(`NV2080_CTRL_CMD_PERF_BOOST`, three seconds, asked again each second). Off: it gave nothing on the card (75.8 and 73.1 against 75.7) and costs power and noise. The test counts the performance levels it sees either way.
 
 **4. One missing signal of the vertical blank left a hole of 25 ms.** *Measured on the card once in 70 s, and reproduced in `tools/blankcheck.cpp`.* The timer now fills in a single missing blank after a frame and a half, and the card keeps its
 place. If it stays silent for 25 ms the timer takes over, as before.

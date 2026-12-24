@@ -37,7 +37,7 @@ The kernel collection is the one that already runs, plus this one kext (`NVC_EXT
     sudo sh /Volumes/SMOKE/metal/i undo       take it back (also: sudo sh /private/var/db/anathema-metal/i undo)
     sudo sh /Volumes/SMOKE/metal/i check      are all files there, and the right ones?
 
-It refuses another macOS than 26C5056a and any file with a wrong SHA-256, keeps what was there in `/private/var/db/anathema-metal/old`, and undoes everything if one step fails. Ten files:
+It refuses another macOS than 26C5056a and 26C62 and any file with a wrong SHA-256, keeps what was there in `/private/var/db/anathema-metal/old`, and undoes everything if one step fails. Ten files:
 
 - `/Library/Anathema/Vulkan/`: the Vulkan loader, NVK, licences
 - `/usr/local/share/vulkan/icd.d/anathema_nvk_icd.x86_64.json`
