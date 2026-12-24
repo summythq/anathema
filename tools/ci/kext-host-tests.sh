@@ -24,6 +24,7 @@ one AnathemaFB test.cpp
 one AnathemaFB busymarks_test.cpp
 one AnathemaAccel test.cpp
 one AnathemaAMDGPIO test.cpp
+one AnathemaCPPC test.cpp
 one AnathemaI2CHID test.cpp -Wno-missing-field-initializers
 one AnathemaPlatform test.cpp
 one AnathemaUSBConsole test.cpp

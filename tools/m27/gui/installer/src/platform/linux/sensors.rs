@@ -19,6 +19,30 @@ fn entries(dir: &str) -> Vec<std::path::PathBuf> {
     v
 }
 
+/// Whether a graphics card's memory window is larger than the 256 MiB a card gets without Resize BAR (also called
+/// Smart Access Memory). The installer loads no graphics driver, so the sizes under `devices`
+/// (/sys/bus/pci/devices) are the ones the PC's firmware set. Intel graphics built into the processor is left out:
+/// its window has a setting of its own.
+pub fn resize_bar_on(devices: &Path) -> bool {
+    let hex = |s: &str| u64::from_str_radix(s.trim_start_matches("0x"), 16).ok();
+    fs::read_dir(devices).into_iter().flatten().flatten().any(|d| {
+        let file = |f: &str| rd(d.path().join(f)).unwrap_or_default();
+        let vendor = file("vendor");
+        let built_in = vendor == "0x8086" && d.file_name().to_string_lossy().starts_with("0000:00:");
+        file("class").starts_with("0x03") && matches!(vendor.as_str(), "0x10de" | "0x1002" | "0x8086") && !built_in
+            // the six memory windows of a PCI device: start, end and flags (0x200: memory)
+            && file("resource").lines().take(6).any(|l| {
+                let v: Vec<u64> = l.split_whitespace().filter_map(hex).collect();
+                matches!(v[..], [start, end, flags] if flags & 0x200 != 0 && end > start && end - start + 1 > 256 << 20)
+            })
+    })
+}
+
+/// The kinds of case the PC's own description (SMBIOS) gives to laptops, tablets and the like.
+pub fn laptop_chassis(kind: &str) -> bool {
+    matches!(kind.trim().parse::<u32>(), Ok(8 | 9 | 10 | 11 | 14 | 30 | 31 | 32))
+}
+
 pub fn read(test_file: Option<&Path>) -> Sensors {
     let mut s = Sensors::default();
     // hwmon carries the processor's own sensors (coretemp, k10temp), the board's, the drives' and, mirrored by the
@@ -102,4 +126,39 @@ pub fn set_speed(percent: u8) -> bool {
         any |= fs::write(p.join("scaling_max_freq"), want.to_string()).is_ok();
     }
     any
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resize_bar_is_seen_by_the_size_of_the_graphics_cards_memory_window() {
+        let dir = std::env::temp_dir().join(format!("anathema-rebar-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let device = |name: &str, class: &str, vendor: &str, resource: &str| {
+            let d = dir.join(name);
+            std::fs::create_dir_all(&d).unwrap();
+            for (f, v) in [("class", class), ("vendor", vendor), ("resource", resource)] {
+                std::fs::write(d.join(f), format!("{v}\n")).unwrap();
+            }
+        };
+        let small = "0x00000000f6000000 0x00000000f6ffffff 0x0000000000040200\n0x00000000e0000000 0x00000000efffffff 0x000000000014220c";
+        let large = "0x00000000f6000000 0x00000000f6ffffff 0x0000000000040200\n0x0000006000000000 0x00000061ffffffff 0x000000000014220c";
+        assert!(!resize_bar_on(&dir), "no devices");
+        device("0000:01:00.0", "0x030000", "0x10de", small);
+        // Intel's built-in graphics, and a large window of something that is no graphics card
+        device("0000:00:02.0", "0x030000", "0x8086", large);
+        device("0000:02:00.0", "0x020000", "0x10de", large);
+        assert!(!resize_bar_on(&dir));
+        device("0000:03:00.0", "0x038000", "0x1002", large);
+        assert!(resize_bar_on(&dir));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn laptops_are_told_by_the_case() {
+        assert!(["9", "10\n", "31"].iter().all(|k| laptop_chassis(k)));
+        assert!(!["3", "7", "", "x"].iter().any(|k| laptop_chassis(k)));
+    }
 }

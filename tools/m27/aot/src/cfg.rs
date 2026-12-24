@@ -1041,6 +1041,16 @@ impl Program {
                 };
                 set(r, rd, v)
             }
+            Insn::Bl { off } if calls.helpers.contains(&a) => {
+                // its instructions run in the caller's registers, copies too: with -Oz `mov x16, x26`, which puts a parked
+                // table base back, is in an outlined function
+                let mut x = (a as i64 + off) as u64;
+                while let Some((_, i)) = self.insns.get(&x).filter(|(_, i)| !matches!(i, Insn::Ret { .. })) {
+                    self.transfer(m, x, i, r, calls);
+                    x += 4;
+                }
+                r[30] = V::Unk;
+            }
             Insn::Bl { .. } => match calls.clobbers.get(&a) {
                 Some(&mask) => {
                     for k in 0..31 {
@@ -1132,6 +1142,14 @@ impl Program {
             }
         }
         false
+    }
+
+    /// The `br`s that dispatch through a jump table whose cases were not found: running one stops the program ("not a known
+    /// function start").
+    pub fn unresolved_tables(&self) -> Vec<u64> {
+        let mut v: Vec<u64> = self.insns.iter().filter(|(a, (_, i))| matches!(i, Insn::Br { .. }) && !self.resolved.contains_key(a) && self.table_dispatch(**a)).map(|(&a, _)| a).collect();
+        v.sort();
+        v
     }
 
     /// True if the `br` at `a` dispatches through a jump table.
@@ -1640,6 +1658,7 @@ impl Program {
             };
             if ok {
                 c.clobbers.insert(a, mask);
+                c.helpers.insert(a);
                 continue;
             }
             // any other callee keeps x19..x28, but for a fragment of the machine outliner, which may set one for its caller
@@ -1766,12 +1785,14 @@ fn defs_of(a: u64, ins: &Insn, calls: &Calls, out: &mut Vec<u8>) {
 
 /// What resolve_indirect knows about the image's direct calls to its own functions, by call address. `clobbers`: the
 /// registers a short callee that only falls through to its `ret` may write (LLVM's outlined helpers, which the caller
-/// counts on to keep the rest: Chiri keeps a table target in x12 across `bl OUTLINED_FUNCTION`). `noret`: calls to
+/// counts on to keep the rest: Chiri keeps a table target in x12 across `bl OUTLINED_FUNCTION`). `helpers`: the calls to
+/// such a callee, whose instructions the scan can go through in the caller's place. `noret`: calls to
 /// a function no path of which returns (a Rust panic wrapper: the next instruction is only reached by jumps; neohtop
 /// has one between a table base and its loop).
 #[derive(Default)]
 struct Calls {
     clobbers: HashMap<u64, u32>,
+    helpers: std::collections::HashSet<u64>,
     noret: std::collections::HashSet<u64>,
 }
 
@@ -2391,6 +2412,33 @@ pub(crate) mod tests {
             Some(Resolved::Table(t)) => assert_eq!(t, &vec![CODE + 40, CODE + 56]),
             other => panic!("br x9 not resolved: {:?}", other.is_some()),
         }
+    }
+
+    #[test]
+    fn table_base_put_back_by_an_outlined_helper() {
+        // A random program (-Oz): as in table_base_parked_in_another_register_round_the_loop, but the copy that puts the base back is in an outlined function.
+        //   0..8: as there  9: bl 12  10: cbnz x0, 2  11: ret      12: mov x27, x21  13: ret
+        let code = [
+            0x9000_003b, 0x9104_037b, 0x9240_0108, 0x1000_0089, 0x3868_6b6a, 0x8b0a_0929, 0xd61f_0120, 0xaa1b_03f5, 0xf940_03fb, 0x9400_0003, cbnz_x0(-8), RET,
+            0xaa15_03fb, RET,
+        ];
+        let p = with_table(&code, &[CODE, CODE + 48], &[0, 4, 1]);
+        assert!(p.unresolved_tables().is_empty());
+        match p.resolved.get(&(CODE + 24)) {
+            Some(Resolved::Table(t)) => assert_eq!(t, &vec![CODE + 28, CODE + 44]),
+            other => panic!("br x9 not resolved: {:?}", other.is_some()),
+        }
+    }
+
+    #[test]
+    fn a_table_that_is_not_followed_is_reported() {
+        // As above, but the base comes back from memory: nobody knows the cases.   12: ldr x27, [sp]
+        let code = [
+            0x9000_003b, 0x9104_037b, 0x9240_0108, 0x1000_0089, 0x3868_6b6a, 0x8b0a_0929, 0xd61f_0120, 0xaa1b_03f5, 0xf940_03fb, 0x9400_0003, cbnz_x0(-8), RET,
+            0xf940_03fb, RET,
+        ];
+        let p = with_table(&code, &[CODE, CODE + 48], &[0, 4, 1]);
+        assert_eq!(p.unresolved_tables(), vec![CODE + 24]);
     }
 
     #[test]

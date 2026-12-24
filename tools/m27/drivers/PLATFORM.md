@@ -54,9 +54,27 @@ work, not x86 AMD fixes.
 
 ### Power management
 
-27.3 has no `AppleIntelCPUPowerManagement`, and XCPM is patched out on AMD, so there is no frequency or
-idle-state control: the processor runs at the firmware's settings and boost. Fine on desktops. On an AMD laptop
-expect high idle power and heat. A proper fix is our own P-state / CPPC driver, not started.
+27.3 has no `AppleIntelCPUPowerManagement`, and XCPM is patched out on AMD. Measured on one laptop (Ryzen AI 7 350,
+package and core energy, APERF and MPERF, 26C62, on mains, screen on the firmware's framebuffer):
+
+- Idle needs no driver there. With the kernel's plain `hlt` the cores together take 0.05 W and the package
+  5.5 W. Entering the firmware's C3 (`_CST`, a read of I/O port 0x415) on every idle saves 1 W more but wakes 0.45 ms
+  late. Choosing it by the next timer or by the last idle times, one simple rule each, saved nothing.
+- Clock: at full load the processor boosts on its own. After a pause it stays at its base clock for 0.4 to 0.7 s.
+
+`AnathemaCPPC` turns on the hardware P-states (CPPC, CPUID `8000_0008` EBX bit 27) with the firmware's own limits and
+energy preference 0x80. Boot-arg `anxcppc=0` leaves them off. The same build, one boot each, three repeats:
+
+| | `anxcppc=0` | CPPC on |
+|---|---|---|
+| Fixed work after a 50 ms pause, Zen 5 / Zen 5c core | 2.48 / 3.54 ms | 1.77 / 2.72 ms |
+| Until the clock is up under steady load | 416 / 662 ms | 235 / 363 ms |
+| Four threads, 30 short jobs per second each | 5.96 W | 6.70 W |
+| Idle | 5.50 W | 5.58 W |
+| One thread, all 16 threads | 21.0 W, 27.3 W | 21.3 W, 27.2 W, same speed |
+
+So it makes the machine quicker, not cooler. Not tried: on battery, other processors, and S3 (it writes the registers
+again on wake).
 
 ### Open
 
@@ -205,7 +223,7 @@ the firmware's PEP `_DSM` and every device in D3.
 
 Keyboard and touchpad (`AnathemaPS2`, `AnathemaI2CHID`, `AnathemaAMDGPIO`) are in by default where step 70 builds kexts
 from source; `M27_INPUT=0` leaves them out. `M27_LAPTOP=1` with `70-stick.sh` or `70-stick-portable.sh` adds
-`AnathemaPlatform` and `anacpi_events=1`. Off by default.
+`AnathemaPlatform`, `AnathemaCPPC` and `anacpi_events=1`. Off by default.
 
 Host tests:
 
@@ -213,6 +231,7 @@ Host tests:
     cd tools/m27/kext/AnathemaPlatform && clang++ -std=gnu++17 -o /tmp/t test.cpp && /tmp/t
     cd tools/m27/kext/AnathemaI2CHID   && clang++ -std=gnu++17 -o /tmp/t test.cpp && /tmp/t
     cd tools/m27/kext/AnathemaAMDGPIO  && clang++ -std=gnu++17 -o /tmp/t test.cpp && /tmp/t
+    cd tools/m27/kext/AnathemaCPPC     && clang++ -std=gnu++17 -o /tmp/t test.cpp && /tmp/t
     ANATHEMA_KERNEL=<KDK>/System/Library/Kernels/kernel cargo test -p anathema-xboot
 
 For QEMU, Anthem's fork has models of all of it but the embedded controller (`acpi-battery`, `acpi-ac-adapter`,

@@ -674,8 +674,8 @@ pub fn headless(t: &mut Tree, adbd: Option<(&Path, &[String])>) -> Result<()> {
     Ok(())
 }
 
-/// The part of [`system_fixes`] that has to be done on the running system. launchd runs it at boot and again
-/// whenever loginwindow's preferences change. Every part checks first and does nothing when it is already done.
+/// The part of [`system_fixes`] that has to be done on the running system. launchd runs it at boot, again
+/// whenever loginwindow's preferences change, and every five minutes. Every part checks first and does nothing when it is already done.
 pub const BOOTFIX_SH: &str = include_str!("../../../tools/m27/r273/pipeline/guest/anathema-bootfix.sh");
 
 /// Mounts the Data stand-in volume, from [`FEATUREFLAGS`] before any daemon starts and from [`BOOTFIX_SH`] if that failed.
@@ -1529,6 +1529,7 @@ mod tests {
         assert!(matches!(pl("Library/Preferences/com.apple.loginwindow.plist").get("autoLoginUserScreenLocked"), Some(Value::Bool(false))));
         let w = pl("Library/LaunchDaemons/com.anathema.bootfix.plist");
         assert!(matches!(w.get("RunAtLoad"), Some(Value::Bool(true))));
+        assert!(w.get("StartInterval").is_some(), "WebKit's switch follows a driver that gives up after the login");
         let Some(Value::Array(wp)) = w.get("WatchPaths") else { panic!("no WatchPaths") };
         assert!(matches!(&wp[0], Value::Str(s) if s == "/Library/Preferences/com.apple.loginwindow.plist"));
         let sh = fs::read_to_string(r.join("usr/local/sbin/anathema-bootfix")).unwrap();

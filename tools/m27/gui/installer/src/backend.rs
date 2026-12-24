@@ -293,6 +293,7 @@ fn run(sh: &Arc<Shared>, cmd: Cmd) {
             let disks = sh.platform.disks();
             sh.set(|s| {
                 s.disks = disks;
+                s.boot_changed = Some(r.is_ok() || s.boot_changed == Some(true));
                 s.boot_move = r.map(BootMove::Done).unwrap_or_else(BootMove::Failed);
             });
         }),
@@ -830,6 +831,8 @@ fn hw_check(sh: &Arc<Shared>) {
     sh.log("info", format!("hardware check: {} items, {} known limitations", items.len(), limits.len()));
     sh.set(|s| {
         s.hw.running = false;
+        s.hw.resize_bar = sh.platform.resize_bar_on();
+        s.hw.laptop = sh.platform.laptop();
         s.hw.done = error.is_none();
         s.hw.items = items;
         s.hw.limitations = limits;

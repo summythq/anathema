@@ -1303,6 +1303,161 @@ fn a_copy_of_the_chosen_drive_is_pointed_out() {
     assert!(copy_note(&all, &all[0]).unwrap().contains("D1A7C4") && copy_note(&all, &all[1]).unwrap().contains("512345") && copy_note(&all, &all[2]).is_none());
 }
 
+/// "beta 1" alone does not say which build somebody has: the version is shown with it, in the corner and on the
+/// last page (both are made from these words).
+#[test]
+fn the_version_is_shown_with_the_name_of_the_release() {
+    let st = stage("speed=900");
+    let v = st.app.backend.state(|s| s.versions.clone());
+    let wanted = format!("beta 1, version {}", env!("CARGO_PKG_VERSION"));
+    assert_eq!(v.version_words(), wanted);
+    assert!(v.plain_line().starts_with(&format!("Anathema {wanted}, macOS ")), "{}", v.plain_line());
+}
+
+/// "Shut down" after changing which system starts first must not say that nothing was changed.
+#[test]
+fn shutting_down_after_changing_what_starts_first_does_not_say_nothing_changed() {
+    let mut st = stage("speed=900,other");
+    st.wait("the network", |s| s.net.ready()).unwrap();
+    st.app.backend.send(Cmd::Disks);
+    st.wait("the disks", |s| s.disks_loaded).unwrap();
+    assert_eq!(st.app.power_question(), "Nothing on this PC has been changed.");
+    let d = st.app.backend.state(|s| s.disks[0].clone());
+    st.app.backend.send(Cmd::BootMove(d, Some(Start::MacOs)));
+    st.wait("the change", |s| matches!(s.boot_move, BootMove::Done(_))).unwrap();
+    let said = st.app.power_question();
+    assert!(said.starts_with("Your change to which system starts first is kept."), "{said}");
+}
+
+/// Two drives of one model: the list and the sentence before the installation say which is which.
+#[test]
+fn two_drives_of_one_model_are_told_apart_by_their_serial_numbers() {
+    let mut st = stage("speed=900,other,twins");
+    to_disk_screen(&mut st);
+    for label in ["500 GB Samsung drive (serial ending 512345)", "500 GB Samsung drive (serial ending 777777)"] {
+        assert!(st.widget(label).is_some(), "{label}");
+    }
+    assert!(st.click("500 GB Samsung drive (serial ending 512345)"));
+    st.settle();
+    st.wait("the look for other systems", |s| !matches!(s.other, OtherSystem::Looking)).unwrap();
+    let named = st.app.backend.state(|s| match &s.other {
+        OtherSystem::Named { name, .. } => name.clone(),
+        o => panic!("{o:?}"),
+    });
+    assert_eq!(named, "Ubuntu on 500 GB Samsung drive (serial ending 777777)");
+    // a drive that nothing could be mixed up with keeps its short name
+    let all = st.app.backend.state(|s| s.disks.clone());
+    let hdd = all.iter().find(|d| d.id == "sdb").unwrap();
+    assert_eq!(drive_name(&all, hdd), hdd.friendly());
+    // six characters that are the same on both are not enough
+    let mut twins = vec![all[0].clone(), all[1].clone()];
+    twins[0].serial = "AAAA1512345".into();
+    twins[1].serial = "AAAA2512345".into();
+    assert_eq!(serial_end(&twins, &twins[0]), "1512345");
+}
+
+/// The smallest screen: the two answers of the erase question, and of the one beside another system, are on it.
+#[test]
+fn at_640_by_480_the_answers_of_the_erase_question_are_on_the_screen() {
+    for (scenario, label) in [("speed=900,newcpu", "Erase and install"), ("speed=900,room,newcpu", "Install next to it")] {
+        let mut st = Stage::new(scenario, 640, 480).expect("scenario");
+        st.app.backend.send(Cmd::NetAuto);
+        st.settle();
+        st.wait("the network", |s| s.net.ready()).unwrap();
+        st.wait("the hardware check", |s| s.hw.done).unwrap();
+        st.wait("the licence", |s| matches!(s.licence, Licence::Ready { .. })).unwrap();
+        st.app.agreed_sha256 = st.app.backend.state(|s| match &s.licence {
+            Licence::Ready { sha256, .. } => Some(sha256.clone()),
+            _ => None,
+        });
+        st.app.go(Screen::Disk);
+        st.app.backend.send(Cmd::Disks);
+        st.wait("the disks", |s| s.disks_loaded).unwrap();
+        let d = st.app.backend.state(|s| s.disks[0].clone());
+        assert!(st.click("500 GB Samsung drive") || st.widget("500 GB Samsung drive").is_some());
+        assert_eq!(st.app.chosen_disk().map(|c| c.id), Some(d.id));
+        assert!(st.click("Install…"), "{scenario}");
+        st.settle();
+        for answer in ["Cancel", label] {
+            let w = st.widget(answer).unwrap_or_else(|| panic!("{scenario}: {answer} is not there"));
+            assert!(w.x >= 0.0 && w.y >= 0.0 && w.x + w.w <= 640.0 && w.y + w.h <= 480.0, "{scenario}: {answer} at {},{} {}x{}", w.x, w.y, w.w, w.h);
+        }
+    }
+}
+
+/// The same for "Change which system starts first", the longest of the questions.
+#[test]
+fn at_640_by_480_change_which_system_starts_first_keeps_its_answers_on_the_screen() {
+    let mut st = Stage::new("speed=900,other", 640, 480).expect("scenario");
+    st.app.backend.send(Cmd::NetAuto);
+    st.settle();
+    st.app.go(Screen::Disk);
+    st.app.backend.send(Cmd::Disks);
+    st.wait("the disks", |s| s.disks_loaded).unwrap();
+    let d = st.app.backend.state(|s| s.disks[0].clone());
+    st.app.backend.send(Cmd::BootPlan(d.clone()));
+    st.wait("the plan", |s| matches!(s.boot_move, BootMove::Plan(_))).unwrap();
+    st.app.dialog = Dialog::PutFirst(Box::new(d));
+    st.settle();
+    for answer in ["Cancel", "Change"] {
+        let w = st.widget(answer).unwrap_or_else(|| panic!("{answer} is not there"));
+        assert!(w.y >= 0.0 && w.y + w.h <= 480.0, "{answer} at {} {}", w.y, w.h);
+    }
+}
+
+/// The words of the notices on "Check this PC" and on the last page.
+fn said_before_and_after(scenario: &str) -> (String, String) {
+    let mut st = tall_stage(scenario);
+    st.wait("the network", |s| s.net.ready()).unwrap();
+    assert!(st.click("Begin"));
+    st.wait("the hardware check", |s| s.hw.done).unwrap();
+    st.settle();
+    assert_eq!(st.app.screen, Screen::ThisPc);
+    let words = |st: &Stage| st.app.last_widgets.iter().filter(|w| w.kind == "status").map(|w| w.label.clone()).collect::<Vec<_>>().join("\n");
+    let before = words(&st);
+    st.app.go(Screen::Done);
+    st.settle();
+    (before, words(&st))
+}
+
+/// Resize BAR: the loader shrinks the window now, but no real PC has shown that yet. The check page speaks of it only
+/// where it is seen to be on, and the last page names it first to everyone.
+#[test]
+fn resize_bar_is_a_note_where_seen_on_and_the_first_thing_to_try_on_the_last_page() {
+    for (scenario, on) in [("speed=900", false), ("speed=900,rebar", true)] {
+        let (before, after) = said_before_and_after(scenario);
+        assert_eq!(before.contains("Resize BAR is on."), on, "{scenario}: {before}");
+        assert_eq!(before.contains("Resize BAR"), on, "{scenario}: {before}");
+        if on {
+            assert!(before.contains("first thing to try") && before.contains("Smart Access Memory"), "{before}");
+        }
+        for words in ["try this first: turn off Resize BAR", "Re-Size BAR", "Smart Access Memory", "Above 4G Decoding"] {
+            assert!(after.contains(words), "{scenario}: {words}: {after}");
+        }
+        assert!(!after.contains("Turn it off first"), "{after}");
+    }
+}
+
+/// Some PCs only started with one screen: said as a tip, before and after.
+#[test]
+fn more_than_one_screen_is_a_tip_before_and_after() {
+    let (before, after) = said_before_and_after("speed=900");
+    for page in [before, after] {
+        assert!(page.contains("Tip: some PCs only start with one screen"), "{page}");
+    }
+}
+
+/// A laptop is told before the installation that it may need a USB keyboard and mouse. A desktop is not.
+#[test]
+fn a_laptop_is_told_about_a_usb_keyboard_and_mouse() {
+    for (scenario, laptop) in [("speed=900,laptop", true), ("speed=900", false)] {
+        let (before, after) = said_before_and_after(scenario);
+        for page in [before, after] {
+            assert_eq!(page.contains("USB keyboard and mouse"), laptop, "{scenario}: {page}");
+        }
+    }
+}
+
 /// From the disk screen to the region page.
 fn to_region_page(st: &mut Stage) {
     to_disk_screen(st);

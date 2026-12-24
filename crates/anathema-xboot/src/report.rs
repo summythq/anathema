@@ -139,7 +139,9 @@ pub const HDR_RING: u64 = 0x100; // u8[256]: last checkpoint ids (1-based), ring
 pub const RING_LEN: u64 = 256;
 pub const HDR_COUNTS: u64 = 0x200; // u32 per checkpoint: entries
 pub const HDR_HOOKED: u64 = 0x600; // u8 per checkpoint: 1 = the loader installed it
-pub const HDR_TRAMPS: u64 = 0x800; // checkpoint and reset trampolines, up to LOG_HDR_LEN
+pub const HDR_TRAMPS: u64 = 0x800; // checkpoint and reset trampolines and the counter hooks, up to HDR_TSC
+pub const HDR_TSC: u64 = 0x7000; // what each processor found about its time stamp counter (tsc.rs)
+const _: () = assert!(HDR_TSC as usize + crate::tsc::TABLE_LEN <= crate::patches::LOG_HDR_LEN as usize);
 pub const MAX_CHECKPOINTS: usize = 255; // ids are one byte
 pub const HDR_WATCHDOG_DEADLINE: u64 = 0x40; // u64: tsc value after which the watchdog panics, u64::MAX once it did
 pub const HDR_WATCHDOG_MSG: u64 = 0x48; // the panic text, NUL-terminated, below HDR_RING
@@ -235,6 +237,15 @@ pub fn checkpoint_tramp(tramp_pa: u64, fn_pa: u64, prologue: &[u8], id: u8, area
     let mut c: Vec<u8> = Vec::new();
     let next = |c: &Vec<u8>, extra: usize| tramp_pa + (c.len() + extra) as u64;
     record(&mut c, tramp_pa, id, area_pa);
+    let here = next(&c, 0);
+    c.extend(moved_prologue(here, fn_pa, prologue));
+    c
+}
+
+/// The instructions `prologue_len` counted, for `at_pa` instead of `fn_pa`, and the jump back to what follows them.
+pub fn moved_prologue(at_pa: u64, fn_pa: u64, prologue: &[u8]) -> Vec<u8> {
+    let mut c: Vec<u8> = Vec::new();
+    let next = |c: &Vec<u8>, extra: usize| at_pa + (c.len() + extra) as u64;
     let mut i = 0;
     while i < prologue.len() {
         if prologue[i] == 0xe8 {

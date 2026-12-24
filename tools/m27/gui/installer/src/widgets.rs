@@ -664,6 +664,27 @@ pub fn modal<R>(ctx: &egui::Context, id: &str, caption: &str, width: f32, add: i
         .inner
 }
 
+/// The part of a dialog above its buttons. It takes the height it needs and scrolls when the screen has less, so that
+/// the buttons under it are always on the screen (at 640x480 the erase question's were not).
+pub fn scroll_body<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    // what is not the body: the title bar, the margins, one row of buttons, and a little air around the dialog
+    let around = TITLE_H + 2.0 * BORDER + 2.0 * S24 + BUTTON_H + 3.0 * S12 + 2.0 * S4;
+    let most = (ui.ctx().content_rect().height() - around).max(120.0);
+    let by_keys = ui.input(|i| f32::from(i.key_pressed(egui::Key::PageDown)) - f32::from(i.key_pressed(egui::Key::PageUp)));
+    egui::ScrollArea::vertical()
+        .max_height(most)
+        .min_scrolled_height(most)
+        .auto_shrink([false, true])
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
+        .show(ui, |ui| {
+            if by_keys != 0.0 {
+                ui.scroll_with_delta(vec2(0.0, -by_keys * (most - 40.0)));
+            }
+            add(ui)
+        })
+        .inner
+}
+
 // ---- art (section 4): data, not code -------------------------------------------------------------------------
 pub struct Art {
     pub width: usize,

@@ -58,6 +58,14 @@ pub fn tsc_ratio_from_delta(delta_ticks: u64) -> u32 {
     r.clamp(8, 80)
 }
 
+/// TSC ticks in 100 ms, from the ticks and the ACPI PM timer's readings around a stall of about that long. None
+/// when there is no such timer or it does not agree with the stall within 10 %. Some have 24 bits, so only those count.
+pub fn tsc_100ms_by_pm_timer(delta_ticks: u64, pm0: Option<u32>, pm1: Option<u32>) -> Option<u64> {
+    const PM_100MS: u64 = 357_955; // of 3.579545 MHz
+    let pm = (pm1?.wrapping_sub(pm0?) & 0xff_ffff) as u64;
+    (PM_100MS * 9 / 10..=PM_100MS * 11 / 10).contains(&pm).then(|| delta_ticks * PM_100MS / pm)
+}
+
 /// Bus frequency and TSC ratio for the kernel when the local APIC timer does not run at 100 MHz (AMD Krackan:
 /// about 24 MHz). XNU converts every timer deadline to APIC timer counts with the FSBFrequency it is given and
 /// takes the TSC speed as FSBFrequency times the ratio, so the bus becomes the APIC timer speed, rounded so that

@@ -26,7 +26,7 @@ mod uefi_app {
     };
     use anathema_xboot::boot_data::{
         align_up, build_fake_system_table, finalize_boot_args_mmap, gop_framebuffer_base, init_boot_args, pages,
-        efi_memory_map_len, prepare_efi_memory_map, ring_text, set_boot_args_video, tsc_ratio_from_delta, bus_for_lapic, write_amfi_standin,
+        efi_memory_map_len, prepare_efi_memory_map, ring_text, set_boot_args_video, tsc_ratio_from_delta, tsc_100ms_by_pm_timer, bus_for_lapic, write_amfi_standin,
         amfi_pairing, write_amfi_trace, AMFI_TRACE_SIZE, AMFI_TRACE_ENTS_OFF,
         with_vm_lock_timeout, without_serial_arg, write_identity_tables_and_gdt, write_runtime_stub, AMFI_GLOBAL_PA,
         DEFAULT_ARGS,
@@ -37,6 +37,7 @@ mod uefi_app {
     use anathema_xboot::usbmap;
     use anathema_xboot::tco;
     use anathema_xboot::trustlist;
+    use anathema_xboot::tsc;
     use anathema_xboot::twin;
     use anathema_xboot::pci64;
     use anathema_xboot::rebar::{self, Config as _};
@@ -47,7 +48,7 @@ mod uefi_app {
     use anathema_xboot::macho::find_symbols;
     use anathema_xboot::report::{
         after_call_tramp, checkpoint_site, checkpoint_tramp, prologue_len, reset_tramp, sanitize, tail_lines, CHECKPOINTS, HDR_COUNTS, HDR_HOOKED,
-        HDR_RING, HDR_SEQ, HDR_TRAMPS, HDR_WATCHDOG_DEADLINE, HDR_WATCHDOG_MSG, MAX_CHECKPOINTS, RESET_HOOKS, RING_LEN,
+        HDR_RING, HDR_SEQ, HDR_TRAMPS, HDR_TSC, HDR_WATCHDOG_DEADLINE, HDR_WATCHDOG_MSG, MAX_CHECKPOINTS, RESET_HOOKS, RING_LEN,
         boot_context, previous_context, HDR_CONTEXT, watchdog, WATCHDOG_MSG,
     };
     use core::fmt::Write;
@@ -226,6 +227,15 @@ mod uefi_app {
             let xsdt = acpi_table(core::ptr::read_unaligned((rsdp + 24) as *const u64));
             xsdt_entries(xsdt).map(|at| acpi_table(at)).find(|t| t.starts_with(sig))
         }
+    }
+
+    /// The ACPI power management timer (3.579545 MHz on every PC), None without one.
+    fn acpi_pm_timer() -> Option<u32> {
+        let port = u32::from_le_bytes(acpi_find(b"FACP")?.get(76..80)?.try_into().ok()?);
+        let port = u16::try_from(port).ok().filter(|&p| p != 0)?;
+        let v: u32;
+        unsafe { core::arch::asm!("in eax, dx", out("eax") v, in("dx") port, options(nomem, nostack)) };
+        Some(v)
     }
 
     // every table the XSDT lists
@@ -1662,6 +1672,7 @@ mod uefi_app {
     /// reset hook id and checkpoint counters, and the three text buffers.
     struct PrevRun {
         hdr: Vec<u8>,
+        tsc: Vec<u8>,
         msgbuf: Vec<u8>,
         panic: Vec<u8>,
         kprintf: Vec<u8>,
@@ -1813,6 +1824,7 @@ mod uefi_app {
             let oldest = if count > LOG_SERIAL_LEN { (count % LOG_SERIAL_LEN) as usize } else { 0 };
             Some(PrevRun {
                 hdr: bytes(LOG_AREA_PA, HDR_TRAMPS).to_vec(),
+                tsc: bytes(LOG_AREA_PA + HDR_TSC, tsc::TABLE_LEN as u64).to_vec(),
                 // shortcut: msgbuf read as not wrapped (512 KB ring, a boot writes far less), upgrade if logs get longer
                 msgbuf: ring_text(bytes(LOG_AREA_PA + LOG_HDR_LEN, LOG_RING_LEN), 0),
                 panic: ring_text(bytes(LOG_AREA_PA + LOG_HDR_LEN + LOG_RING_LEN, LOG_PANIC_LEN), 0),
@@ -2331,21 +2343,24 @@ mod uefi_app {
         }
         // tsc speed in units of the 100 MHz bus, measured against the firmware timer: the kernel's tsc_init
         // reads it from MSR_PLATFORM_INFO, which qemu leaves at zero and amd cpus don't have
-        let t_tsc0 = unsafe { core::arch::x86_64::_rdtsc() };
+        let (pm0, t_tsc0) = (acpi_pm_timer(), unsafe { core::arch::x86_64::_rdtsc() });
         boot::stall(core::time::Duration::from_micros(100_000));
-        let t_tsc1 = unsafe { core::arch::x86_64::_rdtsc() };
+        let (pm1, t_tsc1) = (acpi_pm_timer(), unsafe { core::arch::x86_64::_rdtsc() });
+        // some firmware stalls for too long (0.2 % on a Lenovo 83JN), and macOS's clock would be slow by as much
+        let tsc_100ms = tsc_100ms_by_pm_timer(t_tsc1 - t_tsc0, pm0, pm1).unwrap_or(t_tsc1 - t_tsc0);
+        println!("tsc: {} ticks in 100 ms, {} in the firmware's", tsc_100ms, t_tsc1 - t_tsc0);
         let tsc_ratio: u32 = if want_tsc_patch || want_amd_patch || true {
-            let r = tsc_ratio_from_delta(t_tsc1 - t_tsc0);
-            println!("tsc: about {} MHz, ratio {}", (t_tsc1 - t_tsc0) / 100_000, r);
+            let r = tsc_ratio_from_delta(tsc_100ms);
+            println!("tsc: about {} MHz, ratio {}", tsc_100ms / 100_000, r);
             r
         } else {
             0
         };
         // the kernel converts every apic timer deadline with FSBFrequency; amd krackan's apic timer runs at about
         // 24 MHz, so with 100 MHz each timer fired about four times late
-        let (fsb_hz, tsc_ratio) = match unsafe { lapic_timer_hz((t_tsc1 - t_tsc0) * 10) } {
+        let (fsb_hz, tsc_ratio) = match unsafe { lapic_timer_hz(tsc_100ms * 10) } {
             Some(hz) if tsc_ratio != 0 => {
-                let (bus, r) = bus_for_lapic((t_tsc1 - t_tsc0) * 10, hz);
+                let (bus, r) = bus_for_lapic(tsc_100ms * 10, hz);
                 println!("apic timer: {} kHz, passed as FSBFrequency {} Hz with tsc ratio {}", hz / 1000, bus, r);
                 (bus, r)
             }
@@ -2567,7 +2582,7 @@ mod uefi_app {
                 }
                 let cp_pa = tramp_pa + t.len() as u64;
                 t.extend(checkpoint_tramp(cp_pa, pa, &code[..len], (i + 1) as u8, LOG_AREA_PA));
-                if HDR_TRAMPS + (tramps.len() + t.len()) as u64 > LOG_HDR_LEN {
+                if HDR_TRAMPS + (tramps.len() + t.len()) as u64 > HDR_TSC {
                     cp_status[i] = "no room left for its trampoline";
                     continue;
                 }
@@ -2593,7 +2608,7 @@ mod uefi_app {
             let tramp_pa = LOG_AREA_PA + HDR_TRAMPS + tramps.len() as u64;
             let t = call.and_then(|c| after_call_tramp(tramp_pa, pa, &c, (idx + 1) as u8, LOG_AREA_PA));
             match t {
-                Some(t) if idx < MAX_CHECKPOINTS && HDR_TRAMPS + (tramps.len() + t.len()) as u64 <= LOG_HDR_LEN => {
+                Some(t) if idx < MAX_CHECKPOINTS && HDR_TRAMPS + (tramps.len() + t.len()) as u64 <= HDR_TSC => {
                     tramps.extend(t);
                     cp_sites.push((idx, pa, call.unwrap().to_vec(), checkpoint_site(pa, 5, tramp_pa)));
                     extra_names.push(alloc::format!("after the call at kernel pa {:#x}", pa));
@@ -2613,6 +2628,7 @@ mod uefi_app {
         // R tokens: a 5-byte jmp at the function into a reset routine in the log area, so short functions keep their
         // neighbours intact (a longer inline stub once overwrote panic-path code after the 16-byte PEHaltRestart)
         let mut r_sites: Vec<(u64, Vec<u8>)> = Vec::new();
+        let mut tsc_sites: Vec<(u64, Vec<u8>, Vec<u8>)> = Vec::new();
         for (j, &(pa, _)) in stops.iter().filter(|s| s.1 == b'R').enumerate() {
             let tramp_pa = LOG_AREA_PA + HDR_TRAMPS + tramps.len() as u64;
             // halt_all_cpus(boolean_t reboot): note a shutdown (reboot = 0) before the reset, the next start powers off
@@ -2622,12 +2638,40 @@ mod uefi_app {
                 Vec::new()
             };
             t.extend(reset_tramp(tramp_pa + t.len() as u64, (j + 1) as u8, LOG_AREA_PA));
-            if HDR_TRAMPS + (tramps.len() + t.len()) as u64 > LOG_HDR_LEN {
+            if HDR_TRAMPS + (tramps.len() + t.len()) as u64 > HDR_TSC {
                 println!("stop: no room for reset hook {}", j + 1);
                 continue;
             }
             tramps.extend(t);
             r_sites.push((pa, checkpoint_site(pa, 5, tramp_pa)));
+        }
+        // processors whose time stamp counters differ: hooks in the kernel's own start of each (tsc.rs). anxtsc=0 leaves
+        // them out.
+        let mut tsc_note = prev.as_ref().map(|p| tsc::describe(&p.tsc)).unwrap_or_default();
+        if args.split_whitespace().any(|a| a == "anxtsc=0") {
+            tsc_note.push_str("tsc: no hooks (anxtsc=0)\n");
+        } else {
+            let len = tramps.len().next_multiple_of(64);
+            let pa = LOG_AREA_PA + HDR_TRAMPS + len as u64;
+            let at: Vec<Option<(u64, &[u8])>> = find_symbols(&kernel_file, &tsc::SITES)
+                .into_iter()
+                .map(|va| va.and_then(|v| v.checked_sub(KBASE)).and_then(|pa| Some((pa, file_bytes(pa, 16)?))))
+                .collect();
+            let boot_apic = core::arch::x86_64::__cpuid(1).ebx >> 24;
+            let made = match at[..] {
+                [Some(a), Some(b)] => tsc::build(pa, [a, b], (t_tsc1 - t_tsc0) * 20, boot_apic, KBASE + LOG_AREA_PA + HDR_TSC),
+                _ => None,
+            };
+            match made {
+                Some((code, sites)) if HDR_TRAMPS + (len + code.len()) as u64 <= HDR_TSC => {
+                    tramps.resize(len, 0xcc);
+                    tramps.extend(code);
+                    for ((pa, first), site) in at.iter().flatten().zip(sites) {
+                        tsc_sites.push((*pa, first[..site.len()].to_vec(), site));
+                    }
+                }
+                _ => tsc_note.push_str("tsc: no hooks (symbol, first instructions or room)\n"),
+            }
         }
         let probe = |stage: u8| {
             if stage == stop_stage {
@@ -3145,7 +3189,7 @@ mod uefi_app {
         // the last moment with the firmware's usb drivers: they lose the controllers in the handoff below
         if twin_choice != twin::Choice::Off {
             checkpoint!("looking for copies of the drive");
-            let checked = check_copies(&mut fs, twin_choice, (t_tsc1 - t_tsc0) / 100_000, update);
+            let checked = check_copies(&mut fs, twin_choice, tsc_100ms / 100_000, update);
             print!("{}", checked);
             com1(&checked);
             copies_note.push_str(&checked);
@@ -3241,6 +3285,16 @@ mod uefi_app {
             }
             Err(_) => {}
         }
+        if !tsc_sites.is_empty() {
+            tsc_note.push_str(if log_area {
+                "tsc: each processor compares its counter as the kernel starts it; the next start logs what they found\n"
+            } else {
+                "tsc: no hooks (no log area)\n"
+            });
+        }
+        print!("{}", tsc_note);
+        com1(&tsc_note);
+        hw.push_str(&tsc_note);
         hw.push_str(&acpi_note);
         hw.push_str(&fwcfg_note);
         hw.push('\n');
@@ -3463,7 +3517,7 @@ mod uefi_app {
                 core::ptr::copy_nonoverlapping(LOG_AREA_MAGIC.as_ptr(), LOG_AREA_PA as *mut u8, 8);
                 // never (u64::MAX) unless armed: the trampoline only compares
                 let deadline = match watchdog_secs {
-                    Some(secs) => core::arch::x86_64::_rdtsc() + secs * (t_tsc1 - t_tsc0) * 10,
+                    Some(secs) => core::arch::x86_64::_rdtsc() + secs * tsc_100ms * 10,
                     None => u64::MAX,
                 };
                 core::ptr::write_volatile((LOG_AREA_PA + HDR_WATCHDOG_DEADLINE) as *mut u64, deadline);
@@ -3503,6 +3557,18 @@ mod uefi_app {
                         mem.copy_from_slice(site);
                         core::ptr::write_volatile((LOG_AREA_PA + HDR_HOOKED + *i as u64) as *mut u8, 1);
                     }
+                }
+                // both or neither: a processor that asks needs one that answers
+                let same = |(pa, orig, _): &(u64, Vec<u8>, Vec<u8>)| core::slice::from_raw_parts(*pa as *const u8, orig.len()) == &orig[..];
+                if tsc_sites.iter().all(same) {
+                    for (pa, _, site) in tsc_sites.iter() {
+                        core::ptr::copy_nonoverlapping(site.as_ptr(), *pa as *mut u8, site.len());
+                    }
+                    if !tsc_sites.is_empty() {
+                        core::ptr::copy_nonoverlapping(tsc::MAGIC.as_ptr(), (LOG_AREA_PA + HDR_TSC) as *mut u8, tsc::MAGIC.len());
+                    }
+                } else {
+                    com1("anathema-xboot: tsc hooks skipped (bytes differ)\n");
                 }
                 for (pa, site) in r_sites.iter() {
                     core::ptr::copy_nonoverlapping(site.as_ptr(), *pa as *mut u8, site.len());
