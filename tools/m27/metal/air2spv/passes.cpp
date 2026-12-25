@@ -71,6 +71,27 @@ void Translator::prepare()
 		g.removeFnAttr(Attribute::NoInline);
 		g.addFnAttr(Attribute::AlwaysInline);
 	}
+	// sincos(x, c) is two results in one call: sin(x), and cos(x) stored to c
+	for (Function &d : make_early_inc_range(M)) {
+		StringRef name = d.getName();
+		if (!name.consume_front("air.") || !d.isDeclaration()) continue;
+		const bool fast = name.consume_front("fast_");
+		if (!name.consume_front("sincos.")) continue;
+		const std::string pre = fast ? "air.fast_" : "air.", type = name.str();
+		for (User *u : make_early_inc_range(d.users())) {
+			auto *c = dyn_cast<CallInst>(u);
+			if (!c || c->getCalledOperand() != &d || c->arg_size() != 2) continue;
+			Value *x = c->getArgOperand(0);
+			auto half = [&](const char *f) {
+				CallInst *r = CallInst::Create(M.getOrInsertFunction(pre + f + "." + type, x->getType(), x->getType()), {x}, f, c->getIterator());
+				r->copyFastMathFlags(c);
+				return r;
+			};
+			new StoreInst(half("cos"), c->getArgOperand(1), c->getIterator());
+			c->replaceAllUsesWith(half("sin"));
+			c->eraseFromParent();
+		}
+	}
 	// the empty `asm sideeffect ""` MSL allows is dropped; any other inline asm is refused
 	for (Function &g : M)
 		for (Instruction &in : make_early_inc_range(instructions(g)))

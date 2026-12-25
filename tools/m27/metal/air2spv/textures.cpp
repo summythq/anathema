@@ -557,7 +557,7 @@ Id Translator::textureCall(CallInst *ci, const std::string &name)
 				texel = b.op(spv::OpBitcast, b.tVec(b.tInt(32, true), 4), {texel});
 		}
 		if (layer)
-			coord = append(coord, tn.coords, layer, tU32);
+			coord = append(coord, tn.cube ? 2 : tn.coords, layer, tU32);
 		b.capability(spv::CapabilityStorageImageWriteWithoutFormat);
 		guarded([&] {
 			Id img = loadImage(tex, true, st, keyOf(st), nu);

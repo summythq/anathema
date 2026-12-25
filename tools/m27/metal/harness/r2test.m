@@ -61,6 +61,8 @@ static NSString *const kTexSource = @"#include <metal_stdlib>\n"
 	"  out[0] = a.sample(s, float2(0.5), 1, level(0)); out[1] = a.read(uint2(0), 2); out[2] = v.sample(s, float3(0.5, 0.5, 0.75), level(0));\n"
 	"  out[3] = v.read(uint3(0, 0, 1)); out[4] = c.sample(s, float3(1, 0, 0), level(0)); out[5] = c.sample(s, float3(0, 0, -1), level(0));\n"
 	"  out[6] = c.read(uint2(1, 2), 3); }\n"
+	"kernel void k_cube_write(texturecube<float, access::write> c [[texture(0)]], uint3 g [[thread_position_in_grid]]) {\n"
+	"  c.write(float4(g.x, g.y, g.z, 255) / 255.0, g.xy, g.z); }\n"
 	"kernel void k_half(texture2d<half, access::read> t [[texture(0)]], texture2d<half, access::write> w [[texture(1)]], device half4 *out [[buffer(0)]]) {\n"
 	"  out[0] = t.read(uint2(1, 0)); w.write(half4(0.25h, 0.5h, 0.75h, 1.0h), uint2(0)); }\n"
 	"kernel void k_tbuf(texture_buffer<float, access::read> r [[texture(0)]], texture_buffer<float, access::write> w [[texture(1)]],\n"
@@ -937,6 +939,20 @@ static void textureCases(void)
 		if (fabsf(o[25] * 255 - 77) > 0.01f) bad++;
 		result("tex-dims", ok && !bad, @"2D array sample/read %.0f %.0f, 3D sample/read %.0f %.0f, cube +X %.0f -Z %.0f read(face 3) %.0f/%.0f", o[0] * 255,
 		       o[4] * 255, o[8] * 255, o[12] * 255, o[16] * 255, o[20] * 255, o[24] * 255, o[25] * 255);
+	}
+	// a kernel writes every texel of a cube's six faces (SceneKit makes its environment maps that way)
+	{
+		MTLTextureDescriptor *cd = [MTLTextureDescriptor textureCubeDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm size:4 mipmapped:NO];
+		cd.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
+		id<MTLTexture> c = [dev newTextureWithDescriptor:cd];
+		BOOL ok = runKernel(kernelNamed(@"k_cube_write"), MTLSizeMake(4, 4, 6), @[c], @[], @[]);
+		int bad = 0;
+		for (int s = 0; s < 6; s++) {
+			uint8_t px[64];
+			[c getBytes:px bytesPerRow:16 bytesPerImage:64 fromRegion:MTLRegionMake2D(0, 0, 4, 4) mipmapLevel:0 slice:s];
+			for (int i = 0; i < 16; i++) bad += px[4 * i] != i % 4 || px[4 * i + 1] != i / 4 || px[4 * i + 2] != s || px[4 * i + 3] != 255;
+		}
+		result("tex-cube-write", ok && !bad, @"%d of 96 texels wrong", bad);
 	}
 	// half texels: read and write through texture2d<half>
 	{
