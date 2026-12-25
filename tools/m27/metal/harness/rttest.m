@@ -124,6 +124,10 @@ static void calibrate(void)
 	}
 }
 
+// when the running child printed its first line: how long a process takes to start (seconds on a busy machine) is not the test
+static dispatch_semaphore_t childSpoke;
+static double childSpokeAt;
+
 // runs this binary with ARGS and extra environment; its stdout; *status: wait status, -1 if killed after the timeout
 static NSString *child(NSArray<NSString *> *args, NSDictionary<NSString *, NSString *> *env, double timeout, int *status, double *secs)
 {
@@ -155,10 +159,15 @@ static NSString *child(NSArray<NSString *> *args, NSDictionary<NSString *, NSStr
 	NSMutableData *out = [NSMutableData data];
 	fcntl(fds[0], F_SETFL, O_NONBLOCK);
 	*status = -1;
+	childSpokeAt = 0;
 	for (;;) {
 		char b[4096];
 		ssize_t k;
 		while ((k = read(fds[0], b, sizeof b)) > 0) [out appendBytes:b length:k];
+		if (out.length && !childSpokeAt) {
+			childSpokeAt = CACurrentMediaTime() - t0;
+			if (childSpoke) dispatch_semaphore_signal(childSpoke);
+		}
 		int st;
 		if (waitpid(pid, &st, WNOHANG) == pid) {
 			*status = st;
@@ -988,16 +997,19 @@ int main(int argc, char **argv)
 			__block double secs = 0;
 			__block NSString *out = nil;
 			dispatch_semaphore_t done = dispatch_semaphore_create(0);
+			childSpoke = dispatch_semaphore_create(0);
 			dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
 				out = child(@[@"--child40", hex], @{}, 30, &st, &secs);
 				dispatch_semaphore_signal(done);
 			});
-			usleep(1500 * 1000); // B is waiting on the GPU by now (its startup included)
+			dispatch_semaphore_wait(childSpoke, dispatch_time(DISPATCH_TIME_NOW, 30 * NSEC_PER_SEC)); // B has the event
+			usleep(800 * 1000); // and waits on the GPU by now
 			id<MTLCommandBuffer> cb = [queue commandBuffer];
 			[cb encodeSignalEvent:ev value:1];
 			[cb commit];
 			[cb waitUntilCompleted];
 			dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
+			childSpoke = nil;
 			BOOL ok = h && d && WIFEXITED(st) && WEXITSTATUS(st) == 0 && ev.signaledValue == 1;
 			result(40, ok, @"handle %d (%lu bytes NSSecureCoding; pipe, not XPC), A's value %llu; B: %@", h != nil, (unsigned long)d.length,
 			       ev.signaledValue, [out stringByReplacingOccurrencesOfString:@"\n" withString:@" | "]);
@@ -1017,11 +1029,12 @@ int main(int argc, char **argv)
 			double secs = 0, secs2 = 0;
 			NSString *o1 = child(@[@"--child43", [NSString stringWithFormat:@"%u", busyIters * 40]], @{}, 30, &st, &secs);
 			sleep(3); // crash reports are written after the fact
+			double started = childSpokeAt, exitSecs = secs - started; // from "exiting" to gone
 			NSUInteger after = crashReports();
 			(void)child(@[@"--child43b"], @{}, 30, &st2, &secs2);
-			BOOL ok = WIFEXITED(st) && !WEXITSTATUS(st) && secs < 5 && after == before && WIFEXITED(st2) && !WEXITSTATUS(st2);
-			result(43, ok, @"exit with ~2 s in flight: %s after %.2f s (%@), crash reports %lu -> %lu; next process %s",
-			       WIFEXITED(st) ? "exited" : "killed/signalled", secs, [o1 stringByReplacingOccurrencesOfString:@"\n" withString:@" "],
+			BOOL ok = WIFEXITED(st) && !WEXITSTATUS(st) && started && exitSecs < 5 && after == before && WIFEXITED(st2) && !WEXITSTATUS(st2);
+			result(43, ok, @"exit with ~2 s in flight: %s after %.2f s (%.2f s to start; %@), crash reports %lu -> %lu; next process %s",
+			       WIFEXITED(st) ? "exited" : "killed/signalled", exitSecs, started, [o1 stringByReplacingOccurrencesOfString:@"\n" withString:@" "],
 			       (unsigned long)before, (unsigned long)after, WIFEXITED(st2) && !WEXITSTATUS(st2) ? "works" : "FAILS");
 		}
 		if (want(only, 56)) { // T-AIR-56: reflection from the AIR metadata, air.arg_unused -> isUsed NO
