@@ -27,6 +27,7 @@ one AnathemaAccel test.cpp
 one AnathemaAMDGPIO test.cpp
 one AnathemaCPPC test.cpp
 one AnathemaI2CHID test.cpp -Wno-missing-field-initializers
+one AnathemaI2CHID test_touchpad.cpp
 one AnathemaPlatform test.cpp
 one AnathemaUSBConsole test.cpp
 one AnathemaACPIPlatform tests/ranges_test.cpp

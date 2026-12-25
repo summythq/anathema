@@ -17,7 +17,7 @@ third-party kexts, no new Tahoe binaries.
 | 1 | AMD core, thread and cache counts | every Ryzen desktop and laptop | built, patches checked against the kernel file |
 | 2 | PS/2 keyboard and touchpad (`AnathemaPS2`) | nearly every laptop's keyboard, many touchpads, old desktops | works in QEMU |
 | 3 | Embedded controller, battery, AC, lid (`AnathemaPlatform`) | every laptop | battery, AC, lid work in QEMU; embedded controller only built |
-| 4 | I2C HID touchpad and keyboard (`AnathemaI2CHID`) | most laptop touchpads since about 2017 | works in QEMU, mouse mode |
+| 4 | I2C HID touchpad and keyboard (`AnathemaI2CHID`) | most laptop touchpads since about 2017 | works in QEMU and on a Lenovo 83JN; gestures seen with synthetic reports only |
 | 5 | Backlight | every laptop | partial: `_BCM`, keys and display sleep work in QEMU; the slider does not reach the panel |
 | 6 | Sleep and wake (S3) | every laptop with S3 | works in QEMU; not with an Intel display yet, which would stay dark |
 
@@ -141,7 +141,8 @@ Each looks into ACPI first and touches no port, pin or register on a PC without 
   `_CRS` asks for 100 kHz or less (as OpenBSD's `dwiic_acpi` and Linux do). A device with an I/O APIC interrupt in
   `_CRS` is interrupt driven. One with a GPIO interrupt (`GpioInt`) is interrupt driven when a driver has taken its GPIO
   controller (`AnathemaAMDGPIO`), else polled. A PCI controller's ACPI node is found by its `_ADR` below the PCI root:
-  our platform driver publishes no `acpi-path`. Precision touchpads stay in mouse mode. Two faults that Knaphixis found on
+  our platform driver publishes no `acpi-path`. A precision touchpad becomes an Apple trackpad (`apple_trackpad.h`) once Apple's
+  multitouch driver is in the collection (`M27_TRACKPAD=1`, on with `M27_LAPTOP=1`), and stays a mouse without it or with `anpadgesture=0`. Two faults that Knaphixis found on
   a real HP with Raptor Lake are handled: the node may lack the property `_ADR` where the tables have it as a method (then
   it is evaluated; in QEMU the property was there with a method too, so that one is not reproduced), and the PCI function may come out of the firmware in D3, where `enablePCIPowerManagement` does not
   wake it (then the driver writes D0 to the PMCSR).
@@ -279,9 +280,8 @@ this has run on a real laptop, and the embedded controller driver not at all: th
 - The PS/2 keyboard types (shift and command too), a PS/2 mouse moves the pointer. The I2C touchpad moves, clicks, taps
   and scrolls with two fingers.
 - Raw precision touchpad reports (tried by switching the pad to precision mode) reach `IOHIDEventDriver`, which builds a
-  digitizer from them, and then nothing: no pointer, no scrolling. No driver we tried makes gestures of a standard precision touchpad.
-  QEMU's virtio multitouch device gets no input type from Apple's `AppleVirtIOInput` either. Real gestures need our own
-  gesture code in front of `IOHIDEventService`.
+  digitizer from them, and then nothing: no pointer, no scrolling. QEMU's virtio multitouch device gets no input type from
+  Apple's `AppleVirtIOInput` either. Gestures come from Apple's own trackpad drivers, which `AnathemaI2CHID` now gives a trackpad.
 - **2026-12-15, AMD and Haswell/Broadwell touchpads** (QEMU `amd-gpio` and `acpi-i2c`, Linux 7.3.8 passed on them
   first): on 27.3 26C5056a desktop the touchpad on `AMDI0010` with its `GpioInt` on `AnathemaAMDGPIO` pin 8, and on
   `INT33C3` and `INT3433` with an I/O APIC interrupt, moves the pointer, clicks, taps and scrolls with two fingers

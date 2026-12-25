@@ -404,7 +404,7 @@ esac
 # M27_LAPTOP=1 (experimental, off by default; as in 70-stick.sh) adds ACPI battery, AC, lid, backlight and embedded
 # controller (kext/AnathemaPlatform), and boot-arg anacpi_events=1, which gives it the firmware's ACPI events (Notify());
 # without it it polls. It also adds AMD's hardware P-states (kext/AnathemaCPPC, boot-arg anxcppc=0 turns it off).
-LAPTOP_ROOTS=; LAPTOP_ARGS=
+LAPTOP_ROOTS=; LAPTOP_ARGS=; LAPTOP_KC=
 if [ -n "$KEXT_BUILD" ] && [ "${M27_INPUT:-1}" = 1 ]; then
   for k in AnathemaPS2 AnathemaI2CHID AnathemaAMDGPIO; do log "$k ($KEXT_BUILD build)"; kext_build $k; done
   LAPTOP_ROOTS="net.summyt.anathema.ps2 net.summyt.anathema.i2chid net.summyt.anathema.amdgpio"
@@ -413,6 +413,28 @@ if [ "${M27_LAPTOP:-0}" = 1 ]; then
   [ -n "$KEXT_BUILD" ] || die "M27_LAPTOP=1 builds its drivers from source: on Linux that needs M27_KEXT_LINUX=1 (and tools/m27/kext/fetch_kernel_headers.py)"
   for k in AnathemaPlatform AnathemaCPPC; do log "$k ($KEXT_BUILD build)"; kext_build $k; done
   LAPTOP_ROOTS="$LAPTOP_ROOTS net.summyt.anathema.platform net.summyt.anathema.cppc"; LAPTOP_ARGS=" anacpi_events=1"
+fi
+# M27_TRACKPAD=1 (with M27_LAPTOP=1 unless set to 0): a precision touchpad becomes an Apple trackpad with its gestures. Apple's
+# drivers for one come from the KDK; what makes them take AnathemaI2CHID's is one of the 185 personalities of
+# AppleTopCaseDriverV2, whose Info.plist alone (1.4 MB) is too much for the collection, so only that one goes in
+if [ -n "$KEXT_BUILD" ] && [ "${M27_INPUT:-1}" = 1 ] && [ "${M27_TRACKPAD:-${M27_LAPTOP:-0}}" = 1 ]; then
+  log "trackpad personality"
+  mkdir -p "$S/ext_ana/AnathemaTrackpad.kext/Contents"
+  python3 -I - "$KDK273/Extensions/AppleTopCase.kext/Contents/PlugIns/AppleTopCaseDriverV2.kext/Contents/Info.plist" \
+    "$S/ext_ana/AnathemaTrackpad.kext/Contents/Info.plist" <<'PY'
+import plistlib, sys
+source = plistlib.load(open(sys.argv[1], 'rb'))
+found = {k: v for k, v in source['IOKitPersonalities'].items()
+         if v.get('IOClass') == 'AppleMultitouchTrackpadHIDEventDriver' and v.get('ProductIDArray') == [0x340]}
+if len(found) != 1: sys.exit('expected one personality for the trackpad 05ac:0340, got %d' % len(found))
+plistlib.dump({
+    'CFBundleIdentifier': 'net.summyt.anathema.trackpad', 'CFBundleName': 'AnathemaTrackpad', 'CFBundlePackageType': 'KEXT',
+    'CFBundleInfoDictionaryVersion': '6.0', 'CFBundleShortVersionString': '1.0', 'CFBundleVersion': '1.0', 'OSBundleRequired': 'Root',
+    'OSBundleLibraries': {k: source['OSBundleLibraries'][k] for k in ('com.apple.driver.AppleMultitouchDriver', 'com.apple.iokit.IOHIDFamily')},
+    'IOKitPersonalities': found}, open(sys.argv[2], 'wb'))
+PY
+  LAPTOP_ROOTS="$LAPTOP_ROOTS com.apple.driver.AppleTopCaseHIDEventDriver net.summyt.anathema.trackpad"
+  LAPTOP_KC="--strip com.apple.driver.AppleTopCaseHIDEventDriver:IOKitPersonalities"    # for Apple's own keyboards, 40 KB
 fi
 
 # ---- 4. kext collection (+ the IONDRV timing patch)
@@ -426,7 +448,7 @@ python3 "$REPO/tools/kcbuild.py" --kernel "$KDK273/Kernels/kernel" \
   --override com.apple.iokit.IOGraphicsFamily="$O/IOGraphicsFamily.kext" \
   --override com.apple.iokit.IOAcceleratorFamily2="$O/IOAcceleratorFamily2.kext" --override com.apple.AppleGPUWrangler="$O/AppleGPUWrangler.kext" \
   --override com.apple.AppleGraphicsDeviceControl="$O/AppleGraphicsDeviceControl.kext" --override com.apple.driver.AppleAHCIPort="$O/AppleAHCIPort.kext"  $NET_OVR \
-  --strip com.apple.security.AppleImage4:AppleSecurityExtension --strip com.apple.kext.CoreTrust:AppleSecurityExtension \
+  --strip com.apple.security.AppleImage4:AppleSecurityExtension --strip com.apple.kext.CoreTrust:AppleSecurityExtension $LAPTOP_KC \
   --drop-personality com.apple.iokit.IOUSBHostFamily:AppleUSBHostResourcesTypeC --drop-personality com.apple.iokit.IOUSBHostFamily:AppleUSBHostResourcesTypeCBPC \
   --drop-personality com.apple.driver.AppleBusPowerController:AppleBusPowerController \
   --personality-string com.apple.driver.AppleVirtIO:AppleVirtIOInputKeyboard:HIDDefaultBehavior= \
