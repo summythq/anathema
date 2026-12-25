@@ -20,9 +20,19 @@ Tombolo is not in any release. This page says what has been measured, and nothin
 
 ## So far
 
-December 24, 2026. The first ten apps, seen in pictures: all ten translate, nine open their window, and six did their main thing: Trimmy, AirStats, MDHero, SpeedCrunch, KeePassXC, and Writer with the fix in #550. MinMaxCal, BetterCapture and Secretive open but don't do theirs, and Brewy can't be judged without Homebrew.
+December 25, 2026. Twenty of the 30 apps were opened, and their pictures looked at.
+
+- **Opens its window with `main`:** 18 of 20. Writer crashes, and LocalSend shows nothing without Metal.
+- **Main thing done:** 6 of the first ten: Trimmy, AirStats, MDHero, SpeedCrunch, KeePassXC, and Writer with the fix from #550, which is now part of [#551](https://github.com/summythq/anathema/pull/551). MinMaxCal, BetterCapture and Secretive open but don't do theirs, and Brewy can't be judged without Homebrew.
+- **The second ten:** their main things still have to be tried by hand. NetNewsWire has loaded its feeds.
+- **`main` and #552 differ in one app:** NetNewsWire opens with `main` and crashed with #552.
 
 Of all 30, 29 translate. Blender's main program doesn't. Apps grow a lot: Zed from 201 MB to 1.2 GB, almost six times.
+
+Two things that matter for more than one app:
+
+- **Programs that arrive later.** Vicinae downloads a Node for Apple silicon when it runs, and starting it fails with "Bad CPU type in executable". Translating an app once, when it is installed, doesn't cover what it downloads itself.
+- **Jump tables that aren't followed** are in 15 of the 30 apps. So far only Writer is known to run into one. #550 removes 23 of 247 such places, so there is at least one more cause.
 
 ## Apps for Apple silicon
 
@@ -34,20 +44,20 @@ Of all 30, 29 translate. Blender's main program doesn't. Apps grow a lot: Zed fr
 | MinMaxCal | 1.0.0 | SwiftUI, menu bar | shows a month | yes / yes | yes / yes | no | the calendar under its menu bar icon stays empty, also with #552 | 6 s | 15 to 36 MB |
 | BetterCapture | 2026.4 | SwiftUI, menu bar | records the screen | yes / yes | yes / yes | no | sharing the whole screen ends the session: WindowServer stops in Apple's own software renderer, not in translated code | 2 s | 7 to 12 MB |
 | MDHero | 0.2.12 | Tauri (Rust, WebKit) | shows a Markdown file | yes / yes | yes / yes | **yes** | window is empty for about 30 s first. Its Quick Look extension crashes | 12 s | 25 to 69 MB |
-| Writer | 0.9.0 | Tauri (Rust, WebKit) | writes and saves a file | yes / yes | crash / crash | **yes, with [#550](https://github.com/summythq/anathema/pull/550)** | a jump table that isn't followed; with #550 it starts, opens, edits and saves | 9 s | 9 to 41 MB |
+| Writer | 0.9.0 | Tauri (Rust, WebKit) | writes and saves a file | yes / yes | crash / crash | **yes, with #550, now in [#551](https://github.com/summythq/anathema/pull/551)** | a jump table that isn't followed; with #550 it starts, opens, edits and saves | 9 s | 9 to 41 MB |
 | SpeedCrunch | 1.2.0 | Qt | calculates | yes / yes | yes / yes | **yes** | - | 48 s | 75 to 199 MB |
 | KeePassXC | 2.8.0 | Qt, Argon2 | makes, locks and opens a database | yes / yes | yes / yes | **yes** | a wrong password is refused, the right one opens the database | 65 s | 125 to 367 MB |
 | Secretive | 4.1.0 | SwiftUI, background helper | opens, helper answers | yes / yes | yes / yes | no | its helper never starts: `xpcproxy` of the test system crashes each time. That program has changed on `main` since | 5 s | 109 to 90 MB |
-| Strata | 0.9.1 | SwiftUI | copies a file between its panes | yes / yes | - | - | - | 25 s | 55 to 127 MB |
-| OmniWM | 0.9.6 | Swift, private window calls | tiles two windows | yes / yes | - | - | to be seen: 1 jump table not followed | 93 s | 94 to 273 MB |
-| OhMyShot | 0.12.1 | SwiftUI | takes a picture of an area | yes / yes | - | - | to be seen: 2 jump tables not followed | 36 s | 29 to 143 MB |
-| NetNewsWire | 7.4.1 | AppKit, Share and Safari extensions | loads a feed, extension is listed | yes / yes | - | - | - | 9 s | 25 to 56 MB |
-| VibeTunnel | 1.0.0-beta.18 | Swift, server as helper | terminal in a browser | yes / yes | - | - | - | 63 s | 115 to 258 MB |
-| CMTrace Open | 1.6.4 | Tauri (Rust, WebKit) | opens a log | yes / yes | - | - | to be seen: 1 jump table not followed | 32 s | 37 to 146 MB |
-| Zen | 0.31.2 | Go (Wails, WebKit) | window and settings, filter not switched on | yes / yes | - | - | - | 14 s | 23 to 107 MB |
-| LocalSend | 1.19.1 | Flutter | finds itself on the network | yes / yes | - | - | to be seen: 2 jump tables not followed | 55 s | 155 to 293 MB |
-| Vicinae | 0.31.2 | Qt | finds and starts an app | yes / yes | - | - | to be seen: 3 jump tables not followed | 2 min | 112 to 521 MB |
-| Clementine | 1.4.11 | Qt, GStreamer | plays a file | yes / yes | - | - | to be seen: 18 jump tables not followed | 2 min | 219 to 768 MB |
+| Strata | 0.9.1 | SwiftUI | copies a file between its panes | yes / yes | yes / yes | not tried yet | - | 25 s | 55 to 127 MB |
+| OmniWM | 0.9.6 | Swift, private window calls | tiles two windows | yes / yes | yes / yes | not tried yet | 1 jump table not followed, not met so far | 93 s | 94 to 273 MB |
+| OhMyShot | 0.12.1 | SwiftUI | takes a picture of an area | yes / yes | yes / yes | not tried yet | 2 jump tables not followed, not met so far. OpenCL can't build its programs: the system fails to sign them | 36 s | 29 to 143 MB |
+| NetNewsWire | 7.4.1 | AppKit, Share and Safari extensions | loads a feed, extension is listed | yes / yes | yes / crash | loads feeds, extensions not tried | with #552 it crashes while it loads feeds, at `URLRequest.value(forHTTPHeaderField:)` in RSWeb (one run) | 9 s | 25 to 56 MB |
+| VibeTunnel | 1.0.0-beta.18 | Swift, server as helper | terminal in a browser | yes / yes | yes / yes | not tried yet | its server didn't start, but the test had installed the app as root and it changes its own files. To be repeated as a user | 63 s | 115 to 258 MB |
+| CMTrace Open | 1.6.4 | Tauri (Rust, WebKit) | opens a log | yes / yes | yes / yes | not tried yet | 1 jump table not followed, not met so far | 32 s | 37 to 146 MB |
+| Zen | 0.31.2 | Go (Wails, WebKit) | window and settings, filter not switched on | yes / yes | yes / yes | window yes, settings not tried | - | 14 s | 23 to 107 MB |
+| LocalSend | 1.19.1 | Flutter | finds itself on the network | yes / yes | no / no | no | runs without a window: Flutter needs Metal, which the test system doesn't have. Needs a real PC | 55 s | 155 to 293 MB |
+| Vicinae | 0.31.2 | Qt | finds and starts an app | yes / yes | yes / yes | not tried yet | extensions can't work: it downloads its own Node for Apple silicon when it runs, and nothing translates that. 3 jump tables not followed, not met so far | 2 min | 112 to 521 MB |
+| Clementine | 1.4.11 | Qt, GStreamer | plays a file | yes / yes | yes / yes | not tried yet | 18 jump tables not followed, not met so far | 2 min | 219 to 768 MB |
 | Audacity | 4.0.2 | Qt, C++ | records silence, exports a file | yes / yes | - | - | to be seen: 2 jump tables not followed | 2 min | 133 to 502 MB |
 | DJV | 3.8.0 | C++, OpenGL | shows a picture sequence | yes / yes | - | - | to be seen: 1 jump table not followed | 50 s | 91 to 291 MB |
 | gopher64 | 1.2.8 | Rust, Vulkan | window and settings, no game | yes / yes | - | - | - | 2 min | 85 to 382 MB |
