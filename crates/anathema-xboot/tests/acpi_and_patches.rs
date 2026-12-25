@@ -3,7 +3,7 @@ use anathema_xboot::acpi::{
 };
 use anathema_xboot::macho::KBASE;
 use anathema_xboot::patches::{
-    apply_patch_in_buf, build_amd_cpuid_spoof_cave, cpuid_family_model, intel_needs_cpuid_spoof, commpage_enter_blob_fits, loadkexts_blob_fits,
+    apply_patch_in_buf, build_amd_cpuid_spoof_cave, spoof_model_stepping, HASWELL, WESTMERE, cpuid_family_model, intel_needs_cpuid_spoof, commpage_enter_blob_fits, loadkexts_blob_fits,
     patch_analytics_hub, patch_jmp_rel32, patch_pci_10bit_tags, patch_tsc_ratio_site, patch_xhci_intx, prepare_commpage_enter_blob,
     prepare_loadkexts_blob, relocate_marker_cave, relocate_marker_cave_in_place, relocate_placeholder, Patch,
     PatchOutcome, AMD_PATCHES, AMFI_STANDIN_PATCHES, COMMPAGE_ENTER_PLACEHOLDER, CSR_INTERNAL_PATCHES,
@@ -369,11 +369,11 @@ fn relocates_stub_blobs_amd_cpuid_cave_and_markers() {
     assert_eq!(&page[0xff0..0xff8], b"ANXQTNMB");
     assert_eq!(page[0xff8..0x1000], (KBASE + 0x207_f880).to_le_bytes());
 
-    // AMD CPUID Haswell spoof cave
+    // CPUID spoof cave, as Haswell
     let mut site = [0x80u8, 0x3d, 0, 0, 0, 0, 0x06];
     let mut cave = [0u8; 26];
     assert!(build_amd_cpuid_spoof_cave(
-        &mut site, &mut cave, 0xc4_dc00, 0x3e_7db5, 0x3e_7dbe, 0x10b_f14c, 0x10b_f14d, 0x10b_f150,
+        &mut site, &mut cave, 0xc4_dc00, 0x3e_7db5, 0x3e_7dbe, 0x10b_f14c, 0x10b_f14d, 0x10b_f150, HASWELL.0, HASWELL.1,
     ));
     assert_eq!(site[0], 0xe9);
     assert_eq!(site[5..7], [0x90, 0x90]);
@@ -389,6 +389,26 @@ fn relocates_stub_blobs_amd_cpuid_cave_and_markers() {
         i32::from_le_bytes(cave[22..26].try_into().unwrap()),
         (0x3e_7dbei64 - (0xc4_dc00i64 + 26)) as i32
     );
+
+    // the same cave as Westmere: only the model and stepping bytes differ
+    let mut w_site = [0x80u8, 0x3d, 0, 0, 0, 0, 0x06];
+    let mut w_cave = [0u8; 26];
+    assert!(build_amd_cpuid_spoof_cave(
+        &mut w_site, &mut w_cave, 0xc4_dc00, 0x3e_7db5, 0x3e_7dbe, 0x10b_f14c, 0x10b_f14d, 0x10b_f150, WESTMERE.0, WESTMERE.1,
+    ));
+    assert_eq!(w_site, site);
+    assert_eq!((w_cave[6], w_cave[13], w_cave[20]), (0x06, 0x2c, 0x02));
+    let mut want = cave;
+    want[13] = 0x2c;
+    want[20] = 0x02;
+    assert_eq!(w_cave, want);
+
+    // Westmere only for an Intel cpu without AVX (leaf 1 ecx bit 28)
+    let avx = 1u32 << 28;
+    assert_eq!(spoof_model_stepping(false, !avx), WESTMERE); // Silvermont, Airmont, Goldmont, Tremont
+    assert_eq!(spoof_model_stepping(false, avx), HASWELL); // Gracemont, and every newer Core
+    assert_eq!(spoof_model_stepping(true, !avx), HASWELL);
+    assert_eq!(spoof_model_stepping(true, avx), HASWELL);
 
     // which intel cpus the kernel refuses (leaf 1 eax values)
     assert_eq!(cpuid_family_model(0x000b_0671), (6, 0xb7));
