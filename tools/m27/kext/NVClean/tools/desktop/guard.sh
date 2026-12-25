@@ -7,8 +7,9 @@
 #     it works (3 s of processor time in the last 30 s: the first start of a new system makes every shader, with everything else going on), it gets up to
 #     10 minutes. A screen that stays black is taken back in any case;
 #   - WindowServer ended three times in that time;
-#   - on any boot line, the accelerator serves a display that NVClean did not light. With the changed cache macOS then runs without showing anything: seen in
-#     QEMU on its own graphics card, where the screen stayed at the boot text. (Without an accelerator, as with nvc=0, the desktop is there.);
+#   - on any boot line, the accelerator has a display pipe on a display that NVClean did not light. With the changed cache macOS then runs without showing
+#     anything: seen in QEMU on its own graphics card, where the screen stayed at the boot text. Without a pipe (another collection, a line without anaiop) or
+#     without an accelerator (nvc=0) the desktop is there, and it stays;
 #   - with nvc_pipe=1, nobody said within 10 minutes that the desktop can be seen (install.sh ok, or the test command). Once is enough, for all later starts.
 # Who says so in this start is believed: no picture is looked for any longer in it, and it counts as a good one from then on, also when it is cut off later.
 # An installation or an undo that was cut off is taken back at the next start as well. It needs no screen and no keyboard. MIT licence.
@@ -21,6 +22,7 @@ lim() { n=$1; o=$2; shift 2; "$@" > "$o" 2>/dev/null & lp=$!
 	while kill -0 $lp 2>/dev/null && [ $n -gt 0 ]; do sleep 0.2; n=$((n - 1)); done; kill -9 $lp 2>/dev/null; }
 num() { drop "$K/num"; lim 25 "$K/num" ioreg -r -c NVCleanFB -d 1; sed -n "s/.*\"NVCleanPipe$1\" = \([0-9]*\).*/\1/p" "$K/num" | head -1; }
 has() { drop "$K/num"; lim 25 "$K/num" ioreg -r -c "$1" -d 1; grep -q "$2" "$K/num"; }
+pipes() { has AnathemaGA '"AnathemaDisplayPipeFramebuffers"\|"IOAccelDisplayPipeCapabilities"' || case " $(sysctl -n kern.bootargs) " in *" anaiop="[1-9]*) true;; *) false;; esac; }
 to_sticks() { for v in /Volumes/*/desktop /Volumes/*/card/desktop; do [ -f "$v/i" ] && cp -X "$O" "$v/guard-log.txt" && cp -X "$W" "$v/guard-why.txt"; done; }
 cpu() { ps -o time= -p "${1:-0}" 2>/dev/null | awk -F: '{ s = 0; for (i = 1; i <= NF; i++) s = s * 60 + $i; print int(s) }'; }     # seconds of processor time
 BOOT=$(sysctl -n kern.bootsessionuuid 2>/dev/null)     # another one at every start
@@ -60,7 +62,7 @@ while :; do
 	if [ $((t - tc)) -ge $LOOK ]; then c=$(cpu "$p"); c=${c:-0}; [ $((c - c0)) -ge $WORK ] && busy=1 || busy=; c0=$c; tc=$t; fi
 	if [ $t -ge $WAIT ]; then
 		[ -n "$seen" ] || way_back "no login window after $t s"
-		has AnathemaGA "class AnathemaGA" && ! has NVCleanFB '"NVCleanNativeMode"' && way_back "the accelerator is on a display that NVClean did not light: nothing would be shown"
+		has AnathemaGA "class AnathemaGA" && pipes && ! has NVCleanFB '"NVCleanNativeMode"' && way_back "the accelerator is on a display that NVClean did not light: nothing would be shown"
 		if [ $KIND = card ] && [ -z "$pic$said" ]; then
 			[ -n "$busy" ] || way_back "no picture on the card's display after $t s, and WindowServer is not working on one"
 			[ $t -lt $SAY ] || way_back "no picture on the card's display after $t s"
@@ -72,4 +74,5 @@ while :; do
 	nap
 done
 [ $KIND = card ] && [ -f "$K/seen" ] && echo good > "$K/state"
+[ -n "$BOOT" ] && [ "$(cat "$K/seen" 2>/dev/null)" = "$BOOT" ] && echo "$BOOT" > "$K/noted"      # said in the last moment
 drop "$K/twice"; drop "$K/run"; say "all is well after $t s ($KIND boot, $ends restarts of WindowServer)"

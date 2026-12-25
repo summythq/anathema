@@ -72,7 +72,7 @@ guard, then the preference file, and last the new file over the old one in one r
   fresh system makes every shader and has much else to do. A screen that stays black is taken back in any case,
 - WindowServer ended three times in that time,
 - with `nvc_pipe=1`, nobody said within ten minutes that the desktop can be seen (`card/i ok`). Once is enough. From then on the guard looks for no picture in that start, and `card/i ok` says so only when the guard has noted it,
-- on any boot line, the accelerator is on a display that NVClean did not light, 150 s after the start.
+- on any boot line, the accelerator has a display pipe on a display that NVClean did not light, 150 s after the start. Without a pipe (other drivers without NVClean, a line without `anaiop`) the desktop is there and nothing is taken back; an older guard did that too (QEMU, 24 December 2026).
 
 It also finishes an installation or an undo that was cut off. Its log is `/private/var/db/anathema-desktop.log`, and a copy goes to the stick if that is there.
 

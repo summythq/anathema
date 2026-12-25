@@ -8,7 +8,7 @@ one() { # NAME STATE KIND  RESULT(kept|back) FROM TO  LOGTEXT; the case's functi
 	sed "s#/private/var/db/anathema-desktop#$T/K#g; s#^case \"\${1:-install}\" in#case \"\${1:-install}\" in\nback) state undone; exit 0;;#" "$here/install.sh" > "$T/K/i"
 	cat > "$T/bin/x" <<X
 #!/bin/bash
-T="$T"; KIND="$3"; now=\$(cat \$T/now); pid() { echo 100; }; cpu() { echo 5; }; pic() { echo 0; }; at() { :; }; . \$T/case
+T="$T"; KIND="$3"; now=\$(cat \$T/now); pid() { echo 100; }; cpu() { echo 5; }; pic() { echo 0; }; at() { :; }; lit() { echo '"NVCleanNativeMode" = 1'; }; pipes() { :; }; args() { :; }; . \$T/case
 case "\$(basename "\$0") \$*" in
 "sleep 3") echo \$((now + 3)) > \$T/now; now=\$((now + 3)); at;;
 "sleep 0"*) /bin/sleep 0.01;;
@@ -16,15 +16,15 @@ case "\$(basename "\$0") \$*" in
 "pgrep -x WindowServer") pid;;
 "pgrep "*) [ -n "\$(pid)" ] && echo 90;;
 "ps "*) s=\$(cpu); echo "\$((s / 60)):\$((s % 60)).00";;
-"ioreg -r -c NVCleanFB"*) echo '"NVCleanPipePicture" = '\$(pic); echo '"NVCleanNativeMode" = 1';;
-"ioreg "*) echo "class AnathemaGA";;
+"ioreg -r -c NVCleanFB"*) echo '"NVCleanPipePicture" = '\$(pic); lit;;
+"ioreg "*) echo "class AnathemaGA"; pipes;;
 "sysctl -n kern.bootsessionuuid") echo S-1;;
-"sysctl "*) [ \$KIND = card ] && echo "a nvc_pipe=1 b" || echo "a b";;
+"sysctl "*) [ \$KIND = card ] && echo "a nvc_pipe=1 b" || echo "a \$(args) b";;
 "id "*) echo 0;; "sw_vers "*) echo 26C62;; "shutdown "*) echo "\$now" > \$T/restart;;
 esac
 X
 	chmod 755 "$T/bin/x"; for c in sleep pgrep ps ioreg sysctl id sw_vers shutdown dmesg sync reboot; do ln -s x "$T/bin/$c"; done
-	PATH="$T/bin:$PATH" timeout 100 sh "$T/K/g" > "$T/out" 2>&1; local e=$? t; t=$(cat "$T/now"); local st; st=$(cat "$T/K/state"); local r=kept; [ "$st" = undone ] && [ -f "$T/restart" ] && r=back
+	PATH="$T/bin:$PATH" timeout 100 sh "$T/K/g" > "$T/out" 2>&1; local e=$? t; t=$(cat "$T/now"); [ -z "$8" ] || for i in $(seq 60); do grep -q "$8" "$T/ok" 2>/dev/null && break; /bin/sleep 0.05; done; local st; st=$(cat "$T/K/state"); local r=kept; [ "$st" = undone ] && [ -f "$T/restart" ] && r=back
 	if [ $e = 0 ] && [ $r = "$4" ] && [ "$t" -ge "$5" ] && [ "$t" -le "$6" ] && grep -q "$7" "$T/K/log" && { [ -z "$8" ] || grep -q "$8" "$T/ok"; } && { [ $r = back ] || [ ! -e "$T/K/run" ]; }; then echo "ok    $1: $r after $t s"
 	else echo "FAIL  $1: exit $e, $r after $t s, state $st"; sed 's/^/      /' "$T/K/log" "$T/out" "$T/ok" 2>/dev/null; : > "$W/bad"; fi; }
 OK='sh $T/K/i ok > $T/ok 2>&1'
@@ -47,4 +47,9 @@ one no-windowserver new card back 150 156 "no login window" <<< 'pid() { :; }' &
 RUN=1 one first-start-cut-off new card back 0 0 "did not get to its end" <<< '' &
 RUN=1 one good-start-cut-off-once good card kept 150 156 "did not get to its end" <<< 'pic() { echo 1; }' &
 RUN=1 TWICE=1 one good-start-cut-off-twice good card back 0 0 "two starts in a row" <<< '' &
+one other-drivers-no-pipe good normal kept 150 156 "all is well" <<< 'lit() { :; }' &
+one other-drivers-no-pipe-0 good normal kept 150 156 "all is well" <<< 'lit() { :; }; args() { echo anaiop=0; }' &
+one other-display-with-pipe good normal back 150 156 "did not light" <<< $'lit() { :; }; pipes() { echo \'"AnathemaDisplayPipeFramebuffers" = (1)\'; }' &
+one other-display-offers-a-pipe good normal back 150 156 "did not light" <<< $'lit() { :; }; pipes() { echo \'"IOAccelDisplayPipeCapabilities" = {}\'; }' &
+one other-display-by-the-line good normal back 150 156 "did not light" <<< 'lit() { :; }; args() { echo anaiop=1; }' &
 wait; [ ! -e "$W/bad" ] && echo "guardcheck: ok" || { echo "guardcheck: FAILED"; exit 1; }
