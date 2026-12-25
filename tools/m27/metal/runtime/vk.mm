@@ -1064,12 +1064,12 @@ uint64_t AnaVk::completed()
 	return v;
 }
 
-VkCommandPool AnaVk::takePool()
+AnaVk::Pool *AnaVk::takePool()
 {
 	{
 		std::lock_guard<std::mutex> g(poolLock);
 		if (!pools.empty()) {
-			VkCommandPool p = pools.back();
+			Pool *p = pools.back();
 			pools.pop_back();
 			return p;
 		}
@@ -1077,25 +1077,38 @@ VkCommandPool AnaVk::takePool()
 	VkCommandPoolCreateInfo ci{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
 	ci.queueFamilyIndex = queueFamily;
 	ci.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT;
-	VkCommandPool p = VK_NULL_HANDLE;
-	vkCreateCommandPool(dev, &ci, nullptr, &p);
+	Pool *p = new Pool;
+	vkCreateCommandPool(dev, &ci, nullptr, &p->pool);
 	return p;
 }
 
-void AnaVk::givePool(VkCommandPool p)
+VkCommandBuffer AnaVk::nextCb(Pool *p)
 {
-	vkResetCommandPool(dev, p, 0);
+	if (p->used == p->cbs.size()) {
+		VkCommandBufferAllocateInfo ai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+		ai.commandPool = p->pool;
+		ai.commandBufferCount = 1;
+		VkCommandBuffer cb = VK_NULL_HANDLE;
+		if (vkAllocateCommandBuffers(dev, &ai, &cb) != VK_SUCCESS)
+			return VK_NULL_HANDLE;
+		p->cbs.push_back(cb);
+		++madeCbs;
+	}
+	return p->cbs[p->used++];
+}
+
+void AnaVk::givePool(Pool *p)
+{
+	vkResetCommandPool(dev, p->pool, 0);
+	p->used = 0;
 	std::lock_guard<std::mutex> g(poolLock);
 	pools.push_back(p);
 }
 
-static uint64_t submitOnce(AnaVk *vk, VkCommandPool pool, const std::function<void(VkCommandBuffer)> &rec)
+static uint64_t submitOnce(AnaVk *vk, AnaVk::Pool *pool, const std::function<void(VkCommandBuffer)> &rec)
 {
-	VkCommandBufferAllocateInfo ai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
-	ai.commandPool = pool;
-	ai.commandBufferCount = 1;
-	VkCommandBuffer cb;
-	vk->vkAllocateCommandBuffers(vk->dev, &ai, &cb);
+	VkCommandBuffer cb = vk->nextCb(pool);
+	if (!cb) return 0;
 	VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
 	bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
 	vk->vkBeginCommandBuffer(cb, &bi);
@@ -1107,7 +1120,7 @@ static uint64_t submitOnce(AnaVk *vk, VkCommandPool pool, const std::function<vo
 
 bool AnaVk::immediate(const std::function<void(VkCommandBuffer)> &rec)
 {
-	VkCommandPool pool = takePool();
+	Pool *pool = takePool();
 	uint64_t v = submitOnce(this, pool, rec);
 	bool ok = v && wait(v);
 	givePool(pool);
@@ -1117,7 +1130,7 @@ bool AnaVk::immediate(const std::function<void(VkCommandBuffer)> &rec)
 bool AnaVk::later(const std::function<void(VkCommandBuffer)> &rec, std::shared_ptr<void> keep)
 {
 	collectLater();
-	VkCommandPool pool = takePool();
+	Pool *pool = takePool();
 	uint64_t v = submitOnce(this, pool, rec);
 	if (!v) {
 		givePool(pool);

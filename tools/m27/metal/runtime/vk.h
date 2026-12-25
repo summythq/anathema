@@ -156,15 +156,19 @@ public:
 	uint64_t watchdogNs = 0; // a command buffer segment not done by then ends with Timeout (R4.14.3)
 
 	// command buffers come from pools that are recycled whole after their work completed
-	VkCommandPool takePool();
-	void givePool(VkCommandPool p);
+	// (resetting a pool frees none of its command buffers: they are recorded again, a new one is made only when none is left)
+	struct Pool { VkCommandPool pool = VK_NULL_HANDLE; std::vector<VkCommandBuffer> cbs; size_t used = 0; };
+	Pool *takePool();                          // one owner until givePool
+	VkCommandBuffer nextCb(Pool *p);           // not begun yet, handed out once per takePool; null on failure
+	void givePool(Pool *p);                    // only when the GPU is through with all of them
+	std::atomic<long> madeCbs{0};
 	// runs `rec` in a command buffer and waits for it (zeroing Private memory, small copies)
 	bool immediate(const std::function<void(VkCommandBuffer)> &rec);
 	// the same without the wait: for work whose outcome only later submissions need (one queue, in order, each begins with
 	// a barrier). keep lives until the GPU is through
 	bool later(const std::function<void(VkCommandBuffer)> &rec, std::shared_ptr<void> keep);
 	void collectLater();                       // gives back what later() held and the GPU has finished
-	struct Later { uint64_t value; VkCommandPool pool; std::shared_ptr<void> keep; };
+	struct Later { uint64_t value; Pool *pool; std::shared_ptr<void> keep; };
 	std::vector<Later> laters;
 	std::mutex laterLock;
 
@@ -174,7 +178,7 @@ private:
 	VkSemaphore timeline = VK_NULL_HANDLE;
 	uint64_t timelineNext = 0;
 	std::mutex poolLock;
-	std::vector<VkCommandPool> pools;
+	std::vector<Pool *> pools;
 	std::mutex slotLock;
 	std::vector<uint32_t> slotFree[5];
 	uint32_t slotNext[5] = {0, 0, 0, 0, 0};

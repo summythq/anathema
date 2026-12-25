@@ -2,13 +2,15 @@
 // rttest: the runtime conformance cases of spec 06-tests/04 (RT-1-xx) through the public Metal API, on the system
 // default device. Prints one PASS/FAIL line per case with what was observed. RT-1-40, 41 and 43 run child processes
 // of this binary (--child...). RT-1-41 uses the layer's test hooks (ANATHEMA_METAL_TEST_LOSE, a command buffer label
-// that reports device loss; ANATHEMA_METAL_WATCHDOG_MS) instead of faulting a real GPU. 56 is T-AIR-56 (reflection).
+// that reports device loss; ANATHEMA_METAL_WATCHDOG_MS) instead of faulting a real GPU. 56 is T-AIR-56 (reflection),
+// 57 the memory of a program that runs for long.
 //   rttest [CASE-NUMBER...]
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #import <QuartzCore/QuartzCore.h>
 #include <stdatomic.h>
 #include <crt_externs.h>
+#include <mach/mach.h>
 #include <mach-o/dyld.h>
 #include <signal.h>
 #include <spawn.h>
@@ -89,6 +91,13 @@ static id<MTLCommandBuffer> run1(NSString *k, NSArray *bufs, MTLSize grid, MTLSi
 	[cb commit];
 	[cb waitUntilCompleted];
 	return cb;
+}
+
+static uint64_t footprint(void)
+{
+	task_vm_info_data_t i;
+	mach_msg_type_number_t n = TASK_VM_INFO_COUNT;
+	return task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&i, &n) == KERN_SUCCESS ? i.phys_footprint : 0;
 }
 
 static uint32_t busyIters; // ~50 ms on one thread
@@ -1023,6 +1032,31 @@ int main(int argc, char **argv)
 			result(43, ok, @"exit with ~2 s in flight: %s after %.2f s (%@), crash reports %lu -> %lu; next process %s",
 			       WIFEXITED(st) ? "exited" : "killed/signalled", secs, [o1 stringByReplacingOccurrencesOfString:@"\n" withString:@" "],
 			       (unsigned long)before, (unsigned long)after, WIFEXITED(st2) && !WEXITSTATUS(st2) ? "works" : "FAILS");
+		}
+		if (want(only, 57)) { // a long-running program: memory follows the command buffers in flight, not all it ever made
+			id<MTLBuffer> n = buf(256);
+			memset(n.contents, 0, n.length);
+			uint64_t before = 0;
+			for (uint32_t i = 0; i < 22000; i++) @autoreleasepool {
+				if (i == 2000) before = footprint();
+				id<MTLCommandBuffer> cb = [queue commandBuffer];
+				for (int part = 0; part < 2; part++) { // the event ends a segment: two Vulkan command buffers
+					id<MTLComputeCommandEncoder> e = [cb computeCommandEncoder];
+					[e setComputePipelineState:pso(@"inc")];
+					[e setBuffer:n offset:0 atIndex:0];
+					[e dispatchThreads:MTLSizeMake(64, 1, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+					[e endEncoding];
+					if (!part) [cb encodeSignalEvent:[dev newSharedEvent] value:1];
+				}
+				[cb commit];
+				if (i % 8 == 7) [cb waitUntilCompleted]; // up to 8 in flight
+			}
+			double grown = ((double)footprint() - (double)before) / 1048576;
+			uint32_t bad = 0;
+			for (int i = 0; i < 64; i++) bad += ((uint32_t *)n.contents)[i] != 44000; // each ran exactly once
+			printf("%s T-MEM-57 20000 command buffers grew the program by %.1f MB (at most 16), %u of 64 counts wrong\n",
+			       before && grown < 16 && !bad ? "PASS" : "FAIL", grown, bad);
+			if (before && grown < 16 && !bad) passes++; else fails++;
 		}
 		if (want(only, 56)) { // T-AIR-56: reflection from the AIR metadata, air.arg_unused -> isUsed NO
 			MTLComputePipelineReflection *r = nil;

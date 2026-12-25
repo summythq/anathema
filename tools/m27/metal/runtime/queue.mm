@@ -583,7 +583,7 @@ static FrameTimes *frameTimes(AnaVk *vk)
 	MTLCommandBufferErrorOption _errorOptions;
 	std::atomic<int> _status;
 	NSError *_error;
-	VkCommandPool _pool;
+	AnaVk::Pool *_pool;
 	std::vector<AnaSegment> _segs;
 	BOOL _needSegment;
 	std::vector<AnaAlloc> _uploads;
@@ -646,7 +646,7 @@ static FrameTimes *frameTimes(AnaVk *vk)
 	if (gCallTimes) _callMark = anaCallMark();
 	long live = ++gLiveCommandBuffers, made = ++gMadeCommandBuffers;
 	if ((made & 255) == 0) // a leak of command buffers (and what they keep) shows here
-		anaLog("command buffers: %ld made, %ld alive", made, live);
+		anaLog("command buffers: %ld made, %ld alive, %ld in Vulkan", made, live, _vk->madeCbs.load());
 	return self;
 }
 
@@ -678,10 +678,7 @@ static std::atomic<long> gLiveCommandBuffers{0}, gMadeCommandBuffers{0};
 {
 	if (_needSegment) {
 		AnaSegment s;
-		VkCommandBufferAllocateInfo ai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
-		ai.commandPool = _pool;
-		ai.commandBufferCount = 1;
-		_vk->vkAllocateCommandBuffers(_vk->dev, &ai, &s.cb);
+		s.cb = _vk->nextCb(_pool);
 		VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
 		bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
 		_vk->vkBeginCommandBuffer(s.cb, &bi);
@@ -722,10 +719,7 @@ static std::atomic<long> gLiveCommandBuffers{0}, gMadeCommandBuffers{0};
 - (VkCommandBuffer)prologueCb
 {
 	if (!_prologue) {
-		VkCommandBufferAllocateInfo ai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
-		ai.commandPool = _pool;
-		ai.commandBufferCount = 1;
-		_vk->vkAllocateCommandBuffers(_vk->dev, &ai, &_prologue);
+		_prologue = _vk->nextCb(_pool);
 		VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
 		bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
 		_vk->vkBeginCommandBuffer(_prologue, &bi);
