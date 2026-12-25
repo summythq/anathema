@@ -50,6 +50,9 @@ static NSString *const kTexSource = @"#include <metal_stdlib>\n"
 	"  constexpr sampler pix(coord::pixel, filter::nearest);\n"
 	"  constexpr sampler rep(filter::nearest, address::repeat);\n"
 	"  out[3 * i] = t.sample(lin, uv[i], level(0)); out[3 * i + 1] = t.sample(pix, uv[i] * 16.0, level(0)); out[3 * i + 2] = t.sample(rep, uv[i] + 1.0, level(0)); }\n"
+	"kernel void k_dynoffset(texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]], device float4 *out [[buffer(0)]],\n"
+	"                        const device int2 *off [[buffer(1)]], uint i [[thread_position_in_grid]]) {\n"
+	"  out[i] = t.sample(s, float2(1.5 / 4.0), level(0), off[i]); }\n"
 	"kernel void k_gather(texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]], device float4 *out [[buffer(0)]]) {\n"
 	"  out[0] = t.gather(s, float2(0.5, 0.5)); out[1] = t.gather(s, float2(0.5, 0.5), int2(0), component::y); }\n"
 	"kernel void k_compare(depth2d<float> d [[texture(0)]], sampler s [[sampler(0)]], device float *out [[buffer(0)]], uint i [[thread_position_in_grid]]) {\n"
@@ -853,6 +856,23 @@ static void textureCases(void)
 				}
 		}
 		result("tex-constsampler", ok && !bad, @"linear/pixel/repeat constexpr samplers at texel centres: %d of 6 wrong", bad);
+	}
+	// a texel offset that is not a constant (MPSImageLanczosScale samples like this)
+	{
+		id<MTLTexture> t = tex2d(MTLPixelFormatRGBA8Unorm, 4, 4, NO, MTLTextureUsageShaderRead);
+		uint8_t px[64];
+		for (int i = 0; i < 16; i++) { px[4 * i] = 10 * (i % 4); px[4 * i + 1] = 10 * (i / 4); px[4 * i + 2] = 0; px[4 * i + 3] = 255; }
+		[t replaceRegion:MTLRegionMake2D(0, 0, 4, 4) mipmapLevel:0 withBytes:px bytesPerRow:16];
+		int off[8] = {0, 0, 1, 0, -1, 2, 2, -1}; // from texel (1,1)
+		id<MTLBuffer> ob = [dev newBufferWithBytes:off length:sizeof off options:MTLResourceStorageModeShared];
+		id<MTLBuffer> out = [dev newBufferWithLength:64 options:MTLResourceStorageModeShared];
+		id<MTLSamplerState> nearest = samplerWith(MTLSamplerMinMagFilterNearest, MTLSamplerMipFilterNotMipmapped, MTLSamplerAddressModeClampToEdge, MTLCompareFunctionNever, 0);
+		BOOL ok = runKernel(kernelNamed(@"k_dynoffset"), MTLSizeMake(4, 1, 1), @[t], @[nearest], @[out, ob]);
+		const float *o = out.contents;
+		int bad = 0;
+		for (int i = 0; i < 4; i++)
+			if (!near4(o + 4 * i, 10 * (1 + off[2 * i]) / 255.f, 10 * (1 + off[2 * i + 1]) / 255.f, 0, 1, 1e-6f)) bad++;
+		result("tex-dynoffset", ok && !bad, @"4 variable offsets: %d wrong", bad);
 	}
 	// gather (03 §10.6: the footprint order needs no reordering)
 	{

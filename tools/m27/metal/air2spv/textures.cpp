@@ -739,9 +739,9 @@ Id Translator::textureCall(CallInst *ci, const std::string &name)
 	if (offPresentV && constInt(offPresentV) && offV && !isZero(offV)) {
 		offset = value(offV);
 		constOffset = isa<Constant>(offV);
-		if (!constOffset && !gather)
-			throw Unsupported("non-constant texel offset on a sample (03 §10.6)");
-		if (!constOffset) {
+		if (!constOffset && !gather && !explicitLod)
+			throw Unsupported("non-constant texel offset on a sample with an implicit level or gradients (03 §10.6)");
+		if (!constOffset && gather) {
 			if (!opt.gatherExtended)
 				throw Unsupported("non-constant gather offset without shaderImageGatherExtended");
 			b.capability(spv::CapabilityImageGatherExtended);
@@ -763,6 +763,22 @@ Id Translator::textureCall(CallInst *ci, const std::string &name)
 			minLod = 0;
 		} else if (!(lodV && isZero(lodV)))
 			bias = v;
+	}
+	// Vulkan wants a constant Offset on a sample. A variable one (MPSImageLanczosScale) moves the coordinate by whole texels
+	// of the level instead: exact on one level, a blend of two levels takes both offsets from the nearer one's size
+	if (offset && !constOffset && !gather) {
+		b.capability(spv::CapabilityImageQuery);
+		unsigned n = tn.coords;
+		Id vu = n == 1 ? tU32 : b.tVec(tU32, n), vf = n == 1 ? f32 : b.tVec(f32, n), half = b.cFloatBits(f32, 0x3f000000);
+		Id lvl = b.op(spv::OpConvertFToU, tU32, {fop(spv::OpFAdd, f32, {b.op(spv::OpExtInst, f32, {b.glsl450(), 40 /* FMax */, lod, b.cFloatBits(f32, 0)}), half})});
+		Id sz = b.op(spv::OpImageQuerySizeLod, n == 1 && !tn.arrayed ? tU32 : b.tVec(tU32, n + (tn.arrayed ? 1 : 0)), {img, lvl});
+		if (tn.arrayed)
+			sz = n == 1 ? b.op(spv::OpCompositeExtract, tU32, {sz, 0}) : b.op(spv::OpVectorShuffle, vu, {sz, sz, 0, 1});
+		Id d = fop(spv::OpFDiv, vf, {b.op(spv::OpConvertSToF, vf, {offset}), b.op(spv::OpConvertUToF, vf, {sz})});
+		if (tn.arrayed) // the layer behind the coordinates stays
+			d = append(d, n, b.cFloatBits(f32, 0), f32);
+		coord = fop(spv::OpFAdd, tn.arrayed ? b.tVec(f32, n + 1) : vf, {coord, d});
+		offset = 0;
 	}
 	if (bias) { mask |= spv::ImageOperandsBiasMask; opnds.push_back(bias); }
 	if (lod) { mask |= spv::ImageOperandsLodMask; opnds.push_back(lod); }

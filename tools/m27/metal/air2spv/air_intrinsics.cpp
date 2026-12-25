@@ -90,6 +90,8 @@ Id Translator::airCall(CallInst *ci, const std::string &full)
 
 	if (isTextureCall(full))
 		return textureCall(ci, full); // textures.cpp
+	if (full.rfind("air.is_uniform.", 0) == 0)
+		return t->isIntegerTy(1) ? b.cBool(false) : iconst(*this, t, 0); // only a hint, the code behind "no" is right for every value
 	// pack/unpack of normalized integers (MSL §6.15): air.unpack.unorm4x8[_srgb].v4f32 / .v4f16, air.pack.snorm2x16.v2f32, ...
 	if (full.rfind("air.unpack.", 0) == 0 || full.rfind("air.pack.", 0) == 0) {
 		bool unpack = full[4] == 'u';
