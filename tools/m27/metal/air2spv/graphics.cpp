@@ -39,8 +39,8 @@ Id Translator::ifaceType(Type *t, IfaceVar &iv)
 	if (s->isFloatTy() || s->isHalfTy()) {
 		iv.kind = 'f';
 		comp = b.tFloat(32);
-	} else if (s->isIntegerTy() && s->getIntegerBitWidth() <= 32 && s->getIntegerBitWidth() > 1) {
-		iv.kind = 'u'; // signedness of the value is the shader's business; the bits are what Vulkan carries
+	} else if (s->isIntegerTy() && s->getIntegerBitWidth() <= 32) {
+		iv.kind = 'u'; // signedness of the value is the shader's business; the bits are what Vulkan carries, a bool as 0 or 1
 		comp = tU32;
 	} else
 		throw Unsupported("interface value of type " + typeName(t));
@@ -54,15 +54,24 @@ Id Translator::toIface(Id v, Type *t, Id ifType)
 		return v;
 	if (s->isHalfTy())
 		return b.op(spv::OpFConvert, ifType, {v});
+	if (s->isIntegerTy(1)) { // SPIR-V has no bool in an interface
+		Id one = b.cU32(1), zero = b.cU32(0);
+		if (auto *vt = dyn_cast<FixedVectorType>(t)) {
+			one = b.cComposite(ifType, std::vector<Id>(vt->getNumElements(), one));
+			zero = b.cNull(ifType);
+		}
+		return b.op(spv::OpSelect, ifType, {v, one, zero});
+	}
 	return b.op(spv::OpUConvert, ifType, {v}); // narrow integers: zero-extended bits
 }
 
 Id Translator::fromIface(Id v, Type *t, Id ifType)
 {
-	(void)ifType;
 	Type *s = t->getScalarType();
 	if (s->isFloatTy() || s->isIntegerTy(32))
 		return v;
+	if (s->isIntegerTy(1))
+		return b.op(spv::OpINotEqual, mapType(t), {v, b.cNull(ifType)});
 	if (s->isHalfTy())
 		return b.op(spv::OpFConvert, mapType(t), {v});
 	return b.op(spv::OpUConvert, mapType(t), {v});
