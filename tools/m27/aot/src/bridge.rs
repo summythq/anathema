@@ -596,6 +596,9 @@ pub enum Kind {
     Chkstk,
     /// a TLV descriptor's thunk: call the one dyld installed in the descriptor, not __tlv_bootstrap itself
     Tlv,
+    /// `_dyld_lazy_load`: the thunk of a lazily loaded function calls it before the first call goes on to the function, and
+    /// has saved x0 and x1 only. The helper keeps the other registers, which hold that call's arguments
+    LazyLoad,
     /// `objc_release_x8` and friends: the plain function with its argument in register `reg` (see `reg_arg`)
     RegArg(RegArg),
     /// a SecureTransport call with an `SSLCipherSuite` array or pointer: 16 bits wide on arm64, 32 on x86_64; the
@@ -1156,6 +1159,9 @@ pub fn classify(name: &str) -> Kind {
     if name == "__tlv_bootstrap" {
         return Kind::Tlv;
     }
+    if name == "__dyld_lazy_load" {
+        return Kind::LazyLoad;
+    }
     if let Some(r) = reg_arg(name) {
         return Kind::RegArg(r);
     }
@@ -1454,6 +1460,9 @@ pub fn emit(imports: &[(usize, String)]) -> (String, String) {
             Kind::Tlv => {
                 let _ = writeln!(c, "void B_{i}(cpu_t *c) {{ aot_tlv(c); }}");
             }
+            Kind::LazyLoad => {
+                let _ = writeln!(c, "void B_{i}(cpu_t *c) {{ aot_dyld_lazy_load(c); }}");
+            }
             Kind::SslCipher(how) => {
                 let _ = writeln!(c, "void B_{i}(cpu_t *c) {{ extern char t_{i}[] __asm__({}); aot_ssl_cipher(c, (u64)t_{i}, {how}); }}", quote(name));
             }
@@ -1647,6 +1656,8 @@ mod csig_db_tests {
         assert!(db.windows(2).all(|w| w[0].0 < w[1].0));
         assert!(matches!(super::classify("_swift_dynamicCast"), super::Kind::RetExt('B')));
         assert!(matches!(super::classify("_CFEqual"), super::Kind::RetExt('C')));
+        // keeps the arguments of the call it is on the way to: never a generic call, which writes x2 and x3
+        assert!(matches!(super::classify("__dyld_lazy_load"), super::Kind::LazyLoad));
     }
     #[test]
     fn narrow_ret() {

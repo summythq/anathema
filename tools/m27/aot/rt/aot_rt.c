@@ -1729,8 +1729,13 @@ void aot_icall(cpu_t *c, u64 target) {
  * LC_LAZY_LOAD_DYLIB_INFO). dyld ends the program when the library does not exist, which a strong import never lets
  * happen on arm64: Preview's CoreUSDEdit is in the arm64 cache only, and opening one of its menus asks whether the
  * document is a UsdDocument. Without the library a class is nil (isKindOfClass: says no), a function returns 0 and a
- * constant is 0, so only the feature is missing. The blob's layout: link.rs lazy_load_for_x86. */
-void aot_dyld_lazy_load(u32 *loaded, const void *mh) {
+ * constant is 0, so only the feature is missing. The blob's layout: link.rs lazy_load_for_x86.
+ * The caller is the thunk of a lazily loaded function on its way to that function: it saves x0 and x1 and relies on the
+ * helper to keep the rest. As a plain call this wrote rcx and r8 into x2 and x3, and xpcproxy handed XPCSupport a path
+ * pointer of 0x1b6 (every login item of an app crashed at each start). Nothing in c is written here. */
+void aot_dyld_lazy_load(cpu_t *c) {
+    u32 *loaded = (u32 *)c->x[0];
+    const void *mh = (const void *)c->x[1];
     const u8 *base = mh, *p = base + 32, *info = NULL;
     u64 text = 0, linkedit = 0; /* linkedit: what to add to a file offset in there */
     for (u32 n = *(const u32 *)(base + 16); n && !info; n--, p += *(const u32 *)(p + 4)) {

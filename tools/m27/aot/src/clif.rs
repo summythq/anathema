@@ -3907,7 +3907,7 @@ pub fn bridges(
         if std::env::var_os("M27AOT_CL_BRIDGE_LOG").is_some() {
             eprintln!("m27aot-bridge: B_{i} {name} {}", format!("{kind:?}").split(['(', ' ', '{']).next().unwrap_or(""));
         }
-        if !matches!(kind, Kind::Generic | Kind::Chkstk | Kind::Tlv | Kind::Fenv(_) | Kind::RegArg(_) | Kind::VaList(..) | Kind::VaFmtVia(..) | Kind::SetJmp(_) | Kind::LongJmp(_)) {
+        if !matches!(kind, Kind::Generic | Kind::Chkstk | Kind::Tlv | Kind::LazyLoad | Kind::Fenv(_) | Kind::RegArg(_) | Kind::VaList(..) | Kind::VaFmtVia(..) | Kind::SetJmp(_) | Kind::LongJmp(_)) {
             targets.insert((i, x.clone()));
         }
         let mut body: Box<dyn FnMut(&mut Br, &[Value])> = match kind {
@@ -3943,6 +3943,9 @@ pub fn bridges(
             }),
             Kind::Tlv => Box::new(|b, _| {
                 b.call("aot_tlv", &[I64], None, &[b.c]);
+            }),
+            Kind::LazyLoad => Box::new(|b, _| {
+                b.call("aot_dyld_lazy_load", &[I64], None, &[b.c]);
             }),
             Kind::SslCipher(how) => Box::new(move |b, _| {
                 let t = b.slot(&ts);
