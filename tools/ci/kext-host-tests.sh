@@ -43,4 +43,6 @@ CC=clang bash "$K/AnathemaHDA/test/run.sh" >/dev/null
 echo "ok"
 echo "== AnathemaWiFi/test/run.sh"
 bash "$K/AnathemaWiFi/test/run.sh"
+echo "== AnathemaGen9/tests/run.sh"
+bash "$K/AnathemaGen9/tests/run.sh"
 echo "all kext host tests passed"
