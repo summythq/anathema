@@ -58,11 +58,11 @@ const PATCHES: [Patch; 19] = [
     patch!("", 144140761, [0x9b, 0x04, 0x00, 0x00, 0x00], [0x1b, 0x48, 0x1b, 0xbc, 0xfa], "unwind273 libdispatch CIE personality -> ___objc_personality_v0"),
 ];
 
-/// The patches of the cache file `rel`. `gpu` (`--gpu`): fix40 stays out and CoreDisplay's vendor byte goes in.
+/// The patches of the cache file `rel`. `gpu` (`--gpu`): fix40 stays out, CoreDisplay's vendor byte and INVERT go in.
 fn patches(rel: &str, gpu: bool) -> Vec<&'static Patch> {
     let of = |p: &&Patch| format!("{MAIN}{}", p.file) == rel;
     let mut v: Vec<&'static Patch> = PATCHES.iter().filter(|p| !(gpu && p.at == FIX40_AT && p.file.is_empty())).filter(of).collect();
-    v.extend(gpu.then_some(&VENDOR).filter(of));
+    v.extend([&VENDOR, &INVERT].into_iter().filter(|_| gpu).filter(of));
     v
 }
 
@@ -460,6 +460,17 @@ const VENDOR: Patch = patch!(
     [0x48, 0x83, 0xf8, 0xff, 0x0f, 0x94, 0xc0, 0xb9, 0x02, 0x00, 0x00, 0x00, 0x41, 0xbf, 0x08, 0x00, 0x00, 0x00, 0x44, 0x0f, 0x44, 0xf9],
     "gpu CoreDisplay vendor of an unknown framebuffer: integrated"
 );
+/// QuartzCore's `colorInvertDisplayAware` filter (26C62, CA::OGL::prepare_one_filter) asks the renderer's display whether it
+/// inverts its colours. Under SkyLight's Metal compositor that display is SkyLight's own small table of 14 functions
+/// (`_quartzcore_vtable`) and the call reads far behind its end: WindowServer jumped to 0 as soon as a window with such a
+/// layer was drawn. `je` -> `jmp` takes the way of a renderer without a display: colours not inverted.
+const INVERT: Patch = patch!(
+    "",
+    288039664,
+    [0x31, 0xdb, 0x48, 0x85, 0xff, 0x74, 0x47, 0x48, 0x8b, 0x07, 0xff, 0x50, 0x10, 0x48, 0x85, 0xc0],
+    [0x31, 0xdb, 0x48, 0x85, 0xff, 0xeb, 0x47, 0x48, 0x8b, 0x07, 0xff, 0x50, 0x10, 0x48, 0x85, 0xc0],
+    "gpu QuartzCore colorInvertDisplayAware does not ask SkyLight's display"
+);
 
 /// Whether the assets hold the Metal layer (both parts); a build without it still works, without Metal.
 pub fn has_metal_layer(assets: &Path) -> bool {
@@ -583,7 +594,7 @@ mod tests {
         let _ = fs::remove_dir_all(&d);
     }
 
-    /// `--gpu` leaves CoreDisplay's own code at fix40's site and sets the vendor byte 1 -> 2; every other patch stays,
+    /// `--gpu` leaves CoreDisplay's own code at fix40's site and adds the vendor byte and INVERT; every other patch stays,
     /// and the other cache files get the same patches either way.
     #[test]
     fn gpu_patches_leave_fix40_out_and_set_the_vendor_byte() {
@@ -591,7 +602,7 @@ mod tests {
         let (plain, gpu) = (at(super::MAIN, false), at(super::MAIN, true));
         assert!(plain.contains(&super::FIX40_AT) && !plain.contains(&super::VENDOR.at));
         let mut want: Vec<u64> = plain.iter().copied().filter(|a| *a != super::FIX40_AT).collect();
-        want.push(super::VENDOR.at);
+        want.extend([super::VENDOR.at, super::INVERT.at]);
         assert_eq!(gpu, want);
         for rel in super::caches().iter().filter(|r| *r != super::MAIN) {
             assert_eq!(at(rel, false), at(rel, true), "{rel}");
@@ -599,6 +610,9 @@ mod tests {
         let changed: Vec<_> = super::VENDOR.old.iter().zip(super::VENDOR.new).enumerate().filter(|(_, (o, n))| o != n).collect();
         assert_eq!(super::VENDOR.old.len(), super::VENDOR.new.len());
         assert_eq!(changed, [(8, (&1, &2))]);
+        let changed: Vec<_> = super::INVERT.old.iter().zip(super::INVERT.new).enumerate().filter(|(_, (o, n))| o != n).collect();
+        assert_eq!(super::INVERT.old.len(), super::INVERT.new.len());
+        assert_eq!(changed, [(5, (&0x74, &0xeb))]);
     }
 
     #[test]
