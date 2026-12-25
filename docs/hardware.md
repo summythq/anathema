@@ -24,7 +24,7 @@ These are reports from testers, mostly not repeated by us. They used different b
 | Intel NUC8 | Desktop | With 0.1.0 the PC then started Anathema instead of the other system. |
 | Dell XPS 8700, beside Linux | Desktop | Installed with a candidate of 0.1.2. Needed a fix for a black screen after the start menu, which is in the released 0.1.2. The picture stays at 800 by 600. |
 | HP laptop from 2017, beside Windows | Desktop | 0.1.1. Built-in keyboard and touchpad dead, USB keyboard works. White wallpaper. |
-| ASUS Vivobook M513UA, Ryzen 5 5500U | Booted | No keyboard or touchpad. |
+| ASUS Vivobook M513UA, Ryzen 5 5500U | Desktop, with a modified 0.1.2 | With the laptop drivers added: keyboard, touchpad, speakers, microphone, battery, brightness and lid sleep worked. With AnxWiFi80211 and MediaTek firmware added: Wi-Fi (MT7921) worked. 0.1.2 as released has no keyboard, touchpad or Wi-Fi. |
 | Lenovo ThinkPad T14s Gen 2 AMD, Ryzen 7 PRO 5850U | Desktop | Keyboard and trackpad dead. |
 | MacBook Pro 2019 (16 inch) | Booted from USB | Needs a changed loader for the T2 chip. It is on `main`, not in 0.1.2. |
 | HP 14 inch laptop, Core 3 100U (Raptor Lake) | Login window and desktop with local builds | Needs loader and driver changes that are not released. |
