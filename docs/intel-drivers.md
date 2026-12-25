@@ -20,7 +20,8 @@ says otherwise. All are vendor `8086`.
 | Graphics, 6th to 10th generation (Gen9) | kernel core started, on a model only | this plan | 9 steps |
 | Graphics, 10th (Ice Lake) and 11th generation | nothing for these chips | ask Knaphixis first, whose AnathemaXe drives the related Raptor Lake | see below |
 | Wi-Fi 9260, 9560, 9462, AX200 to AX211 | in main, off by default | done; faults only | a real card joining a network |
-| Wi-Fi 7260, 7265, 3160, 3165, 3168, 8260, 8265 | nothing | this plan | 6 steps |
+| Wi-Fi 8260, 8265 | written, off by default, on a fake card only | this plan | a real card |
+| Wi-Fi 7260, 7265, 3160, 3165, 3168 | nothing | this plan | 3 steps |
 | Wired (I217 to I219, I210, I225, I226, 10 Gbit) | in main | done | every id of the 4th to 11th generation is matched |
 | Touchpad controllers (I2C) | in main | done | 7 missing ids, 1 step |
 | Touchpad interrupts (GPIO), 6th generation and newer | written, `agent/intel-gpio` | destinal | a real laptop |
@@ -31,7 +32,7 @@ says otherwise. All are vendor `8086`.
 | Temperatures and fans | nothing | this plan | 4 steps |
 | Bluetooth | nothing | this plan | 4 steps |
 | SATA in AHCI mode | Apple's driver | done | |
-| SATA in RAID mode | three shared ids only | this plan | 1 step |
+| SATA in RAID mode | 41 ids, and a guard for the drives of a real RAID | done | a real PC with one of the 38 new ids |
 | NVMe behind RST or VMD | invisible to macOS | open | 2 and 4 steps |
 
 ## Graphics
@@ -173,9 +174,10 @@ macOS has no place that shows these by itself, so the companion app reads them f
 
 ## Storage
 
-- **RAID mode**: we match `2822 2826 282A`. Chipsets can also show an id of their own: `8C04`-`8C07 8C0E 8C0F 9C05 9C07 8C84 8C86
-  8C8E 9C85 9C87 9C8F A105`-`A107 A10F 9D05 9D07 A286 A355`-`A357 9DD5 9DD7 06D5 06D7 02D5 02D7 A384 A386 34D5 34D7 43D4`-`43D7
-  A0D7`. A PC with one of these finds no SATA drive today. One small step, provable in QEMU with a changed id.
+- **RAID mode**: the 41 ids in `INTEL_RAID_IDS` (`crates/anathema-core/src/kc.rs`), those that Linux or FreeBSD drives as plain
+  AHCI. All found the driver and a drive in a VM, only `2822` on a real PC. Neither system drives `A355 A357 9DD5 9DD7 02D5
+  06D5 A384 34D5 34D7 A0D7`, so they stay out until a real one has shown that it is AHCI. The drives of a real RAID are left alone
+  by `AnathemaDriveGuard`; without it in the collection only the three shared ids are matched.
 - **NVMe behind RST** (the drive hidden behind the SATA controller): FreeBSD `nvme_ahci.c` and `ahci_pci.c` (BSD-2-Clause).
 - **VMD** (`9A0B`, from the 11th generation on): FreeBSD `vmd.c` (BSD-2-Clause) as a PCI bridge. QEMU has neither.
   Until then the way out is the BIOS setting (AHCI, VMD off).
@@ -184,6 +186,6 @@ macOS has no place that shows these by itself, so the companion app reads them f
 
 1. Gen9 graphics, steps 1 to 3.
 2. 8265 Wi-Fi, steps 1 to 3, as rift waits for it.
-3. The small ones: RAID ids, touchpad ids, processor temperature.
+3. The small ones: touchpad ids, processor temperature (the RAID ids are done).
 4. Gen9 graphics to the desktop, then the screen.
 5. The 7000 Wi-Fi family, Bluetooth, HDMI sound, Broadwell. One at a time.
