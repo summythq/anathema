@@ -786,6 +786,20 @@ pub fn menu_bar(t: &mut Tree) -> Result<()> {
     // m27aot builds of the 27.3 binaries in their place. modelmanagerd's m27aot build crashes too: off in apply.
     t.say("== fix273sa: siriactionsd off for every account");
     t.off(&format!("{LA}/com.apple.siriactionsd.plist"))?;
+    // names it never opens: dasd waited for one of them for good, and everything that submits a background task for dasd
+    // (see guest/apply.sh)
+    t.say("== ospredictiond: only the services it opens");
+    let osp = format!("{LD}/com.apple.ospredictiond.plist");
+    if t.exists(&osp) {
+        let (mut v, bin) = t.read_plist(&osp)?;
+        if let Some(mut m) = v.get("MachServices").cloned() {
+            for k in ["charging", "battery"] {
+                dict_remove(&mut m, &format!("com.apple.OSIntelligence.{k}"));
+            }
+            dict_set(&mut v, "MachServices", m)?;
+        }
+        t.write_plist(&osp, &v, bin, 0o644)?;
+    }
     // the same wait by another way: Control Center, calaccessd, communicationtrustd, CMFSyncAgent, dasd (see guest/apply.sh)
     t.say("== CMFSyncAgent off: Control Center waits for it");
     t.off(&format!("{LA}/com.apple.cmfsyncagent.plist"))?;
@@ -1453,6 +1467,21 @@ mod tests {
         t.remove(&plist).unwrap();
         dock_pin(&mut t).unwrap();
         assert!(!t.exists(&plist));
+    }
+
+    #[test]
+    fn ospredictiond_keeps_only_the_services_it_opens() {
+        let tmp = Tmp::new("ospredictiond");
+        let mut t = Tree::new(&tmp.0);
+        let osp = format!("{LD}/com.apple.ospredictiond.plist");
+        let names = ["com.apple.OSIntelligence", "com.apple.OSIntelligence.battery", "com.apple.OSIntelligence.charging"];
+        let job = Value::Dict(vec![("MachServices".into(), Value::Dict(names.iter().map(|n| (n.to_string(), Value::Bool(true))).collect()))]);
+        t.put(&osp, &write_any(&job, true).unwrap(), 0o644).unwrap();
+        menu_bar(&mut t).unwrap();
+        // the names it never opens are gone, so whoever asks for them isn't kept waiting
+        let (v, bin) = t.read_plist(&osp).unwrap();
+        let Some(Value::Dict(m)) = v.get("MachServices") else { panic!() };
+        assert!(bin && m.iter().map(|(k, _)| k.as_str()).eq(["com.apple.OSIntelligence"]));
     }
 
     #[test]

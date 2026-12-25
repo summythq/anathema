@@ -413,12 +413,20 @@ for j in com.apple.identityservicesd com.apple.imagent com.apple.findmy.findmylo
 	off $LA/$j.plist
 done
 
+say "== ospredictiond: only the services it opens"
+# Its job claims com.apple.OSIntelligence.charging and .battery, but the macOS program never opens them (main starts two
+# other services). launchd holds messages to them for good: dasd waited there for a charging prediction from its start,
+# every background task submission waited for dasd, and routined, stuck behind one, didn't end at a shutdown. Without the
+# names the lookup fails at once and dasd goes on without a prediction.
+OSP=$LD/com.apple.ospredictiond.plist
+[ -f $OSP ] && for k in charging battery; do
+	/usr/bin/plutil -remove "MachServices.com\\.apple\\.OSIntelligence\\.$k" $OSP && say "removed com.apple.OSIntelligence.$k"
+done
+
 say "== CMFSyncAgent off: Control Center waits for it"
 # Control Center's main thread waits for calaccessd, that one for communicationtrustd, that one for CMFSyncAgent, and
-# CMFSyncAgent for dasd, which waits without a limit for a charging prediction ospredictiond never gives. So the clock
-# is missing or stands still. Off for every account, communicationtrustd's lookup fails at once and the rest carries on.
-# Not ospredictiond or dasd: with dasd running, axassetsd restarts five speech plugins every 7 minutes, for good (they
-# die without a container), at about 120 CPU seconds a round.
+# CMFSyncAgent for dasd, which used to wait without a limit (see ospredictiond above). So the clock was missing or stood
+# still. Off for every account, communicationtrustd's lookup fails at once and the rest carries on.
 off $LA/com.apple.cmfsyncagent.plist
 
 say "== dasd: no question to ospredictiond"

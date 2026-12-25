@@ -935,8 +935,19 @@ impl Applier {
             self.off(&format!("{la}/{j}.plist"))?;
         }
 
-        // Control Center (clock, icons) waits for it through calaccessd and communicationtrustd, and it waits for dasd for
-        // good. Why this one and not dasd or ospredictiond: see guest/apply.sh.
+        // names it never opens: dasd waited for one of them for good, and everything that submits a background task for
+        // dasd (see guest/apply.sh)
+        say("== ospredictiond: only the services it opens");
+        let osp = format!("{ld}/com.apple.ospredictiond.plist");
+        if self.t.is_file(&osp) {
+            self.edit(&osp, |d| {
+                let Some(m) = d.get_mut("MachServices").and_then(pl::dict_mut) else { return false };
+                ["charging", "battery"].iter().fold(false, |hit, k| pl::remove_key(m, &format!("com.apple.OSIntelligence.{k}")) || hit)
+            })?;
+        }
+
+        // Control Center (clock, icons) waits for it through calaccessd and communicationtrustd, and it waited for dasd:
+        // see guest/apply.sh.
         say("== CMFSyncAgent off: Control Center waits for it");
         self.off(&format!("{la}/com.apple.cmfsyncagent.plist"))?;
 

@@ -143,6 +143,8 @@ fn applies_like_apply_sh() {
 
     put(&tree, &format!("{ld}/com.apple.foo.plist"), &bin(&dict(vec![("Label", Value::String("foo".into())), ("_PanicOnCrash", Value::Boolean(true)), ("Z", Value::Integer(1.into()))])));
     put(&tree, &format!("{ld}/com.apple.WindowServer.plist"), &xml(&dict(vec![("Label", Value::String("ws".into())), ("EnvironmentVariables", dict(vec![("OLD", Value::String("x".into()))]))])));
+    let osp = ["com.apple.OSIntelligence", "com.apple.OSIntelligence.battery", "com.apple.OSIntelligence.charging"];
+    put(&tree, &format!("{ld}/com.apple.ospredictiond.plist"), &bin(&dict(vec![("MachServices", dict(osp.map(|n| (n, Value::Boolean(true))).to_vec()))])));
     put(&tree, &format!("{ld}/com.apple.bluetoothd.plist"), &bin(&dict(vec![("Label", Value::String("bt".into()))])));
     fs::create_dir_all(tree.join("private/var/db")).unwrap();
     put(&tree, "private/var/db/.AppleSetupDone", b"");
@@ -259,6 +261,9 @@ fn applies_like_apply_sh() {
     // dictionaries, voices, Siri's and the trust store's updates come through it
     assert!(tree.join(format!("{ld}/com.apple.mobileassetd.plist")).exists());
     assert!(tree.join("System/Library/LaunchAgents/com.apple.ReportCrash.plist").exists());
+    // the names ospredictiond never opens are gone: dasd waited for one of them for good
+    let (v, _) = load(&tree.join(format!("{ld}/com.apple.ospredictiond.plist")));
+    assert_eq!(keys(&v.as_dictionary().unwrap()["MachServices"]), ["com.apple.OSIntelligence"]);
     // left on, it stops the menu bar clock
     assert!(tree.join("System/Library/LaunchAgents/com.apple.cmfsyncagent.plist.off").exists());
     assert!(!tree.join("System/Library/LaunchAgents/com.apple.cmfsyncagent.plist").exists());

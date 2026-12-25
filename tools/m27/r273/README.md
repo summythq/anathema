@@ -88,7 +88,8 @@ One QEMU boot of a clean 26C62 pipeline install (1 vCPU, about an hour to the de
   `-[SPCoreSpotlightTask _makeSIQueryWithQueryString:queryContext:]` in SpotlightDaemon, now gets nil (fix273sq,
   `gen_cache.py`). Not booted with the patch yet.
 - `say -o` still hangs. dasd waits for `com.apple.OSIntelligence.charging`, which launchd holds for ospredictiond and
-  the process never opens; why is not known. With ospredictiond off, `say -o` returns but writes no sound: the speech
+  the process never opens: its macOS build has the class for it, but main doesn't make one. The installers now drop the
+  name from the job, so dasd's lookup fails at once. With ospredictiond off, `say -o` returns but writes no sound: the speech
   extension ends with "plugin has invalid sandbox or container: error 22".
 - Finder Cmd+N: not verified. PR #171/#173 fix the Finder freeze after login.
 
