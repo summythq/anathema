@@ -198,6 +198,148 @@ mod uefi_app {
         out
     }
 
+    // the interrupt sources as the firmware leaves them (anathema_xboot::irq says why they matter)
+    mod intc {
+        use alloc::string::String;
+        use anathema_xboot::irq::{self, IoApic, IoApicRegs, MASKED};
+        use core::arch::asm;
+        use core::fmt::Write;
+
+        struct Mmio(u32);
+        impl IoApicRegs for Mmio {
+            fn read(&mut self, register: u8) -> u32 {
+                unsafe {
+                    core::ptr::write_volatile(self.0 as usize as *mut u32, register as u32);
+                    core::ptr::read_volatile((self.0 as usize + 0x10) as *const u32)
+                }
+            }
+            fn write(&mut self, register: u8, value: u32) {
+                unsafe {
+                    core::ptr::write_volatile(self.0 as usize as *mut u32, register as u32);
+                    core::ptr::write_volatile((self.0 as usize + 0x10) as *mut u32, value);
+                }
+            }
+        }
+
+        unsafe fn inb(port: u16) -> u8 {
+            let v: u8;
+            asm!("in al, dx", out("al") v, in("dx") port, options(nomem, nostack));
+            v
+        }
+
+        unsafe fn outb(port: u16, v: u8) {
+            asm!("out dx, al", in("dx") port, in("al") v, options(nomem, nostack));
+        }
+
+        unsafe fn rdmsr(msr: u32) -> u64 {
+            let (lo, hi): (u32, u32);
+            asm!("rdmsr", in("ecx") msr, out("eax") lo, out("edx") hi, options(nomem, nostack));
+            lo as u64 | (hi as u64) << 32
+        }
+
+        unsafe fn wrmsr(msr: u32, v: u32) {
+            asm!("wrmsr", in("ecx") msr, in("eax") v, in("edx") 0u32, options(nostack));
+        }
+
+        /// The local APIC of this processor: registers in memory, or MSRs in x2APIC mode.
+        #[derive(Clone, Copy)]
+        enum Lapic {
+            Memory(usize),
+            Msr,
+        }
+
+        impl Lapic {
+            unsafe fn find() -> Option<Lapic> {
+                let base = rdmsr(0x1b);
+                if base & (1 << 11) == 0 {
+                    return None;
+                }
+                Some(if base & (1 << 10) != 0 { Lapic::Msr } else { Lapic::Memory((base & 0x000f_ffff_ffff_f000) as usize) })
+            }
+            unsafe fn read(self, register: usize) -> u32 {
+                match self {
+                    Lapic::Memory(base) => core::ptr::read_volatile((base + register) as *const u32),
+                    Lapic::Msr => rdmsr(0x800 + (register >> 4) as u32) as u32,
+                }
+            }
+            unsafe fn write(self, register: usize, v: u32) {
+                match self {
+                    Lapic::Memory(base) => core::ptr::write_volatile((base + register) as *mut u32, v),
+                    Lapic::Msr => wrmsr(0x800 + (register >> 4) as u32, v),
+                }
+            }
+        }
+
+        const ESR: usize = 0x280;
+        const LINT0: usize = 0x350;
+        const LINT1: usize = 0x360;
+        const ERROR: usize = 0x370;
+
+        /// For boot.log. Changes nothing: the I/O APIC's index register is put back, and the ESR is only read.
+        pub fn state(ioapics: &[IoApic], fadt: Option<&[u8]>) -> String {
+            let mut out = String::new();
+            unsafe {
+                let _ = writeln!(out, "interrupts: 8259 masks {:#04x} {:#04x}", inb(0x21), inb(0xa1));
+                for a in ioapics {
+                    let select = core::ptr::read_volatile(a.address as usize as *const u32);
+                    let mut regs = Mmio(a.address);
+                    let n = irq::entries(&mut regs);
+                    let _ = writeln!(out, "interrupts: i/o apic {} at {:#x}, gsi {}, {} entries", a.id, a.address, a.gsi_base, n);
+                    for i in 0..n {
+                        let (low, high) = irq::entry(&mut regs, i);
+                        let _ = writeln!(out, "  gsi {}: {:#010x} {:#010x}{}", a.gsi_base + i as u32, high, low, if low & MASKED == 0 { " open" } else { "" });
+                    }
+                    core::ptr::write_volatile(a.address as usize as *mut u32, select);
+                }
+                match Lapic::find() {
+                    Some(l) => {
+                        let _ = writeln!(
+                            out,
+                            "interrupts: {} lint0 {:#x} lint1 {:#x} error {:#x} esr {:#x}",
+                            if matches!(l, Lapic::Msr) { "x2apic" } else { "apic" },
+                            l.read(LINT0), l.read(LINT1), l.read(ERROR), l.read(ESR)
+                        );
+                    }
+                    None => out.push_str("interrupts: local apic off\n"),
+                }
+                match fadt.and_then(irq::fadt_acpi_mode) {
+                    Some(m) => {
+                        let sci_en = (m.pm1a_cnt != 0).then(|| {
+                            let v: u16;
+                            asm!("in ax, dx", out("ax") v, in("dx") m.pm1a_cnt, options(nomem, nostack));
+                            v & 1
+                        });
+                        let _ = writeln!(
+                            out,
+                            "interrupts: smi_cmd {:#x} acpi_enable {:#x} sci_int {} sci_en {:?}",
+                            m.smi_cmd, m.acpi_enable, m.sci_int, sci_en
+                        );
+                    }
+                    None => out.push_str("interrupts: no FADT\n"),
+                }
+            }
+            out
+        }
+
+        /// Masks the 8259s, every I/O APIC entry, LINT0 (the kernel opens it again as ExtINT) and a LINT1 whose
+        /// vector would be refused. No allocation: the boot services are gone.
+        pub unsafe fn quiet(ioapics: &[IoApic]) {
+            asm!("cli", options(nomem, nostack));
+            outb(0x21, 0xff);
+            outb(0xa1, 0xff);
+            for a in ioapics {
+                irq::mask_all(&mut Mmio(a.address));
+            }
+            if let Some(l) = Lapic::find() {
+                l.write(LINT0, l.read(LINT0) | MASKED);
+                let lint1 = l.read(LINT1);
+                if irq::fixed_below_16(lint1) {
+                    l.write(LINT1, lint1 | MASKED);
+                }
+            }
+        }
+    }
+
     // empty when the firmware gave no address
     unsafe fn acpi_table(at: u64) -> &'static [u8] {
         if at == 0 {
@@ -2384,6 +2526,7 @@ mod uefi_app {
         // runs after the UEFI allocator is gone and must only borrow them.
         // low-power intel processors also need the amd set's msr and xcpm patches, and their core count from cpuid
         let low_power = !is_amd && intel_low_power(leaf1_eax);
+        let args = if low_power { anathema_xboot::irq::with_lapic_dont_panic(&args) } else { args };
         let topo_patches = match topo.as_ref() {
             Some(t) => amd_topology_patches(t),
             None if low_power => {
@@ -3397,6 +3540,11 @@ mod uefi_app {
                 "no amd patches, xnu's own pat_init makes PA6 write-combining anyway"
             });
         }
+        // read here, masked after exit_boot_services (no MADT: no I/O APIC to touch)
+        let ioapics = acpi_find(b"APIC").map(anathema_xboot::irq::madt_ioapics).unwrap_or_default();
+        let irq_note = intc::state(&ioapics, acpi_find(b"FACP"));
+        print!("{}", irq_note);
+        hw.push_str(&irq_note);
         let blog = alloc::format!(
             "anathema-xboot boot log\nprevious boot trail: {}\nprevious kernel log: {} bytes\ncommand line: {}\n{}\n{}\npatches left out: {}\nkernel entry {:#x}\nstops (pa, J/R/P/A): {:x?} stage L{}\n{}leaving boot services next\n",
             prev_trail, prev_log.len(), args, fb_note, alloc::format!("{}\nkext collection: {}\n{}", dp_note, kc_name, igpu_note), skip_text.trim(), kern.entry_pa, stops, stop_stage, hw
@@ -3693,6 +3841,8 @@ mod uefi_app {
         for (pa, b) in byte_patches.iter() {
             unsafe { core::ptr::copy_nonoverlapping(b.as_ptr(), *pa as *mut u8, b.len()) };
         }
+        unsafe { intc::quiet(&ioapics) };
+        com1("anathema-xboot: interrupt sources masked\n");
         com1("anathema-xboot: kernel copied, jumping\n");
         unsafe { paint_band(4, 0x00ff_00ff); }
         unsafe { handoff(pml4_pa, gdtr_pa, kern.entry_pa as u32, boot_args_pa as u32) }
