@@ -235,8 +235,20 @@ def blank(d):
     require(not output("wipefs", "--no-act", "--noheadings", "--output", "TYPE", path),
             "Disk signatures present")
     require(not any((Path("/sys/class/block") / d["name"] / "holders").iterdir()), "Disk busy")
-    require(reads_as_zeros(path, d["size"]), "The drive has no known signature but is not empty: it may be encrypted")
     return path
+
+
+# drives that "Start over" emptied since the menu came up, as (serial, diskseq). Removing partitions leaves their bytes,
+# so these still read as data nobody recognises.
+CLEARED = set()
+
+
+def confirm_unrecognised(d):
+    """A drive without a signature can still hold data: ask before going on with one."""
+    if reads_as_zeros("/dev/" + d["name"], d["size"]) or (d["serial"], generation(d)) in CLEARED:
+        return
+    print("Data we don't recognise. It may be encrypted. Installing erases it.")
+    require(input(f"Type {d['name']} to go on > ").strip() == d["name"], "Cancelled")
 
 
 def reads_as_zeros(path, size):
@@ -272,6 +284,7 @@ def select_disk(usb=False):
     matches = [d for d in candidates if d["name"] == choice]
     require(len(matches) == 1, "No destination selected")
     blank(matches[0])
+    confirm_unrecognised(matches[0])
     return matches[0]
 
 
@@ -374,6 +387,7 @@ def start_over():
     run("wipefs", "--all", *(partition(path, n) for n in (1, 2, 3)))
     run("sgdisk", "--zap-all", path)
     run("udevadm", "settle")
+    CLEARED.add((d["serial"], seq))
     print(f"{d['name']} is empty now. Choose option {'6' if d['tran'] == 'usb' else '4'} to install on it.")
 
 

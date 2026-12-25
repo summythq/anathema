@@ -440,6 +440,48 @@ def left_behind(names=i.OUR_NAMES, types=(i.LINUX, i.LINUX, i.LUKS), fs=(None, N
     return {**EMPTY, "model": "Disk", "pttype": "gpt", "children": kids, **over}, {"first": 34, "last": 10**9, "parts": parts}
 
 
+class UnrecognisedDataTests(unittest.TestCase):
+    def setUp(self):
+        i.CLEARED.clear()
+
+    def choose(self, zeros, answers, seq="13"):
+        with patch.object(i, "disks", return_value=[dict(EMPTY, model="Disk")]), patch.object(i, "blank"), \
+             patch.object(i, "reads_as_zeros", return_value=zeros), patch.object(i, "generation", return_value=seq), \
+             patch("builtins.input", side_effect=answers) as asked, patch("builtins.print"):
+            try:
+                i.select_disk()
+            except RuntimeError as e:
+                return str(e), asked.call_count
+            return "chosen", asked.call_count
+
+    def test_zeros_are_read_as_an_empty_drive(self):
+        with tempfile.NamedTemporaryFile() as f:
+            size = 64 * i.MIB
+            f.truncate(size)
+            self.assertTrue(i.reads_as_zeros(f.name, size))
+            f.seek(size - 1)
+            f.write(b"x")
+            f.flush()
+            self.assertFalse(i.reads_as_zeros(f.name, size))
+        self.assertEqual(self.choose(True, ["nvme0n1"]), ("chosen", 1))
+
+    def test_unknown_data_needs_the_name_typed_again(self):
+        self.assertEqual(self.choose(False, ["nvme0n1", "nvme0n1"]), ("chosen", 2))
+        self.assertEqual(self.choose(False, ["nvme0n1", ""]), ("Cancelled", 2))
+        self.assertEqual(self.choose(False, ["nvme0n1", "yes"]), ("Cancelled", 2))
+
+    def test_a_drive_just_cleared_is_not_asked_about_twice(self):
+        d, t = left_behind()
+        with patch.object(i, "live_disk", return_value="sda"), patch.object(i, "disks", return_value=[d]), \
+             patch.object(i, "gpt", return_value=t), patch.object(i, "holders", return_value=[]), patch.object(i, "run"), \
+             patch.object(i, "generation", return_value="13"), patch("builtins.print"), \
+             patch("builtins.input", side_effect=["nvme0n1", "START OVER nvme0n1 " + EMPTY["serial"][-6:]]):
+            i.start_over()
+        self.assertEqual(self.choose(False, ["nvme0n1"]), ("chosen", 1))
+        # another drive under that name, or the same one plugged in again, is asked about
+        self.assertEqual(self.choose(False, ["nvme0n1", ""], seq="14"), ("Cancelled", 2))
+
+
 class StartOverTests(unittest.TestCase):
     def is_ours(self, *a, usb=False, live=None, **k):
         d, t = left_behind(*a, **k)
