@@ -504,3 +504,100 @@ fn the_copy_of_macos_with_windows_looking_a_failing_copy_and_a_pulled_drive() {
     assert!(front(n)[..1024].iter().all(|b| *b == 0), "a drive pulled during the copy has a table");
     say("  no table on it");
 }
+
+/// One FAT32 EFI system partition without a drive letter, as on a finished installer stick. Gives the volume's path
+/// (`\\?\Volume{...}\`), with a file on it.
+fn efi_volume(n: u32) -> String {
+    let volume = powershell(&format!(
+        "if ((Get-Disk -Number {n}).PartitionStyle -eq 'RAW') {{ Initialize-Disk -Number {n} -PartitionStyle GPT }}; \
+         Get-Partition -DiskNumber {n} -ErrorAction SilentlyContinue | Remove-Partition -Confirm:$false; \
+         $p = New-Partition -DiskNumber {n} -Offset 1MB -Size 64MB; $null = $p | Format-Volume -FileSystem FAT32 -Confirm:$false; \
+         $p | Set-Partition -GptType '{{c12a7328-f81f-11d2-ba4b-00a0c93ec93b}}'; \
+         $p = Get-Partition -DiskNumber {n} | Where-Object Offset -eq 1MB; if ([int]$p.DriveLetter) {{ throw 'it has a letter' }}; \
+         $p.AccessPaths | Where-Object {{ $_ -like '\\\\?\\Volume*' }}"
+    ));
+    assert!(volume.starts_with("\\\\?\\Volume{") && volume.ends_with('\\'), "{volume:?}");
+    std::fs::write(format!("{volume}keep.txt"), b"somebody's file").unwrap();
+    say(format!("  made an EFI partition without a letter: {volume}"));
+    volume
+}
+
+/// The image in chunks through a handle on the raw drive `n`, its table first. Behind the first chunk Windows is told to
+/// look, and something reads the new volume, as Explorer or a virus scanner does: only then is it mounted.
+fn write_table_first(n: u32, img: &[u8]) -> std::io::Result<()> {
+    let mut f = platform::open_for_write(Path::new(&raw(n)), true)?;
+    let mut chunks = img.chunks(4 << 20);
+    f.write_all(chunks.next().unwrap())?;
+    platform::reread_table(&f);
+    std::thread::sleep(Duration::from_secs(3));
+    let volume = powershell(&format!("(Get-Partition -DiskNumber {n} -ErrorAction SilentlyContinue).AccessPaths | Where-Object {{ $_ -like '\\\\?\\Volume*' }}"));
+    say(format!("  Windows made {volume:?} of the first chunk; its folder: {:?}", std::fs::read_dir(&volume).map(|d| d.count())));
+    chunks.try_for_each(|c| f.write_all(c))
+}
+
+/// A stick that already has the installer on it is written again. Its EFI partition has a file system Windows mounts and
+/// no drive letter, and so has the one in the image: with `installer_image`'s noise there is nothing to mount.
+#[test]
+fn an_efi_partition_without_a_letter_does_not_deny_the_write() {
+    let Some((_lock, _tmp, dir, mut files)) = setup() else { return };
+    say("WINDOWS 7: EFI partitions without a drive letter, on the disk and in the image");
+    let vhd = Vhd::create(&dir, "efi.vhd");
+    let n = vhd.attach();
+    efi_volume(n);
+    vhd.detach();
+    let n = vhd.attach();
+    files.img = device::read_at(&mut std::fs::File::open(raw(n)).unwrap(), DRIVE, 0, 65 << 20);
+    files.sha = <sha2::Sha256 as sha2::Digest>::digest(&files.img).iter().map(|b| format!("{b:02x}")).collect();
+    std::fs::write(&files.image, &files.img).unwrap();
+
+    say(" the control: the table first and Windows looking, as 0.1.0 wrote it");
+    let blank = Vhd::create(&dir, "control.vhd");
+    vhd.detach();
+    let m = blank.attach();
+    let control = write_table_first(m, &files.img);
+    say(format!("  {control:?}"));
+    blank.detach();
+
+    let mut failed = Vec::new();
+    if control.as_ref().err().and_then(|e| e.raw_os_error()) != Some(5) {
+        failed.push(format!("the control was not denied, so this test shows nothing: {control:?}"));
+    }
+    for held in [false, true] {
+        say(format!(" written over an EFI partition, a file on it held open: {held}"));
+        let n = vhd.attach();
+        let volume = efi_volume(n);
+        let holder = held.then(|| {
+            let script = format!("$f=[IO.File]::Open('{volume}keep.txt','Open','ReadWrite','None'); [Console]::Out.WriteLine('open'); [Console]::Out.Flush(); Start-Sleep 900");
+            let mut h = Holder(Command::new(platform::system_exe("WindowsPowerShell\\v1.0\\powershell.exe")).args(["-NoProfile", "-NonInteractive", "-Command", &script]).stdout(Stdio::piped()).spawn().unwrap());
+            let mut line = String::new();
+            BufReader::new(h.0.stdout.take().unwrap()).read_line(&mut line).unwrap();
+            assert_eq!(line.trim(), "open");
+            h
+        });
+        let only = [&vhd];
+        let list = listing(&only);
+        let env = env(&list);
+        let d = ours(&env, n);
+        assert!(d.volumes.is_empty(), "{:?}", d.volumes);
+        let done = AtomicBool::new(false);
+        let result = std::thread::scope(|s| {
+            s.spawn(|| {
+                while !done.load(Ordering::Relaxed) {
+                    if let Ok(f) = platform::open_for_write(Path::new(&raw(n)), true) {
+                        platform::reread_table(&f);
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+            });
+            let result = files.write(&env, &d, false, &mut |_| {}).0;
+            done.store(true, Ordering::Relaxed);
+            result
+        });
+        if let Err(f) = result {
+            failed.push(format!("held open {held}: {} - {} {f:?}", f.code, f.text));
+        }
+        drop(holder);
+        vhd.detach();
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
+}
