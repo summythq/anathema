@@ -2,6 +2,8 @@
 
 macOS 27 is made for Apple silicon, and some apps are too. Tombolo translates such an app on the person's own PC, from their own copy, so that it runs on Anathema. The translator is [m27aot](../tools/m27/aot), the same one that translates Apple's programs during installation. The design is in [design/arm64-app-translation.md](design/arm64-app-translation.md).
 
+The target is Rosetta in reverse: a person opens an app and it runs, with no button and no step to know about. Stage 1, for 0.2.0, covers every program on the disk, also one that arrives later. Stage 2, after it, covers code that an app makes while it runs. Both are in the design under [The target](design/arm64-app-translation.md#the-target-rosetta-in-reverse).
+
 Tombolo is not in any release. This page says what has been measured, and nothing else counts as working.
 
 ## How it is measured
@@ -29,9 +31,11 @@ December 25, 2026. Twenty of the 30 apps were opened, and their pictures looked 
 
 Of all 30, 29 translate. Blender's main program doesn't. Apps grow a lot: Zed from 201 MB to 1.2 GB, almost six times.
 
-Two things that matter for more than one app:
+Four things that matter for more than one app:
 
 - **Programs that arrive later.** Vicinae downloads a Node for Apple silicon when it runs, and starting it fails with "Bad CPU type in executable". Translating an app once, when it is installed, doesn't cover what it downloads itself.
+- **Code made while running.** FeedFlow (Java) and Stability Matrix (.NET) can't start without it, and VSCodium, FreeTube and VibeTunnel's server (V8) only with `--jitless`. Tried on an M1 with the original programs and JIT memory refused, as m27aot refuses it. `--jitless` was tried with VSCodium's engine; the other two use the same one.
+- **Waiting loops can hang.** The translator merges repeated reads of the same place, so a program that waits for another thread with plain reads may wait forever. Shown with a small test program with `main` and #552; not yet seen in an app.
 - **Jump tables that aren't followed** are in 15 of the 30 apps. So far only Writer is known to run into one. #550 removes 23 of 247 such places, so there is at least one more cause.
 
 ## Apps for Apple silicon
@@ -52,7 +56,7 @@ Two things that matter for more than one app:
 | OmniWM | 0.9.6 | Swift, private window calls | tiles two windows | yes / yes | yes / yes | not tried yet | 1 jump table not followed, not met so far | 93 s | 94 to 273 MB |
 | OhMyShot | 0.12.1 | SwiftUI | takes a picture of an area | yes / yes | yes / yes | not tried yet | 2 jump tables not followed, not met so far. OpenCL can't build its programs: the system fails to sign them | 36 s | 29 to 143 MB |
 | NetNewsWire | 7.4.1 | AppKit, Share and Safari extensions | loads a feed, extension is listed | yes / yes | yes / crash | loads feeds, extensions not tried | with #552 it crashes while it loads feeds, at `URLRequest.value(forHTTPHeaderField:)` in RSWeb (one run) | 9 s | 25 to 56 MB |
-| VibeTunnel | 1.0.0-beta.18 | Swift, server as helper | terminal in a browser | yes / yes | yes / yes | not tried yet | its server didn't start, but the test had installed the app as root and it changes its own files. To be repeated as a user | 63 s | 115 to 258 MB |
+| VibeTunnel | 1.0.0-beta.18 | Swift, server as helper | terminal in a browser | yes / yes | yes / yes | not tried yet | its server didn't start. The test had installed the app as root, and the server changes its own files. Behind that waits a second reason: the server is Node, which stops without JIT memory | 63 s | 115 to 258 MB |
 | CMTrace Open | 1.6.4 | Tauri (Rust, WebKit) | opens a log | yes / yes | yes / yes | not tried yet | 1 jump table not followed, not met so far | 32 s | 37 to 146 MB |
 | Zen | 0.31.2 | Go (Wails, WebKit) | window and settings, filter not switched on | yes / yes | yes / yes | window yes, settings not tried | - | 14 s | 23 to 107 MB |
 | LocalSend | 1.19.1 | Flutter | finds itself on the network | yes / yes | no / no | no | runs without a window: Flutter needs Metal, which the test system doesn't have. Needs a real PC | 55 s | 155 to 293 MB |
@@ -62,10 +66,10 @@ Two things that matter for more than one app:
 | DJV | 3.8.0 | C++, OpenGL | shows a picture sequence | yes / yes | - | - | to be seen: 1 jump table not followed | 50 s | 91 to 291 MB |
 | gopher64 | 1.2.8 | Rust, Vulkan | window and settings, no game | yes / yes | - | - | - | 2 min | 85 to 382 MB |
 | Zed | 1.33.0 | Rust, Metal | edits a file (needs Metal) | yes / yes | - | - | to be seen: 54 jump tables not followed | 21 min | 201 to 1180 MB |
-| VSCodium | 1.143.17232 | Electron | edits a file, terminal | yes / yes | - | - | to be seen: 45 jump tables not followed | 9 min | 600 to 1640 MB |
-| FreeTube | 0.25.3 | Electron | window, settings, a search | yes / yes | - | - | to be seen: 42 jump tables not followed | 7 min | 289 to 1126 MB |
-| FeedFlow | 1.22.0 | Kotlin, Java runtime | loads a feed (Java compiles at run time) | yes / yes | - | - | to be seen: 1 jump table not followed | 48 s | 263 to 402 MB |
-| Stability Matrix | 2.17.0 | .NET | window, settings (.NET compiles at run time) | yes / yes | - | - | - | 31 s | 296 to 401 MB |
+| VSCodium | 1.143.17232 | Electron | edits a file, terminal | yes / yes | - | - | expected to start only with `--jitless`. 45 jump tables not followed | 9 min | 600 to 1640 MB |
+| FreeTube | 0.25.3 | Electron | window, settings, a search | yes / yes | - | - | expected to start only with `--jitless`. 42 jump tables not followed | 7 min | 289 to 1126 MB |
+| FeedFlow | 1.22.0 | Kotlin, Java runtime | loads a feed (Java compiles at run time) | yes / yes | - | - | expected not to start: Java needs JIT memory. 1 jump table not followed | 48 s | 263 to 402 MB |
+| Stability Matrix | 2.17.0 | .NET | window, settings (.NET compiles at run time) | yes / yes | - | - | expected not to start: .NET needs JIT memory | 31 s | 296 to 401 MB |
 | Tauon | 15.2.0 | Python | plays a file | yes / yes | - | - | to be seen: 50 jump tables not followed | 2 min | 506 to 1166 MB |
 | Blender | 5.3.1 | C++, Python | draws a cube with the processor | no / no | - | - | m27aot stops at its main program (a jump table case without a target) | 14 min | - |
 
