@@ -17,6 +17,9 @@ use std::path::PathBuf;
 pub const MAGIC: u64 = 0x434b_5841_4e41;
 pub const PAGE: u64 = 0x4000;
 pub const PLIST_RESERVE: u64 = 0x80000;
+/// The longest plist: the loader writes the sandbox policy's tables into the last 8 KB of the reserve
+/// (`sandbox_tables_va` in anathema-xboot).
+pub const PLIST_MAX: u64 = PLIST_RESERVE - 0x2000;
 pub const SPARE: u64 = 0x2000;
 const MH_DYLIB_IN_CACHE: u32 = 0x8000_0000;
 
@@ -617,8 +620,8 @@ pub fn link(cfg: &Config) -> Result<Output> {
     }
     let plist = document(&infos);
     let plist_off = (total + PAGE - 1) & !(PAGE - 1);
-    if plist.len() as u64 > PLIST_RESERVE {
-        bail!("plist larger than the reserved {PLIST_RESERVE:#x} bytes");
+    if plist.len() as u64 > PLIST_MAX {
+        bail!("plist of {:#x} bytes, there is room for {PLIST_MAX:#x}", plist.len());
     }
     let mut blob = vec![0u8; plist_off as usize];
     blob[..total as usize].copy_from_slice(&block);
