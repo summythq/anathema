@@ -96,6 +96,10 @@ Id Translator::simdCall(CallInst *ci, const std::string &full, const std::string
 		return b.op(o == "simd_all" ? spv::OpGroupNonUniformAll : spv::OpGroupNonUniformAny, ty, {sg, arg(0)});
 	}
 	if (o == "simd_is_first") return b.op(spv::OpGroupNonUniformElect, ty, {sg});
+	if (o == "simd_broadcast_first") {
+		b.capability(spv::CapabilityGroupNonUniformBallot);
+		return b.op(spv::OpGroupNonUniformBroadcastFirst, ty, {sg, arg(0)});
+	}
 	if ((o == "simd_sum" || o == "simd_product") && isF) {
 		// floats: a fixed butterfly (xor 16, 8, 4, 2, 1), the same order as the emulated path, so every device
 		// gives the same bits (03-T1-11)
@@ -119,6 +123,17 @@ Id Translator::simdCall(CallInst *ci, const std::string &full, const std::string
 	if (o == "quad_shuffle" || o == "quad_broadcast")
 		return shuffle(arg(0), b.op(spv::OpBitwiseOr, tU32, {b.op(spv::OpBitwiseAnd, tU32, {lane, b.cU32(~3u)}), b.op(spv::OpBitwiseAnd, tU32, {lane32(1), b.cU32(3)})}));
 	if (o == "quad_shuffle_xor") return shuffle(arg(0), b.op(spv::OpBitwiseXor, tU32, {lane, b.op(spv::OpBitwiseAnd, tU32, {lane32(1), b.cU32(3)})}));
+	if (o.rfind("quad_shuffle_", 0) == 0 && (StringRef(o).ends_with("_down") || StringRef(o).ends_with("_up"))) {
+		// within the four lanes; without "rotate" the lanes that would wrap keep their own value
+		Id at = b.op(spv::OpBitwiseAnd, tU32, {lane, b.cU32(3)}), d = lane32(1);
+		bool down = StringRef(o).ends_with("_down");
+		Id from = b.op(down ? spv::OpIAdd : spv::OpISub, tU32, {at, d});
+		Id v = shuffle(arg(0), b.op(spv::OpBitwiseOr, tU32, {b.op(spv::OpBitwiseAnd, tU32, {lane, b.cU32(~3u)}), b.op(spv::OpBitwiseAnd, tU32, {from, b.cU32(3)})}));
+		if (o.find("_rotate_") != std::string::npos)
+			return v;
+		Id wraps = down ? b.op(spv::OpUGreaterThanEqual, tBool, {from, b.cU32(4)}) : b.op(spv::OpULessThan, tBool, {at, d});
+		return b.op(spv::OpSelect, ty, {wraps, arg(0), v});
+	}
 	if (o == "quad_sum" || o == "quad_product" || o == "quad_min" || o == "quad_max" || o == "quad_and" || o == "quad_or" || o == "quad_xor") {
 		b.capability(spv::CapabilityGroupNonUniformClustered);
 		b.capability(spv::CapabilityGroupNonUniformArithmetic);
@@ -243,6 +258,17 @@ Id Translator::simdEmulated(CallInst *ci, const std::string &full, const std::st
 		return shuffleTo(ci->getArgOperand(0), b.op(spv::OpBitwiseOr, tU32, {b.op(spv::OpBitwiseAnd, tU32, {lane, b.cU32(~3u)}), b.op(spv::OpBitwiseAnd, tU32, {lane32(1), b.cU32(3)})}));
 	if (o == "quad_shuffle_xor")
 		return shuffleTo(ci->getArgOperand(0), b.op(spv::OpBitwiseXor, tU32, {lane, b.op(spv::OpBitwiseAnd, tU32, {lane32(1), b.cU32(3)})}));
+	if (o.rfind("quad_shuffle_", 0) == 0 && (StringRef(o).ends_with("_down") || StringRef(o).ends_with("_up"))) {
+		// within the four lanes; without "rotate" the lanes that would wrap keep their own value
+		Id at = b.op(spv::OpBitwiseAnd, tU32, {lane, b.cU32(3)}), d = lane32(1);
+		bool down = StringRef(o).ends_with("_down");
+		Id from = b.op(down ? spv::OpIAdd : spv::OpISub, tU32, {at, d});
+		Id v = shuffleTo(ci->getArgOperand(0), b.op(spv::OpBitwiseOr, tU32, {b.op(spv::OpBitwiseAnd, tU32, {lane, b.cU32(~3u)}), b.op(spv::OpBitwiseAnd, tU32, {from, b.cU32(3)})}));
+		if (o.find("_rotate_") != std::string::npos)
+			return v;
+		Id wraps = down ? b.op(spv::OpUGreaterThanEqual, tBool, {from, b.cU32(4)}) : b.op(spv::OpULessThan, tBool, {at, d});
+		return b.op(spv::OpSelect, mapType(t), {wraps, arg(0), v});
+	}
 
 	// folds over lanes: all 32 (reductions), lanes below (scans), the 4 of the quad
 	auto fold = [&](Value *v, unsigned from, unsigned count, int scan /* 0 reduce, 1 inclusive, 2 exclusive */,
@@ -287,7 +313,7 @@ Id Translator::simdEmulated(CallInst *ci, const std::string &full, const std::st
 		uint64_t v = sgn ? (max ? (1ull << (w - 1)) : ((1ull << (w - 1)) - 1)) : (max ? 0 : (w == 64 ? ~0ull : (1ull << w) - 1));
 		return b.cInt(mapType(et), v);
 	};
-	Value *v0 = ci->getArgOperand(0);
+	Value *v0 = ci->arg_size() ? ci->getArgOperand(0) : nullptr; // simd_is_first and the masks take nothing
 	if ((o == "simd_sum" || o == "simd_product") && isF) {
 		bool sum = o == "simd_sum";
 		return perElement(v0, [&](Id e, Type *et) {
@@ -348,6 +374,7 @@ Id Translator::simdEmulated(CallInst *ci, const std::string &full, const std::st
 		return r;
 	}
 	if (o == "simd_is_first") return b.op(spv::OpIEqual, tBool, {lane, b.cU32(0)});
+	if (o == "simd_broadcast_first") return shuffleTo(v0, b.cU32(0)); // the lane simd_is_first names
 	(void)isF;
 	throw Unsupported("SIMD-group function " + full + " (emulated)");
 }

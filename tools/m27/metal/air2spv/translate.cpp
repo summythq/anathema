@@ -596,7 +596,8 @@ void Translator::emitFunction()
 	emitBlocks(); // cfg.cpp
 	for (auto &p : phis) {
 		for (unsigned i = 0; i < p.phi->getNumIncomingValues(); i++) {
-			b.patch(p.at, 2 * i, value(p.phi->getIncomingValue(i)));
+			auto c = edgeVals.find({p.phi->getIncomingBlock(i), p.phi->getIncomingValue(i)});
+			b.patch(p.at, 2 * i, c != edgeVals.end() ? c->second : value(p.phi->getIncomingValue(i)));
 			auto e = edgeLabel.find({p.phi->getIncomingBlock(i), p.phi->getParent()});
 			b.patch(p.at, 2 * i + 1, e != edgeLabel.end() ? e->second : exitLabel.at(p.phi->getIncomingBlock(i)));
 		}

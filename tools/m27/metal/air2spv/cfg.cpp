@@ -8,6 +8,7 @@
 #include <llvm/ADT/PostOrderIterator.h>
 #include <llvm/Analysis/LoopInfo.h>
 #include <llvm/Analysis/PostDominators.h>
+#include <llvm/IR/CFG.h>
 #include <llvm/IR/Dominators.h>
 
 using namespace llvm;
@@ -55,6 +56,13 @@ void Translator::emitBlocks()
 			if (r)
 				vals[&in] = r;
 		}
+		// a phi of the next block may take a global's address from here: its arithmetic must stand in this block
+		for (BasicBlock *next : successors(bb))
+			for (PHINode &phi : next->phis()) {
+				Value *in = phi.getIncomingValueForBlock(bb);
+				if ((isa<ConstantExpr>(in) || isa<GlobalVariable>(in)) && !edgeVals.count({bb, in}))
+					edgeVals[{bb, in}] = value(in);
+			}
 		Instruction *term = bb->getTerminator();
 		exitLabel[bb] = curLabel;
 		Loop *L = LI.getLoopFor(bb);

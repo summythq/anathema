@@ -104,6 +104,7 @@ public:
 	Id instruction(llvm::Instruction *in); // translates one instruction (0 if no result)
 	Id load(llvm::Type *t, unsigned as, Id addr, uint64_t align);
 	void store(llvm::Type *t, unsigned as, Id addr, Id val, uint64_t align);
+	llvm::Type *halves(llvm::Type *t, uint64_t align); // the pieces an access below its type's alignment is made of, or null
 	Id loadWords(llvm::Type *t, unsigned as, Id byteOff);
 	void storeWords(llvm::Type *t, unsigned as, Id byteOff, Id val);
 	Id wordPtr(unsigned as, Id wordIndex);
@@ -123,6 +124,7 @@ public:
 	Id simdCall(llvm::CallInst *ci, const std::string &name, const std::string &op, const std::string &rest);
 	Id simdEmulated(llvm::CallInst *ci, const std::string &name, const std::string &op, const std::string &rest);
 	Id laneId();
+	Id bitCount(Id x, llvm::Type *t);
 	Id laneCache = 0; // thread_index_in_simdgroup, computed in the entry block
 	Id tgThreadsThis = 0; // threads in this (possibly partial) threadgroup
 
@@ -143,6 +145,7 @@ public:
 		size_t at;
 	};
 	std::vector<PendingPhi> phis;
+	std::map<std::pair<const llvm::BasicBlock *, const llvm::Value *>, Id> edgeVals; // constants a phi takes from a block that need code there
 	std::vector<Id> interface;
 
 	Id tU32 = 0, tU64 = 0, tBool = 0, tV3 = 0;

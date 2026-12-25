@@ -67,7 +67,18 @@ Id Translator::call(CallInst *ci)
 		case Intrinsic::umin: return ext(UMin, {arg(0), arg(1)});
 		case Intrinsic::umax: return ext(UMax, {arg(0), arg(1)});
 		case Intrinsic::abs: return ext(SAbs, {arg(0)});
-		case Intrinsic::ctpop: return b.op(spv::OpBitCount, mapType(t), {arg(0)});
+		case Intrinsic::ctpop: return bitCount(arg(0), t);
+		case Intrinsic::usub_sat: // max(x, y) - y
+			return b.op(spv::OpISub, mapType(t), {ext(UMax, {arg(0), arg(1)}), arg(1)});
+		case Intrinsic::fshl: { // the high half of x:y shifted left by z % 32
+			if (t->getScalarSizeInBits() != 32)
+				throw Unsupported("LLVM intrinsic " + n);
+			Id ty = mapType(t), c31 = splatConst(b, b.cU32(31), ty, t);
+			Id k = b.op(spv::OpBitwiseAnd, ty, {arg(2), c31});
+			// y goes right in two steps: SPIR-V leaves a shift by 32 undefined
+			Id low = b.op(spv::OpShiftRightLogical, ty, {b.op(spv::OpShiftRightLogical, ty, {arg(1), splatConst(b, b.cU32(1), ty, t)}), b.op(spv::OpISub, ty, {c31, k})});
+			return b.op(spv::OpBitwiseOr, ty, {b.op(spv::OpShiftLeftLogical, ty, {arg(0), k}), low});
+		}
 		case Intrinsic::bitreverse: return b.op(spv::OpBitReverse, mapType(t), {arg(0)});
 		case Intrinsic::copysign: {
 			// |x| with y's sign bit

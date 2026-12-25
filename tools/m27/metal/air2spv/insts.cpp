@@ -7,6 +7,7 @@
 #include <llvm/IR/Instructions.h>
 #include <llvm/IR/IntrinsicInst.h>
 #include <llvm/IR/Operator.h>
+#include <algorithm>
 #include <cmath>
 #include "abi.h"
 
@@ -231,6 +232,24 @@ Id Translator::checked(Id addr, uint64_t size, bool isStore)
 	return b.op(spv::OpSelect, tU64, {ok, addr, safe});
 }
 
+// SPIR-V wants a PhysicalStorageBuffer access aligned to its largest scalar; AIR may promise less (mlx copies a complex
+// float, two aligned floats, as one i64). Such a vector goes element by element, a scalar as two integers of half its width
+Type *Translator::halves(Type *t, uint64_t align)
+{
+	uint64_t bytes = DL.getTypeStoreSize(t->getScalarType());
+	if (align >= bytes || !isPowerOf2_64(bytes))
+		return nullptr;
+	if (auto *vt = dyn_cast<FixedVectorType>(t))
+		return ArrayType::get(vt->getElementType(), vt->getNumElements());
+	return ArrayType::get(IntegerType::get(t->getContext(), (unsigned)bytes * 4), 2);
+}
+
+// AIR's alignment as an Aligned operand: LLVM says 2^32 for a null pointer, which does not fit
+static uint32_t alignedOperand(uint64_t align)
+{
+	return (uint32_t)std::clamp<uint64_t>(align, 1, 1u << 16);
+}
+
 // device/constant memory: typed PhysicalStorageBuffer access at the address; aggregates are split
 Id Translator::load(Type *t, unsigned as, Id addr, uint64_t align)
 {
@@ -260,6 +279,16 @@ Id Translator::load(Type *t, unsigned as, Id addr, uint64_t align)
 		Id v = load(bt, as, addr, align);
 		return b.op(spv::OpINotEqual, mapType(t), {v, b.cNull(mapType(bt))});
 	}
+	if (auto *parts = cast_or_null<ArrayType>(halves(t, align))) {
+		Type *et = parts->getElementType();
+		uint64_t step = DL.getTypeStoreSize(et);
+		std::vector<uint32_t> p;
+		for (uint64_t i = 0; i < parts->getNumElements(); i++)
+			p.push_back(load(et, as, b.op(spv::OpIAdd, tU64, {addr, b.cU64(i * step)}), MinAlign(align, i * step)));
+		if (t->isVectorTy())
+			return b.op(spv::OpCompositeConstruct, mapType(t), p);
+		return b.op(spv::OpBitcast, mapType(t), {b.op(spv::OpCompositeConstruct, b.tVec(mapType(et), 2), p)});
+	}
 	unsigned es = (unsigned)DL.getTypeStoreSizeInBits(t->getScalarType());
 	if (es == 8) b.capability(spv::CapabilityStorageBuffer8BitAccess);
 	if (es == 16) b.capability(spv::CapabilityStorageBuffer16BitAccess);
@@ -267,7 +296,7 @@ Id Translator::load(Type *t, unsigned as, Id addr, uint64_t align)
 	Id ok = inRange(addr, DL.getTypeStoreSize(t));
 	auto doLoad = [&] {
 		Id p = b.op(spv::OpConvertUToPtr, b.tPtr(spv::StorageClassPhysicalStorageBuffer, ty), {addr});
-		return b.op(spv::OpLoad, ty, {p, spv::MemoryAccessAlignedMask, (uint32_t)std::max<uint64_t>(1, align)});
+		return b.op(spv::OpLoad, ty, {p, spv::MemoryAccessAlignedMask, alignedOperand(align)});
 	};
 	if (!ok)
 		return doLoad();
@@ -321,6 +350,15 @@ void Translator::store(Type *t, unsigned as, Id addr, Id v, uint64_t align)
 		store(bt, as, addr, b.op(spv::OpSelect, mapType(bt), {v, one, zero}), align);
 		return;
 	}
+	if (auto *parts = cast_or_null<ArrayType>(halves(t, align))) {
+		Type *et = parts->getElementType();
+		uint64_t step = DL.getTypeStoreSize(et);
+		Id from = t->isVectorTy() ? v : b.op(spv::OpBitcast, b.tVec(mapType(et), 2), {v});
+		for (uint64_t i = 0; i < parts->getNumElements(); i++)
+			store(et, as, b.op(spv::OpIAdd, tU64, {addr, b.cU64(i * step)}),
+			      b.op(spv::OpCompositeExtract, mapType(et), {from, (uint32_t)i}), MinAlign(align, i * step));
+		return;
+	}
 	unsigned es = (unsigned)DL.getTypeStoreSizeInBits(t->getScalarType());
 	if (es == 8) b.capability(spv::CapabilityStorageBuffer8BitAccess);
 	if (es == 16) b.capability(spv::CapabilityStorageBuffer16BitAccess);
@@ -336,7 +374,7 @@ void Translator::store(Type *t, unsigned as, Id addr, Id v, uint64_t align)
 		curLabel = doIt;
 	}
 	Id p = b.op(spv::OpConvertUToPtr, b.tPtr(spv::StorageClassPhysicalStorageBuffer, ty), {addr});
-	b.opNoResult(spv::OpStore, {p, v, spv::MemoryAccessAlignedMask, (uint32_t)std::max<uint64_t>(1, align)});
+	b.opNoResult(spv::OpStore, {p, v, spv::MemoryAccessAlignedMask, alignedOperand(align)});
 	if (ok) {
 		b.opNoResult(spv::OpBranch, {after});
 		b.label(after);

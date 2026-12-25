@@ -75,6 +75,22 @@ static Type *boolsLike(Type *t)
 	return b;
 }
 
+// Vulkan's OpBitCount takes 32 bits
+Id Translator::bitCount(Id x, Type *t)
+{
+	unsigned w = t->getScalarSizeInBits();
+	auto *vt = dyn_cast<FixedVectorType>(t);
+	Id u = vt ? b.tVec(tU32, vt->getNumElements()) : tU32;
+	if (w == 32)
+		return b.op(spv::OpBitCount, mapType(t), {x});
+	Id n = b.op(spv::OpBitCount, u, {b.op(spv::OpUConvert, u, {x})});
+	if (w == 64) {
+		Id hi = b.op(spv::OpUConvert, u, {b.op(spv::OpShiftRightLogical, mapType(t), {x, iconst(*this, t, 32)})});
+		n = b.op(spv::OpIAdd, u, {n, b.op(spv::OpBitCount, u, {hi})});
+	}
+	return b.op(spv::OpUConvert, mapType(t), {n});
+}
+
 Id Translator::airCall(CallInst *ci, const std::string &full)
 {
 	Type *t = ci->getType();
@@ -97,6 +113,30 @@ Id Translator::airCall(CallInst *ci, const std::string &full)
 		std::string kind = rest.substr(0, rest.find('.'));
 		bool srgb = kind.size() > 5 && kind.compare(kind.size() - 5, 5, "_srgb") == 0;
 		if (srgb) kind = kind.substr(0, kind.size() - 5);
+		if (unpack && rest.rfind("unorm.rg", 0) == 0) { // packed formats that GLSL.std.450 lacks
+			Id f32 = b.tFloat(32), x = value(ci->getArgOperand(0));
+			auto field = [&](uint32_t at, uint32_t bits) { return b.op(spv::OpBitFieldUExtract, tU32, {x, b.cU32(at), b.cU32(bits)}); };
+			std::vector<uint32_t> c;
+			if (kind = rest.substr(6, rest.rfind('.') - 6); kind == "rgb9e5") { // m * 2^(e - 24)
+				// the scale from its exponent bits, e - 24 + 127: always a normal number
+				Id scale = b.op(spv::OpBitcast, f32, {b.op(spv::OpShiftLeftLogical, tU32, {b.op(spv::OpIAdd, tU32, {field(27, 5), b.cU32(103)}), b.cU32(23)})});
+				for (uint32_t k = 0; k < 3; k++)
+					c.push_back(fop(spv::OpFMul, f32, {b.op(spv::OpConvertUToF, f32, {field(9 * k, 9)}), scale}));
+			} else if (kind == "rg11b10f") { // halves without a sign and with a shorter mantissa
+				for (uint32_t k = 0; k < 3; k++) {
+					Id half = b.op(spv::OpShiftLeftLogical, tU32, {field(11 * k, k < 2 ? 11 : 10), b.cU32(k < 2 ? 4 : 5)});
+					c.push_back(b.op(spv::OpCompositeExtract, f32, {b.op(spv::OpExtInst, b.tVec(f32, 2), {b.glsl450(), 62 /* UnpackHalf2x16 */, half}), 0}));
+				}
+			} else if (kind == "rgb10a2") {
+				for (uint32_t k = 0; k < 4; k++)
+					c.push_back(fop(spv::OpFDiv, f32, {b.op(spv::OpConvertUToF, f32, {field(10 * k, k < 3 ? 10 : 2)}), b.cFloatBits(f32, k < 3 ? 0x447fc000 /* 1023 */ : 0x40400000 /* 3 */)}));
+			}
+			auto *vt = dyn_cast<FixedVectorType>(t);
+			if (!vt || c.size() != vt->getNumElements())
+				throw Unsupported("AIR intrinsic " + full);
+			Id r = b.op(spv::OpCompositeConstruct, b.tVec(f32, (unsigned)c.size()), c);
+			return t->getScalarType()->isHalfTy() ? b.op(spv::OpFConvert, mapType(t), {r}) : r;
+		}
 		static const std::map<std::string, std::pair<uint32_t, uint32_t>> ops = {
 			// GLSL.std.450 (pack, unpack) and component count
 			{"snorm4x8", {54, 63}}, {"unorm4x8", {55, 64}}, {"snorm2x16", {56, 60}}, {"unorm2x16", {57, 61}}};
@@ -298,6 +338,8 @@ Id Translator::airCall(CallInst *ci, const std::string &full)
 	}
 
 	// ---- SIMD-group and quad-group (03 §8): 32-wide; native subgroups only when they are 32 wide ----
+	if (stage == Stage::Kernel && op == "get_simdgroup_size") return fitScalarBuiltin(b.cU32(32), t);
+	if (stage == Stage::Kernel && op == "get_thread_index_in_simdgroup") return fitScalarBuiltin(laneId(), t);
 	if (op.rfind("simd_", 0) == 0 || op.rfind("quad_", 0) == 0)
 		return simdCall(ci, full, op, rest);
 
@@ -345,21 +387,39 @@ Id Translator::airCall(CallInst *ci, const std::string &full)
 	if (op == "abs" && sgn) return glsl(SAbs, {arg(0)});
 	if (op == "min") return glsl(sgn ? SMin : UMin, {arg(0), arg(1)});
 	if (op == "max") return glsl(sgn ? SMax : UMax, {arg(0), arg(1)});
+	if (op == "min3") return glsl(sgn ? SMin : UMin, {glsl(sgn ? SMin : UMin, {arg(0), arg(1)}), arg(2)});
+	if (op == "max3") return glsl(sgn ? SMax : UMax, {glsl(sgn ? SMax : UMax, {arg(0), arg(1)}), arg(2)});
 	if (op == "clamp" && (sgn || uns)) return glsl(sgn ? SClamp : UClamp, {arg(0), arg(1), arg(2)});
 	if (op == "clz") {
 		// 31 - FindUMsb for 32-bit; clz(0) = width
 		unsigned w = t->getScalarSizeInBits();
+		if ((w == 16 || w == 64) && t->isIntegerTy()) {
+			auto below = [&](uint32_t top, Id x) { return b.op(spv::OpISub, tU32, {b.cU32(top), b.op(spv::OpExtInst, tU32, {b.glsl450(), FindUMsb, x})}); };
+			if (w == 16)
+				return b.op(spv::OpUConvert, ty(), {below(15, b.op(spv::OpUConvert, tU32, {arg(0)}))});
+			Id lo = b.op(spv::OpUConvert, tU32, {arg(0)}), hi = b.op(spv::OpUConvert, tU32, {b.op(spv::OpShiftRightLogical, tU64, {arg(0), b.cU32(32)})});
+			return b.op(spv::OpUConvert, ty(), {b.op(spv::OpSelect, tU32, {b.op(spv::OpIEqual, tBool, {hi, b.cU32(0)}), below(63, lo), below(31, hi)})});
+		}
 		if (w != 32) throw Unsupported(full);
 		Id msb = glsl(FindUMsb, {arg(0)}); // -1 for 0
 		return b.op(spv::OpISub, ty(), {iconst(*this, t, 31), msb});
 	}
 	if (op == "ctz") {
 		unsigned w = t->getScalarSizeInBits();
+		if ((w == 16 || w == 64) && t->isIntegerTy()) { // FindILsb takes 32 bits; one bit past the top makes ctz(0) the width
+			auto lsb = [&](Id x) { return b.op(spv::OpExtInst, tU32, {b.glsl450(), FindILsb, x}); };
+			if (w == 16)
+				return b.op(spv::OpUConvert, ty(), {lsb(b.op(spv::OpBitwiseOr, tU32, {b.op(spv::OpUConvert, tU32, {arg(0)}), b.cU32(1u << 16)}))});
+			Id lo = b.op(spv::OpUConvert, tU32, {arg(0)}), hi = b.op(spv::OpUConvert, tU32, {b.op(spv::OpShiftRightLogical, tU64, {arg(0), b.cU32(32)})});
+			Id none = b.op(spv::OpIEqual, tBool, {hi, b.cU32(0)});
+			Id top = b.op(spv::OpSelect, tU32, {none, b.cU32(64), b.op(spv::OpIAdd, tU32, {lsb(hi), b.cU32(32)})});
+			return b.op(spv::OpUConvert, ty(), {b.op(spv::OpSelect, tU32, {b.op(spv::OpIEqual, tBool, {lo, b.cU32(0)}), top, lsb(lo)})});
+		}
 		if (w != 32) throw Unsupported(full);
 		Id lsb = glsl(FindILsb, {arg(0)});
 		return sel(b.op(spv::OpIEqual, bt(), {arg(0), iconst(*this, t, 0)}), iconst(*this, t, 32), lsb);
 	}
-	if (op == "popcount") return b.op(spv::OpBitCount, ty(), {arg(0)});
+	if (op == "popcount") return bitCount(arg(0), t);
 	if (op == "reverse_bits") return b.op(spv::OpBitReverse, ty(), {arg(0)});
 	if (op == "rotate") {
 		unsigned w = t->getScalarSizeInBits();
@@ -378,7 +438,7 @@ Id Translator::airCall(CallInst *ci, const std::string &full)
 		return b.op(sgn ? spv::OpBitFieldSExtract : spv::OpBitFieldUExtract, ty(), {arg(0), off, cnt});
 	}
 	if (op == "insert_bits") return b.op(spv::OpBitFieldInsert, ty(), {arg(0), arg(1), arg(2), arg(3)});
-	if (op == "mul_hi" || op == "add_sat" || op == "sub_sat" || op == "hadd" || op == "rhadd" || op == "abs_diff" || op == "mad_hi") {
+	if (op == "mul_hi" || op == "add_sat" || op == "sub_sat" || op == "hadd" || op == "rhadd" || op == "abs_diff" || op == "mad_hi" || op == "mad_sat") {
 		// in twice the width (64-bit for 32-bit operands)
 		unsigned w = t->getScalarSizeInBits();
 		if (w > 32) throw Unsupported(full + " on 64-bit integers");
@@ -397,11 +457,14 @@ Id Translator::airCall(CallInst *ci, const std::string &full)
 			r = b.op(spv::OpSelect, W, {b.op(sgn ? spv::OpSGreaterThan : spv::OpUGreaterThan, mapType(boolsLike(wt)), {x, y}), d, nd});
 		} else {
 			// saturating add/sub: clamp the wide result to the narrow range
-			r = b.op(op == "add_sat" ? spv::OpIAdd : spv::OpISub, W, {x, y});
+			// (the product of two 32-bit values and a third one still fits in 64 bits)
+			r = op == "mad_sat" ? b.op(spv::OpIAdd, W, {b.op(spv::OpIMul, W, {x, y}), widen(arg(2))}) : b.op(op == "add_sat" ? spv::OpIAdd : spv::OpISub, W, {x, y});
 			uint64_t lo = sgn ? (uint64_t)-(int64_t)(1ull << (w - 1)) : 0, hi = sgn ? (1ull << (w - 1)) - 1 : (1ull << w) - 1;
 			if (sgn) {
 				std::vector<uint32_t> a{b.glsl450(), SClamp, r, iconst(*this, wt, lo), iconst(*this, wt, hi)};
 				r = b.op(spv::OpExtInst, W, a);
+			} else if (op == "mad_sat") {
+				r = b.op(spv::OpExtInst, W, {b.glsl450(), UMin, r, iconst(*this, wt, hi)});
 			} else {
 				// unsigned sub can go below 0 in the wide type: as signed 64-bit, clamp to [0, max]
 				std::vector<uint32_t> a{b.glsl450(), SClamp, r, iconst(*this, wt, 0), iconst(*this, wt, hi)};
