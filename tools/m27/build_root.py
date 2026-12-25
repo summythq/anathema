@@ -40,7 +40,7 @@ def aot_targets():
 SKIP_PREFIX = (
     'System/Volumes/', 'System/Library/AssetsV2/', 'System/Library/Templates/', 'System/Library/Kernels/',
     'System/Library/Assistant/', 'System/Library/Caches/com.apple.kernelcaches/',
-    'System/Library/Desktop Pictures/.thumbnails/', 'System/Library/dyld/',
+    'System/Library/dyld/',
     'usr/standalone/firmware/', 'System/Library/KernelCollections/',
 )
 # The sealed macOS system volume holds only these under /usr. Everything else on a host (/usr/local, Homebrew links,
