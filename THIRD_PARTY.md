@@ -539,3 +539,10 @@ Chips that only Broadcom's `wl` driver supports are named as not supported.
 
 **Not taken:** firmware for ipw2100, ipw2200, zd1211rw and cassini is in no linux-firmware release; these four
 drivers are built but their adapters will not start (listed as known gaps by the build check).
+
+## Intel graphics, Skylake to Comet Lake (AnathemaGen9)
+
+`tools/m27/kext/AnathemaGen9` is our own work and contains no code of others. It is written from Intel's public Programmer's Reference
+Manuals (numbers in `notes/SOURCES.md`). Facts that these leave open, such as register values and the order of steps, were looked up in Linux
+v7.4 (`drivers/gpu/drm/i915`) by a separate reader and written down in their own words, with file and lines, in `notes/FACTS.md`; nothing
+was copied or translated. `notes/RULES.md` says who read what.
