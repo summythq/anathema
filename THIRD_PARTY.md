@@ -442,6 +442,8 @@ for macOS guests; no source of theirs is in this repository except our patches t
   summary of the licences of its parts is `docs/license.rst`). `mesa/vn_renderer_anathema.c` follows Mesa's
   `src/virtio/vulkan/vn_renderer_virtgpu.c` (Copyright 2020 Google LLC, MIT) and keeps that notice; the patches
   `mesa/0001`-`0005` are ours, MIT, applied to Mesa's MIT files.
+- Mesa 27.0.0-devel (commit `103bc1356299`): the Intel Vulkan driver ANV, MIT, built apart by
+  `mesa/anv/build-anv.sh` and in no package. `mesa/anv/0001` is ours, MIT, applied to Mesa's MIT files.
 - Vulkan-Loader, Vulkan-Tools (vulkaninfo) and Vulkan-Headers 1.4.363 (https://github.com/KhronosGroup), Apache-2.0
   (the headers Apache-2.0 OR MIT).
 - LLVM 23.1.5 (https://llvm.org), Apache-2.0 WITH LLVM-exception, linked statically into lavapipe.
@@ -449,6 +451,13 @@ for macOS guests; no source of theirs is in this repository except our patches t
 The package carries their licence texts in `/Library/Anathema/Vulkan/LICENSES`; a copy of the package must keep them.
 Every system anathema-core builds from assets that have the package and the Metal bundle (`tools/m27/metal/assets.sh`)
 installs both, and the GUI installer image carries both in its assets, licence texts included.
+
+## Linux xe (Intel Xe-LP graphics)
+
+`tools/m27/kext/AnathemaXe` is our own driver. Two sets of tables in it are data from the Linux xe driver
+(`drivers/gpu/drm/xe`), MIT, Copyright (c) 2021-2022 Intel Corporation: the register layouts of a context image
+(`xe_lrc_tables.inc`, from `xe_lrc.c`; the notice is in the file) and the cache attributes (`programCaches`, from
+`xe_mocs.c` and `xe_pat.c`). Register offsets and command formats were read from Intel's public manuals and that driver.
 
 ## LLVM and SPIRV-Headers in the Metal layer (tools/m27/metal)
 
