@@ -48,7 +48,7 @@ The App Store doesn't install apps. Apple services check the machine's identity,
 
 ### How do I install it?
 
-Get the app from the [download page](https://anathema.summyt.net/download/) and let it make a USB stick. In your PC's settings screen (often called BIOS), turn off Secure Boot and Resize BAR. Then start the PC from the stick and follow along, which takes one to three hours.
+Get the app from the [download page](https://anathema.summyt.net/download/) and let it make a USB stick. If the PC has Windows, save its BitLocker recovery key first. Then turn off Secure Boot and Resize BAR in your PC's settings screen (often called BIOS). Then start the PC from the stick and follow along, which takes one to three hours.
 
 ### Will it delete my files, and can I keep Windows?
 
