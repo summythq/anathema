@@ -646,7 +646,11 @@ static FrameTimes *frameTimes(AnaVk *vk)
 	if (gCallTimes) _callMark = anaCallMark();
 	long live = ++gLiveCommandBuffers, made = ++gMadeCommandBuffers;
 	if ((made & 255) == 0) // a leak of command buffers (and what they keep) shows here
-		anaLog("command buffers: %ld made, %ld alive", made, live);
+		anaLog("command buffers: %ld made, %ld alive | mem: vk=%llu MiB (h0=%llu h1=%llu), images=%u (%llu MiB), readbacks=%u (%llu MiB)",
+		       made, live, (unsigned long long)(_vk->allocated >> 20),
+		       (unsigned long long)(_vk->heapUsed[0] >> 20), (unsigned long long)(_vk->heapUsed[1] >> 20),
+		       _vk->liveImages.load(), (unsigned long long)(_vk->imageBytes >> 20),
+		       _vk->liveReadbacks.load(), (unsigned long long)(_vk->readbackBytes >> 20));
 	return self;
 }
 
@@ -1396,9 +1400,9 @@ bool anaDumpWanted(AnaTexture *t)
 - (instancetype)initWithDevice:(AnaDevice *)d maxCommandBufferCount:(NSUInteger)n
 {
 	if ((self = [super initWithDevice:d])) {
-		_submitQ = dispatch_queue_create("net.summyt.anathema.metal.submit", DISPATCH_QUEUE_SERIAL);
+		_submitQ = dispatch_queue_create("net.summyt.anathema.metal.submit", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0));
 		_schedQ = dispatch_queue_create("net.summyt.anathema.metal.scheduled", DISPATCH_QUEUE_SERIAL);
-		_doneQ = dispatch_queue_create("net.summyt.anathema.metal.completed", DISPATCH_QUEUE_SERIAL);
+		_doneQ = dispatch_queue_create("net.summyt.anathema.metal.completed", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0));
 		_handlerQ = dispatch_queue_create("net.summyt.anathema.metal.handlers", DISPATCH_QUEUE_SERIAL);
 		_slotsFree = n;
 	}

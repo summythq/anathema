@@ -90,6 +90,8 @@ Id Translator::airCall(CallInst *ci, const std::string &full)
 
 	if (isTextureCall(full))
 		return textureCall(ci, full); // textures.cpp
+	if (full == "air.get_num_samples.i32" || full == "air.get_num_samples.u32")
+		return iconst(*this, t, 1); // fragment built-in get_num_samples() (non-MSAA path)
 	// pack/unpack of normalized integers (MSL §6.15): air.unpack.unorm4x8[_srgb].v4f32 / .v4f16, air.pack.snorm2x16.v2f32, ...
 	if (full.rfind("air.unpack.", 0) == 0 || full.rfind("air.pack.", 0) == 0) {
 		bool unpack = full[4] == 'u';

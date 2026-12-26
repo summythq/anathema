@@ -387,7 +387,7 @@ bool AnaVk::init(std::string &why)
 		if (hv && coherent < 0) coherent = (int)i;
 		if (hv && (f & VK_MEMORY_PROPERTY_HOST_CACHED_BIT) && cached < 0) cached = (int)i;
 		if ((f & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) && memPrivate < 0) memPrivate = (int)i;
-		if (f & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)
+		if ((f & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) || (hv && props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU))
 			heapBytes = std::max<uint64_t>(heapBytes, memProps.memoryHeaps[memProps.memoryTypes[i].heapIndex].size);
 	}
 	memShared = cached >= 0 ? cached : coherent;
@@ -592,22 +592,29 @@ void AnaVk::savePipelineCache()
 		return;
 	static std::mutex one; // compiler threads may finish together
 	std::lock_guard<std::mutex> g(one);
+	AnaCacheHeader h;
+	memcpy(h.magic, kCacheMagic, sizeof h.magic);
+	h.size = n;
+	CC_SHA256(data.data(), (CC_LONG)n, h.sha256);
+	static size_t lastSize = 0;
+	static unsigned char lastSha[CC_SHA256_DIGEST_LENGTH] = {};
+	if (n == lastSize && memcmp(h.sha256, lastSha, sizeof lastSha) == 0)
+		return;
 	std::string tmp = path + "." + std::to_string(getpid());
 	int fd = open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0600);
 	if (fd < 0) {
 		anaLog("pipeline cache not saved: %s: %s", tmp.c_str(), strerror(errno));
 		return;
 	}
-	AnaCacheHeader h;
-	memcpy(h.magic, kCacheMagic, sizeof h.magic);
-	h.size = n;
-	CC_SHA256(data.data(), (CC_LONG)n, h.sha256);
 	bool ok = write(fd, &h, sizeof h) == (ssize_t)sizeof h && write(fd, data.data(), n) == (ssize_t)n;
 	close(fd);
 	if (!ok || rename(tmp.c_str(), path.c_str()))
 		unlink(tmp.c_str());
-	else
+	else {
+		lastSize = n;
+		memcpy(lastSha, h.sha256, sizeof lastSha);
 		anaLog("pipeline cache saved: %zu KiB", n / 1024);
+	}
 }
 
 struct AnaCompiler { // never destroyed: its threads wait for work as long as the process lives
@@ -637,11 +644,14 @@ VkResult AnaVk::compile(const std::function<VkResult()> &create, const char *nam
 	bool finished = false;
 	std::unique_lock<std::mutex> g(c->m);
 	c->q.push_back([&] {
+		uint64_t tStart = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
 		VkResult x = timed();
+		uint64_t elapsedMs = (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - tStart) / 1000000;
 		std::lock_guard<std::mutex> g2(c->m);
 		r = x;
 		finished = true;
-		c->dirty = true;
+		if (elapsedMs >= 2)
+			c->dirty = true;
 		c->done.notify_all();
 	});
 	if (c->idle < c->q.size() && c->threads < 4) {

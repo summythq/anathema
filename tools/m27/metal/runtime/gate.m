@@ -91,6 +91,16 @@ static BOOL gpuDisplayPath(const char **why)
 			reason = ga ? "GPU display path off: AnathemaGA has no display pipes" : "GPU display path off: no AnathemaGA";
 			return;
 		}
+		// boot-arg anaiop=1 asks for the GPU desktop, and the boot writes CoreDisplay's preferences to match. That
+		// write can land after WindowServer has started, and this answer is kept for the life of the process: do not
+		// read the file then (seen on a Zenbook: IOPresentment ran, but WindowServer got no Metal device).
+		char args[1024] = {0};
+		size_t len = sizeof args - 1;
+		if (sysctlbyname("kern.bootargs", args, &len, NULL, 0) == 0 && strstr(args, "anaiop=1")) {
+			on = YES;
+			reason = "GPU display path on: display pipes present, boot-arg anaiop=1";
+			return;
+		}
 		NSDictionary *cd = [NSDictionary dictionaryWithContentsOfFile:@"/Library/Preferences/com.apple.CoreDisplay.plist"];
 		for (NSString *k in @[@"useIOP", @"useIOP_onIG"]) {
 			id v = cd[k];

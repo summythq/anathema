@@ -138,6 +138,10 @@ public:
 	AnaAlloc zeroPage;
 	std::atomic<uint64_t> allocated{0};
 	std::atomic<uint64_t> heapUsed[VK_MAX_MEMORY_HEAPS] = {};
+	std::atomic<uint32_t> liveImages{0};
+	std::atomic<uint32_t> liveReadbacks{0};
+	std::atomic<uint64_t> readbackBytes{0};
+	std::atomic<uint64_t> imageBytes{0};
 
 	// submissions: every one signals the next value of the device timeline; completion = value reached
 	uint64_t submit(VkCommandBuffer cb); // 0 on failure (device lost)
