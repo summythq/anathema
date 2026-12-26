@@ -79,6 +79,8 @@ pub struct Scenario {
     pub slow_join: bool,
     /// the USB drive holds a copy of macOS
     pub media: bool,
+    /// the copy on the USB drive is for another version of the installer: not used, only said so
+    pub media_bad: bool,
     /// the second drive is the same model as the first
     pub twins: bool,
     /// Resize BAR is on, and the PC is a laptop
@@ -90,7 +92,7 @@ pub struct Scenario {
 
 impl Default for Scenario {
     fn default() -> Self {
-        Scenario { boot_entry: String::new(), other: false, several: false, odd: false, net: SimNet::Wired, no_disks: false, speed: 60.0, fail: None, prepare: String::new(), battery: false, weak_pc: false, new_cpu: false, leak: false, side_by_side: false, hot: false, no_pack: false, slow_scan: false, room: false, unfinished: false, cut: None, damaged: false, blank_usb: false, unrecognised: false, no_stick: false, slow_join: false, media: false, zone: None, twins: false, rebar: false, laptop: false }
+        Scenario { boot_entry: String::new(), other: false, several: false, odd: false, net: SimNet::Wired, no_disks: false, speed: 60.0, fail: None, prepare: String::new(), battery: false, weak_pc: false, new_cpu: false, leak: false, side_by_side: false, hot: false, no_pack: false, slow_scan: false, room: false, unfinished: false, cut: None, damaged: false, blank_usb: false, unrecognised: false, no_stick: false, slow_join: false, media: false, media_bad: false, zone: None, twins: false, rebar: false, laptop: false }
     }
 }
 
@@ -141,6 +143,7 @@ impl Scenario {
                 "blankusb" => sc.blank_usb = true,
                 "nostick" => sc.no_stick = true,
                 "media" => sc.media = true,
+                "media-bad" => sc.media_bad = true,
                 "twins" => sc.twins = true,
                 "rebar" => sc.rebar = true,
                 "laptop" => sc.laptop = true,
@@ -620,8 +623,12 @@ impl Platform for Sim {
     fn temp_dir(&self) -> PathBuf {
         self.dir.clone()
     }
-    fn media(&self) -> Option<PathBuf> {
-        self.sc.media.then(|| "/dev/sim-usb".into())
+    fn media(&self) -> Media {
+        // tests: a copy is there but this installer cannot use it, which is said in the log and nothing more
+        if self.sc.media_bad {
+            return Media::Unusable("the copy of macOS here is for another version of the installer".into());
+        }
+        self.sc.media.then(|| Media::On("/dev/sim-usb".into())).unwrap_or(Media::Nowhere)
     }
 
     fn prepare_target(&self, disk: &Disk, layout: Layout, place: &Place, note: Note) -> Result<Target, DriveError> {

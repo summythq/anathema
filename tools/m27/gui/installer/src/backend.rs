@@ -4,7 +4,7 @@
 use crate::core::{self, CoreEvent, Running};
 use crate::eta::{self, Estimator};
 use crate::model::*;
-use crate::platform::{DriveError, JoinError, Platform, Target};
+use crate::platform::{DriveError, JoinError, Media, Platform, Target};
 use sha2::{Digest, Sha256};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Sender};
@@ -173,11 +173,14 @@ impl Backend {
             sh.log("warn", "started in safe mode (kernel arguments for PCs that do not come up with the usual ones)");
         }
         let media = sh.platform.media();
-        if let Some(m) = &media {
-            sh.log("info", format!("the USB drive this PC was started from has a copy of macOS ({}): no connection is needed", m.display()));
+        match &media {
+            Media::On(drive) => sh.log("info", format!("this PC has a copy of macOS on {}: no connection is needed", drive.display())),
+            Media::Unusable(why) => sh.log("warn", format!("a drive of this PC has a copy of macOS that cannot be used: {why}; it is downloaded from the network")),
+            Media::Nowhere => {}
         }
+        let copy = media.on();
         sh.set(|s| {
-            s.media = media;
+            s.media = copy;
             s.hw.ram_mib = ram;
             s.hw.cpus = cpus;
             s.hw.on_battery = battery;
@@ -930,7 +933,7 @@ fn licence_fetch(sh: &Arc<Shared>) {
     sh.set(|s| s.licence = lic);
 }
 
-/// `fetch --media` when the installer's USB drive has a copy of macOS.
+/// `fetch --media` when a drive of this PC has a copy of macOS.
 fn media_args(sh: &Shared) -> Vec<String> {
     let media = sh.state.lock().unwrap().media.clone();
     media.map(|m| vec!["--media".to_string(), m.display().to_string()]).unwrap_or_default()

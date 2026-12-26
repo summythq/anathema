@@ -1312,6 +1312,22 @@ fn without_a_copy_the_network_is_still_needed() {
     assert!(!st.widget("Next").unwrap().enabled);
 }
 
+/// A copy of macOS is on the USB drive but cannot be used: the log says why, and the network is needed as though
+/// there were none. Before, such a copy was passed over without a word and macOS was downloaded all the same.
+#[test]
+fn an_unusable_copy_is_said_so_and_the_network_is_needed() {
+    let mut st = stage("net=none,media-bad,speed=900");
+    st.wait("the network attempt", |s| s.net.phase == NetPhase::Offline && !s.net.wifi.scanning).unwrap();
+    assert!(st.click("Begin"));
+    assert_eq!(st.app.screen, Screen::Network);
+    assert!(st.widget(anathema_installer::screens::OFFLINE_OK).is_none());
+    assert_eq!(st.app.headline(), "Get online.");
+    assert!(!st.widget("Next").unwrap().enabled);
+    assert!(st.app.backend.state(|s| s.media.is_none()));
+    let log = log_text(&st);
+    assert!(log.contains("a drive of this PC has a copy of macOS that cannot be used: the copy of macOS here is for another version of the installer"), "{log}");
+}
+
 /// With a connection the network screen is passed over as ever, and the drive is used all the same.
 #[test]
 fn a_connected_pc_still_copies_from_the_drive() {

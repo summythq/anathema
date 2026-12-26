@@ -221,11 +221,36 @@ impl Platform for Linux {
     fn notes(&self) -> Vec<String> {
         std::mem::take(&mut *self.notes.lock().unwrap())
     }
-    fn media(&self) -> Option<PathBuf> {
+    fn media(&self) -> Media {
+        let Some(m) = anathema_mediapack::Manifest::embedded() else { return Media::Nowhere };
         // written by /etc/anathema/rc for a start from a USB drive; a netboot has no such file
-        let name = std::fs::read_to_string("/run/anathema/boot-disk").ok()?;
-        let drive = Path::new("/dev").join(name.trim());
-        has_pack(&drive, anathema_mediapack::Manifest::embedded()?).then_some(drive)
+        let boot = std::fs::read_to_string("/run/anathema/boot-disk").unwrap_or_default().trim().to_string();
+        // The drive this PC was started from first, then every other one: with two sticks of one release plugged
+        // in, the start-up script cannot tell which one the PC was started from — both carry the same label and
+        // the same image — and names the first it finds, which need not be the one that carries the copy. Whatever
+        // drive it is on, every block of the copy is checked against the list built into this program, so it is
+        // either the copy this installer reads or nothing. A drive that cannot be read at all (a card reader with
+        // no card in it) is passed over; one that carries a copy this installer cannot use is said so in the log.
+        let mut names = disks::names();
+        if !boot.is_empty() {
+            if let Some(at) = names.iter().position(|n| *n == boot) {
+                names.remove(at);
+                names.insert(0, boot);
+            }
+        }
+        let mut unusable = None;
+        for name in names {
+            let drive = Path::new("/dev").join(name);
+            match look_for_pack(&drive, m.clone()) {
+                PackLook::There => return Media::On(drive),
+                PackLook::Unusable(why) => unusable = unusable.or(Some(why)),
+                PackLook::NotHere => {}
+            }
+        }
+        match unusable {
+            Some(why) => Media::Unusable(why),
+            None => Media::Nowhere,
+        }
     }
     fn wifi_pack(&self) -> WifiPack {
         let mounted = std::fs::read_to_string("/proc/mounts").unwrap_or_default().lines().any(|l| l.split(' ').nth(1) == Some("/run/anathema/fw"));
