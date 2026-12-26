@@ -9,6 +9,9 @@
 //! overwritten, and the new superblock is written last (after a flush), so an interrupted edit leaves the container
 //! at its previous state. Freed blocks are released in the new checkpoint's bitmaps directly instead of through the
 //! free queues, which are carried over unchanged.
+//!
+//! File data is streamed to free blocks while the operations run; [`transaction`] rehearses them first, so that
+//! anything refused (and a lack of space) is reported before the first write.
 
 pub mod btree;
 pub mod cli;
@@ -26,6 +29,12 @@ use spaceman::Spaceman;
 use anyhow::{bail, ensure, Context, Result};
 use std::cmp::Ordering;
 use std::path::Path;
+
+/// Most file data the editor holds in memory at once, whatever the size of the files.
+pub const DATA_IN_FLIGHT_MAX: usize = 64 << 20;
+/// The one buffer file data passes through.
+const DATA_CHUNK: usize = 8 << 20;
+const _: () = assert!(DATA_CHUNK <= DATA_IN_FLIGHT_MAX);
 
 const NX_INCOMPAT_VERSION2: u64 = 2;
 const OMAP_MANUALLY_MANAGED: u32 = 1;
@@ -208,6 +217,32 @@ pub struct Editor {
     pub now: u64,
     pub log: Vec<String>,
     committed: bool,
+    /// Buffer for streamed file data.
+    buf: Vec<u8>,
+}
+
+/// Run `ops` as one transaction on one volume. `ops` is called twice: first as a rehearsal on the read-only image,
+/// which writes nothing and reads no file data, and only if every operation and the commit succeed there (so nothing
+/// is refused and there is room for everything) a second time for real. It must do the same thing both times.
+pub fn transaction(spec: &str, volume: &str, dry_run: bool, fault: Fault, ops: &mut dyn FnMut(&mut Editor) -> Result<()>) -> Result<(Report, Editor)> {
+    let now = now_ns();
+    let mut run = |write: bool| -> Result<(Report, Editor)> {
+        let mut ed = Editor::open(spec, write)?;
+        ed.now = now;
+        if write {
+            ed.dev.fault = fault;
+        }
+        ed.select(volume)?;
+        ops(&mut ed)?;
+        let r = ed.commit(!write, Fault::default())?;
+        Ok((r, ed))
+    };
+    let rehearsal = run(false)?;
+    if dry_run {
+        return Ok(rehearsal);
+    }
+    drop(rehearsal);
+    run(true)
 }
 
 /// Summary of a commit.
@@ -266,6 +301,7 @@ impl Editor {
             now: now_ns(),
             log: vec![],
             committed: false,
+            buf: vec![],
             ck,
         };
         ed.vols = ed.scan_volumes()?;
@@ -312,11 +348,14 @@ impl Editor {
             let (b, ..) = self.vol_sb(oid_)?;
             let name = String::from_utf8_lossy(b[0x2C0..0x3C0].split(|&c| c == 0).next().unwrap_or(&[])).into_owned();
             let incompat = r64(&b, 0x38);
+            let ro_compat = r64(&b, 0x30);
             let fs_flags = r64(&b, 0x108);
             let snapshots = r64(&b, 0xD8);
             let sealed = incompat & 0x20 != 0 || r64(&b, 0x400) != 0 || r64(&b, 0x408) != 0;
             let refusal = if fs_flags & APFS_FS_UNENCRYPTED == 0 {
                 Some("the volume is encrypted".to_string())
+            } else if ro_compat != 0 {
+                Some(format!("the volume has read-only compatible features {ro_compat:#x} this editor does not know"))
             } else if sealed {
                 Some("the volume is sealed (signed system volume)".into())
             } else if snapshots != 0 || r64(&b, 0x98) == 0 {
@@ -333,6 +372,11 @@ impl Editor {
             out.push(VolInfo { index: i, oid: oid_, name, role: r16(&b, 0x3C4), incompat, fs_flags, snapshots, sealed, refusal });
         }
         Ok(out)
+    }
+
+    /// Test hook: allocate from here on, e.g. to make a transaction cross two chunk-info blocks.
+    pub fn set_alloc_cursor(&mut self, block: u64) {
+        self.sm.set_cursor(block);
     }
 
     pub fn free_blocks(&self) -> u64 {
@@ -545,6 +589,7 @@ impl Editor {
             self.comap_phys = o;
             self.comap_paddr = at;
         }
+        self.check_reserves()?;
         // 6. space manager: bitmaps, CIBs, IP bitmap (no more main-device allocations after this)
         self.sm.commit(&mut self.dev, xid_)?;
         let (allocated, freed) = (self.sm.allocated, self.sm.freed);
@@ -555,12 +600,15 @@ impl Editor {
         let sm_raw = self.sm.raw.clone();
         *self.ck.obj_mut(sm_oid)? = sm_raw;
         let newck = ckpt::place(&self.ck, bs, xid_, &self.ck.objs, nx)?;
+        let block0 = ckpt::block_zero(&self.dev.read(0)?, &newck.sb.1)?;
         let staged = self.dev.staged_count();
         self.log.push(format!("transaction {old_xid} -> {xid_}: {staged} new block(s), {allocated} allocated, {freed} freed; checkpoint map at {}, superblock at {}", newck.maps[0].0, newck.sb.0));
         if dry_run {
             return Ok(Report { old_xid, new_xid: xid_, blocks_allocated: allocated, blocks_freed: freed, staged_blocks: staged, written: false });
         }
-        self.dev.fault = fault;
+        if fault.after_writes.is_some() {
+            self.dev.fault = fault;
+        }
         // new blocks first, then the checkpoint's ephemeral objects and map, then the superblock, then block 0;
         // each step is flushed before the next, so the superblock never names blocks that are not on disk
         self.dev.flush_staged()?;
@@ -571,9 +619,22 @@ impl Editor {
         self.dev.sync()?;
         self.dev.write_now(newck.sb.0, &newck.sb.1)?;
         self.dev.sync()?;
-        self.dev.write_now(0, &newck.sb.1)?;
+        self.dev.write_now(0, &block0)?;
         self.dev.sync()?;
         Ok(Report { old_xid, new_xid: xid_, blocks_allocated: allocated, blocks_freed: freed, staged_blocks: staged, written: true })
+    }
+
+    /// Blocks other volumes have reserved and not used yet must stay free (counted after this transaction's frees).
+    fn check_reserves(&self) -> Result<()> {
+        let unused = r64(&self.sm.raw, 0xB8).saturating_sub(r64(&self.sm.raw, 0xC0));
+        let own = self.vol.as_ref().map_or(0, |v| r64(&v.sb, 0x48).saturating_sub(r64(&v.sb, 0x58)));
+        let left = self.sm.free_after_commit();
+        ensure!(
+            self.sm.allocated == 0 || left >= unused.saturating_sub(own),
+            "not enough free space: {left} block(s) would stay free, {} are reserved for other volumes",
+            unused.saturating_sub(own)
+        );
+        Ok(())
     }
 
     /// Node count of a virtual tree of the selected volume (0 for oid 0), from its root's btree_info.

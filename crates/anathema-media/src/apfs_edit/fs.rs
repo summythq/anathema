@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::apfs_write::{fold_key, name_hash};
+use std::io::Read;
 
 pub const T_EXTENT: u64 = 2;
 pub const T_INODE: u64 = 3;
@@ -20,6 +21,11 @@ const MAX_LINKS: usize = 40;
 
 const INODE_IS_APFS_PRIVATE: u64 = 0x1;
 const INODE_MAINTAIN_DIR_STATS: u64 = 0x2;
+const INODE_DIR_STATS_ORIGIN: u64 = 0x4;
+const INODE_BEING_TRUNCATED: u64 = 0x80;
+const INODE_IS_SYNC_ROOT: u64 = 0x200000;
+/// Every `j_inode_flags` value of the reference.
+const INODE_KNOWN_FLAGS: u64 = 0x7FFFFF;
 const INODE_HAS_SECURITY_EA: u64 = 0x40;
 const INODE_IS_SPARSE: u64 = 0x200;
 const INODE_HAS_RSRC_FORK: u64 = 0x4000;
@@ -27,6 +33,17 @@ const INODE_NO_RSRC_FORK: u64 = 0x8000;
 const INODE_HAS_UNCOMPRESSED_SIZE: u64 = 0x40000;
 const INODE_SNAPSHOT_COW_EXEMPTION: u64 = 0x400000;
 const UF_COMPRESSED: u32 = 0x20;
+const UF_TRACKED: u32 = 0x40;
+const SF_FIRMLINK: u32 = 0x0080_0000;
+const SF_DATALESS: u32 = 0x4000_0000;
+/// nodump, immutable, append, opaque, nounlink, compressed, tracked, datavault, hidden; archived, immutable, append,
+/// restricted, nounlink, firmlink, dataless.
+const BSD_KNOWN_FLAGS: u32 = 0x0000_80FF | 0x009F_0000 | SF_DATALESS;
+/// The flags `chflags` may change: the others describe state kept elsewhere (compression, document ids, firmlinks).
+const BSD_SETTABLE: u32 = BSD_KNOWN_FLAGS & !(UF_COMPRESSED | UF_TRACKED | SF_FIRMLINK | SF_DATALESS);
+/// xfield types of an inode this editor knows: document id, name, previous size, Finder info, data stream, fs uuid,
+/// sparse bytes, device number, purgeable flags.
+const KNOWN_XFIELDS: [u8; 9] = [3, 4, 5, 7, 8, 11, 13, 14, 15];
 const INODE_WAS_CLONED: u64 = 0x10;
 const INODE_WAS_EVER_CLONED: u64 = 0x400;
 const INODE_IS_PURGEABLE: u64 = 0x80000;
@@ -41,6 +58,10 @@ const XF_SYSTEM_FIELD: u8 = 0x20;
 const XATTR_DATA_STREAM: u16 = 1;
 const XATTR_DATA_EMBEDDED: u16 = 2;
 pub const XATTR_MAX_EMBEDDED: usize = 3804;
+const XATTR_FILE_SYSTEM_OWNED: u16 = 4;
+const DREC_EXT_TYPE_SIBLING_ID: u8 = 1;
+const MAX_TARGET: usize = 1023;
+const T_SIBLING_MAP: u64 = 12;
 const SYMLINK_EA: &str = "com.apple.fs.symlink";
 const DECMPFS_EA: &str = "com.apple.decmpfs";
 const RSRC_EA: &str = "com.apple.ResourceFork";
@@ -54,6 +75,7 @@ const S_IFREG: u16 = 0o100000;
 const S_IFLNK: u16 = 0o120000;
 const DT_DIR: u16 = 4;
 const DT_REG: u16 = 8;
+const DT_LNK: u16 = 10;
 
 pub fn hdr(id: u64, ty: u64) -> u64 {
     (ty << 60) | id
@@ -196,6 +218,33 @@ impl Inode {
     pub fn is_symlink(&self) -> bool {
         self.mode() & S_IFMT == S_IFLNK
     }
+    fn apply(&mut self, a: Attrs) -> Result<()> {
+        if let Some(m) = a.mode {
+            let kind = self.mode() & S_IFMT;
+            w16(&mut self.base, 80, kind | (m & 0o7777));
+        }
+        if let Some((u, g)) = a.owner {
+            w32(&mut self.base, 72, u);
+            w32(&mut self.base, 76, g);
+        }
+        if let Some(f) = a.flags {
+            let changed = f ^ self.bsd();
+            ensure!(changed & !BSD_SETTABLE == 0, "flags {:#x} cannot be changed (compression, tracking, firmlink or dataless state, or unknown)", changed & !BSD_SETTABLE);
+            w32(&mut self.base, 68, f);
+        }
+        if let Some(t) = a.crtime {
+            w64(&mut self.base, 16, t);
+        }
+        if let Some(t) = a.mtime {
+            w64(&mut self.base, 24, t);
+        }
+        Ok(())
+    }
+    fn set_name(&mut self, name: &str) {
+        let mut n = name.as_bytes().to_vec();
+        n.push(0);
+        self.set_xfield(XF_NAME, XF_DO_NOT_COPY, n);
+    }
     /// mod_time and change_time to `now`, one more write generation.
     fn touch(&mut self, now: u64, data: bool) {
         if data {
@@ -254,11 +303,50 @@ fn nul_str(b: &[u8]) -> String {
     String::from_utf8_lossy(b.split(|&c| c == 0).next().unwrap_or(&[])).into_owned()
 }
 
-/// Parsed `[--mode OCTAL] [--owner U:G]` of a create.
+/// Metadata to set on a created or replaced entry. `None` leaves what is there (or the default of a new entry).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Attrs {
     pub mode: Option<u16>,
     pub owner: Option<(u32, u32)>,
+    /// BSD flags (`chflags`).
+    pub flags: Option<u32>,
+    /// Nanoseconds since 1970.
+    pub mtime: Option<u64>,
+    pub crtime: Option<u64>,
+}
+
+fn sibling_link_key(id: u64, sibling: u64) -> Vec<u8> {
+    let mut k = hdr(id, T_SIBLING_LINK).to_le_bytes().to_vec();
+    k.extend_from_slice(&sibling.to_le_bytes());
+    k
+}
+
+fn sibling_link_val(parent: u64, name: &str) -> Vec<u8> {
+    let mut v = parent.to_le_bytes().to_vec();
+    v.extend_from_slice(&(name.len() as u16 + 1).to_le_bytes());
+    v.extend_from_slice(name.as_bytes());
+    v.push(0);
+    v
+}
+
+/// The sibling id in the extended fields of a directory record.
+fn drec_sibling(val: &[u8]) -> Result<Option<u64>> {
+    if val.len() <= 18 {
+        return Ok(None);
+    }
+    ensure!(val.len() >= 22, "directory record: truncated extended fields");
+    let n = r16(val, 18) as usize;
+    let (mut dp, mut out) = (22 + 4 * n, None);
+    for i in 0..n {
+        let h = 22 + 4 * i;
+        ensure!(h + 4 <= val.len(), "directory record: extended field table overflows");
+        let (t, sz) = (val[h], r16(val, h + 2) as usize);
+        ensure!(dp + sz <= val.len(), "directory record: extended field overflows");
+        ensure!(t == DREC_EXT_TYPE_SIBLING_ID && sz == 8, "directory record: unknown extended field {t} ({sz} bytes)");
+        out = Some(r64(val, dp));
+        dp += sz.div_ceil(8) * 8;
+    }
+    Ok(out)
 }
 
 impl Editor {
@@ -395,34 +483,50 @@ impl Editor {
         Ok(())
     }
 
+    /// Refuse an inode that carries anything this editor does not know how to keep consistent.
+    fn understood(path: &str, ino: &Inode) -> Result<()> {
+        let f = ino.flags();
+        ensure!(f & !INODE_KNOWN_FLAGS == 0, "{path}: inode {} has unknown flags {:#x}", ino.id, f & !INODE_KNOWN_FLAGS);
+        ensure!(f & INODE_BEING_TRUNCATED == 0, "{path}: inode {} is in the middle of being truncated", ino.id);
+        ensure!(f & INODE_IS_SYNC_ROOT == 0, "{path}: inode {} is a sync root (not supported)", ino.id);
+        let bsd = ino.bsd();
+        ensure!(bsd & !BSD_KNOWN_FLAGS == 0, "{path}: unknown file flags {:#x}", bsd & !BSD_KNOWN_FLAGS);
+        ensure!(bsd & (SF_DATALESS | SF_FIRMLINK) == 0, "{path}: it is a firmlink or a dataless placeholder (flags {bsd:#x})");
+        if let Some(x) = ino.xf.iter().find(|x| !KNOWN_XFIELDS.contains(&x.0)) {
+            bail!("{path}: inode {} has an extended field of type {} this editor does not handle", ino.id, x.0);
+        }
+        Ok(())
+    }
+
     fn existing(&mut self, path: &str) -> Result<(u64, Entry, Inode)> {
         let (parent, _, e) = self.resolve(path)?;
         let e = e.with_context(|| format!("{path}: not found"))?;
         let ino = self.inode(e.id)?;
         ensure!(e.id >= MIN_USER_INO && ino.flags() & INODE_IS_APFS_PRIVATE == 0, "{path}: special or private inode {}", e.id);
+        Self::understood(path, &ino)?;
         Ok((parent, e, ino))
     }
 
     fn check_parent(&mut self, parent: u64, path: &str) -> Result<Inode> {
         let p = self.inode(parent)?;
         ensure!(p.is_dir(), "{path}: parent is not a directory");
-        ensure!(p.flags() & INODE_MAINTAIN_DIR_STATS == 0, "{path}: the parent directory keeps directory statistics (not supported)");
+        ensure!(p.flags() & (INODE_MAINTAIN_DIR_STATS | INODE_DIR_STATS_ORIGIN) == 0, "{path}: the parent directory keeps directory statistics (not supported)");
+        Self::understood(path, &p)?;
         Ok(p)
     }
 
-    /// Write `data` to new blocks owned by stream `owner`: file-extent and extent-reference records.
-    fn write_stream(&mut self, owner: u64, data: &[u8]) -> Result<u64> {
+    /// Copy `len` bytes from `src` to new blocks owned by stream `owner`: file-extent and extent-reference records,
+    /// the data straight to disk. A rehearsal (read-only image) only allocates and does not read `src`.
+    fn write_stream(&mut self, owner: u64, len: u64, src: &mut dyn Read) -> Result<u64> {
         let bs = self.dev.bs as u64;
-        let mut left = (data.len() as u64).div_ceil(bs);
+        let mut left = len.div_ceil(bs);
         let total = left;
         let mut logical = 0u64;
         while left > 0 {
             let (s, n) = self.sm.alloc_run(&self.dev, left)?;
-            let lo = (logical * bs) as usize;
-            let hi = (((logical + n) * bs) as usize).min(data.len());
-            let mut buf = data[lo..hi].to_vec();
-            buf.resize((n * bs) as usize, 0);
-            self.dev.stage(s, buf)?;
+            if self.dev.writable() {
+                self.copy_run(s, n, len - logical * bs, src)?;
+            }
             let v = self.vol.as_mut().context("no volume selected")?;
             v.acct.alloc += n;
             v.acct.data_alloc += n;
@@ -441,6 +545,24 @@ impl Editor {
             left -= n;
         }
         Ok(total)
+    }
+
+    /// Fill the `n` blocks at `start` with the next of `src`'s `remaining` bytes, zero-padded to whole blocks.
+    fn copy_run(&mut self, start: u64, n: u64, remaining: u64, src: &mut dyn Read) -> Result<()> {
+        let bs = self.dev.bs;
+        let mut bytes = remaining.min(n * bs as u64);
+        let mut at = start;
+        self.buf.resize(DATA_CHUNK, 0);
+        while bytes > 0 {
+            let take = bytes.min(DATA_CHUNK as u64) as usize;
+            src.read_exact(&mut self.buf[..take]).context("reading the new contents (shorter than announced?)")?;
+            let whole = take.div_ceil(bs) * bs;
+            self.buf[take..whole].fill(0);
+            self.dev.write_data(at, &self.buf[..whole])?;
+            at += (whole / bs) as u64;
+            bytes -= take as u64;
+        }
+        Ok(())
     }
 
     /// Remove the file extents of stream `owner` and release their blocks (only unshared extents).
@@ -525,13 +647,12 @@ impl Editor {
         }
         w64(&mut b, 48, INODE_NO_RSRC_FORK | parent.flags() & INODE_SNAPSHOT_COW_EXEMPTION);
         w32(&mut b, 56, if mode & S_IFMT == S_IFDIR { 0 } else { 1 });
-        let (u, g) = attrs.owner.unwrap_or((0, parent.gid()));
-        w32(&mut b, 72, u);
-        w32(&mut b, 76, g);
+        w32(&mut b, 76, parent.gid());
         w16(&mut b, 80, mode);
-        let mut nm = name.as_bytes().to_vec();
-        nm.push(0);
-        Ok(Inode { id, base: b, xf: vec![(XF_NAME, XF_DO_NOT_COPY, nm)], used_incl_hdrs: false })
+        let mut ino = Inode { id, base: b, xf: vec![], used_incl_hdrs: false };
+        ino.set_name(name);
+        ino.apply(attrs)?;
+        Ok(ino)
     }
 
     fn link_child(&mut self, parent: &mut Inode, name: &str, id: u64, kind: u16) -> Result<()> {
@@ -548,6 +669,24 @@ impl Editor {
 
     /// Replace a regular file's contents, or create it.
     pub fn put_file(&mut self, path: &str, data: &[u8], attrs: Attrs) -> Result<()> {
+        self.put_from(path, data.len() as u64, &mut &data[..], attrs)
+    }
+
+    /// `put_file` with the contents from a host file, streamed.
+    pub fn put_path(&mut self, path: &str, from: &std::path::Path, attrs: Attrs) -> Result<()> {
+        let f = std::fs::File::open(from).with_context(|| format!("opening {}", from.display()))?;
+        let md = f.metadata()?;
+        ensure!(md.is_file(), "{} is not a regular file", from.display());
+        self.put_from(path, md.len(), &mut { f }, attrs)
+    }
+
+    /// Replace a regular file's contents, or create it, with `len` bytes read from `src`. A replaced file stays the
+    /// same inode: owner, mode, flags, creation time, xattrs and hard links are kept unless `attrs` says otherwise.
+    pub fn put_from(&mut self, path: &str, len: u64, src: &mut dyn Read, attrs: Attrs) -> Result<()> {
+        self.put_inner(path, len, src, attrs).with_context(|| format!("put {path}"))
+    }
+
+    fn put_inner(&mut self, path: &str, len: u64, src: &mut dyn Read, attrs: Attrs) -> Result<()> {
         let (parent, name, e) = self.resolve(path)?;
         let mut pino = self.check_parent(parent, path)?;
         let bs = self.dev.bs as u64;
@@ -555,6 +694,7 @@ impl Editor {
             Some(e) => {
                 let mut ino = self.inode(e.id)?;
                 ensure!(ino.is_file() && e.id >= MIN_USER_INO && ino.flags() & INODE_IS_APFS_PRIVATE == 0, "{path}: exists and is not a regular file");
+                Self::understood(path, &ino)?;
                 self.note_touch(&ino, false)?;
                 let private = ino.private_id();
                 let old = ino.dstream();
@@ -581,10 +721,10 @@ impl Editor {
                     ino.drop_xfield(XF_SPARSE_BYTES);
                 }
                 ino.set_flags(f);
-                let nb = if data.is_empty() { 0 } else { self.write_stream(private, data)? };
+                let nb = if len == 0 { 0 } else { self.write_stream(private, len, src)? };
                 if nb > 0 {
                     let o = old.unwrap_or_default();
-                    ino.set_dstream(Dstream { size: data.len() as u64, alloced: nb * bs, crypto: o.crypto, written: o.written + data.len() as u64, read: o.read });
+                    ino.set_dstream(Dstream { size: len, alloced: nb * bs, crypto: o.crypto, written: o.written + len, read: o.read });
                     self.put(&hdr(private, T_DSTREAM_ID).to_le_bytes(), 1u32.to_le_bytes().to_vec())?;
                 } else {
                     ino.drop_xfield(XF_DSTREAM);
@@ -592,31 +732,167 @@ impl Editor {
                         self.del(&hdr(private, T_DSTREAM_ID).to_le_bytes())?;
                     }
                 }
-                if let Some(m) = attrs.mode {
-                    w16(&mut ino.base, 80, S_IFREG | (m & 0o7777));
-                }
-                if let Some((u, g)) = attrs.owner {
-                    w32(&mut ino.base, 72, u);
-                    w32(&mut ino.base, 76, g);
-                }
                 ino.touch(self.now, true);
+                // after the compression bit is gone, so that `attrs.flags` cannot bring it back
+                ino.apply(attrs)?;
                 self.save_inode(&ino)?;
-                self.log.push(format!("put {path}: replaced inode {} ({} -> {} bytes, {freed} block(s) freed, {nb} written)", e.id, old.map_or(0, |d| d.size), data.len()));
+                self.log.push(format!("put {path}: replaced inode {} ({} -> {len} bytes, {freed} block(s) freed, {nb} written)", e.id, old.map_or(0, |d| d.size)));
             }
             None => {
-                let mode = S_IFREG | attrs.mode.unwrap_or(0o644) & 0o7777;
-                let mut ino = self.new_inode(&pino, &name, mode, attrs)?;
-                let nb = if data.is_empty() { 0 } else { self.write_stream(ino.id, data)? };
+                let mut ino = self.new_inode(&pino, &name, S_IFREG | 0o644, attrs)?;
+                let nb = if len == 0 { 0 } else { self.write_stream(ino.id, len, src)? };
                 if nb > 0 {
-                    ino.set_dstream(Dstream { size: data.len() as u64, alloced: nb * bs, written: data.len() as u64, ..Default::default() });
+                    ino.set_dstream(Dstream { size: len, alloced: nb * bs, written: len, ..Default::default() });
                     self.put(&hdr(ino.id, T_DSTREAM_ID).to_le_bytes(), 1u32.to_le_bytes().to_vec())?;
                 }
                 self.save_inode(&ino)?;
                 self.link_child(&mut pino, &name, ino.id, DT_REG)?;
                 self.v()?.counts[0] += 1;
-                self.log.push(format!("put {path}: new inode {} ({} bytes, {nb} block(s))", ino.id, data.len()));
+                self.log.push(format!("put {path}: new inode {} ({len} bytes, {nb} block(s))", ino.id));
             }
         }
+        // the source must be at its end, or the file changed since its length was taken
+        if self.dev.writable() {
+            ensure!(src.read(&mut [0u8])? == 0, "{path}: the new contents are longer than announced");
+        }
+        Ok(())
+    }
+
+    /// Create a symbolic link to `target`.
+    pub fn symlink(&mut self, path: &str, target: &str, attrs: Attrs) -> Result<()> {
+        ensure!(!target.is_empty() && target.len() <= MAX_TARGET && !target.contains('\0'), "{path}: link target of {} bytes (1..{MAX_TARGET}, no NUL)", target.len());
+        let (parent, name, e) = self.resolve(path)?;
+        ensure!(e.is_none(), "{path}: already exists");
+        let mut pino = self.check_parent(parent, path)?;
+        let ino = self.new_inode(&pino, &name, S_IFLNK | 0o755, attrs)?;
+        let mut v = (XATTR_DATA_EMBEDDED | XATTR_FILE_SYSTEM_OWNED).to_le_bytes().to_vec();
+        v.extend_from_slice(&(target.len() as u16 + 1).to_le_bytes());
+        v.extend_from_slice(target.as_bytes());
+        v.push(0);
+        self.put(&xattr_key(ino.id, SYMLINK_EA), v)?;
+        self.save_inode(&ino)?;
+        self.link_child(&mut pino, &name, ino.id, DT_LNK)?;
+        self.v()?.counts[2] += 1;
+        self.log.push(format!("symlink {path} -> {target}: new inode {}", ino.id));
+        Ok(())
+    }
+
+    /// Change the BSD flags (`chflags`).
+    pub fn chflags(&mut self, path: &str, flags: u32) -> Result<()> {
+        let (_, e, mut ino) = self.existing(path)?;
+        let old = ino.bsd();
+        ino.apply(Attrs { flags: Some(flags), ..Default::default() }).with_context(|| format!("chflags {path}"))?;
+        ino.touch(self.now, false);
+        self.save_inode(&ino)?;
+        self.log.push(format!("chflags {path}: {old:#x} -> {flags:#x} (inode {})", e.id));
+        Ok(())
+    }
+
+    /// Rename or move a file, symlink or directory within the volume. No data is copied and nothing is replaced:
+    /// `to` must not exist, except as `from` itself in another case.
+    pub fn rename(&mut self, from: &str, to: &str) -> Result<()> {
+        self.rename_inner(from, to).with_context(|| format!("mv {from} {to}"))
+    }
+
+    fn rename_inner(&mut self, from: &str, to: &str) -> Result<()> {
+        let (op, e, mut ino) = self.existing(from)?;
+        let (np, name, target) = self.resolve(to)?;
+        if let Some(t) = &target {
+            ensure!(t.key == e.key && name != e.name, "{to}: already exists");
+        }
+        let mut opi = self.check_parent(op, from)?;
+        let mut npi = self.check_parent(np, to)?;
+        ensure!(ino.flags() & (INODE_MAINTAIN_DIR_STATS | INODE_DIR_STATS_ORIGIN) == 0, "{from}: it keeps directory statistics (not supported)");
+        if ino.is_dir() {
+            let (mut p, mut steps) = (np, 0);
+            while p != ROOT_DIR {
+                ensure!(p != e.id, "{to}: a directory cannot move into itself");
+                p = self.inode(p)?.parent();
+                steps += 1;
+                ensure!(steps < 1024 && p >= ROOT_DIR, "{to}: the chain of parent directories does not reach the root");
+            }
+        }
+        self.note_touch(&ino, false)?;
+        let mut val = self.get(&e.key)?.context("internal: directory record vanished")?;
+        let sibling = drec_sibling(&val).with_context(|| from.to_string())?;
+        let mut primary = true;
+        match sibling {
+            Some(s) => {
+                let k = sibling_link_key(e.id, s);
+                let link = self.get(&k)?.with_context(|| format!("{from}: its hard-link record {s} is missing"))?;
+                ensure!(link.len() > 10 && r64(&link, 0) == op && nul_str(&link[10..]) == e.name, "{from}: its hard-link record does not match the directory entry");
+                primary = ino.parent() == op && ino.xfield(XF_NAME).is_some_and(|n| nul_str(n) == e.name);
+                self.put(&k, sibling_link_val(np, &name))?;
+            }
+            None => {
+                ensure!(ino.is_dir() || ino.nlink() == 1, "{from}: has {} hard links but no hard-link record", ino.nlink());
+                ensure!(ino.parent() == op, "{from}: its parent is {} but it is listed in {op}", ino.parent());
+            }
+        }
+        let key = self.drec_key(np, &name)?;
+        self.del(&e.key)?;
+        w64(&mut val, 8, self.now);
+        self.put(&key, val)?;
+        if primary {
+            w64(&mut ino.base, 0, np);
+            ino.set_name(&name);
+        }
+        ino.touch(self.now, false);
+        self.save_inode(&ino)?;
+        if op == np {
+            opi.touch(self.now, true);
+            self.save_inode(&opi)?;
+        } else {
+            opi.set_nlink(opi.nlink() - 1);
+            opi.touch(self.now, true);
+            self.save_inode(&opi)?;
+            npi.set_nlink(npi.nlink() + 1);
+            npi.touch(self.now, true);
+            self.save_inode(&npi)?;
+        }
+        self.log.push(format!("mv {from} {to}: inode {}", e.id));
+        Ok(())
+    }
+
+    /// Make `to` a second name of the file `from`. Only the tests use it, to build volumes with hard links.
+    #[doc(hidden)]
+    pub fn hard_link(&mut self, from: &str, to: &str) -> Result<()> {
+        let (op, e, mut ino) = self.existing(from)?;
+        ensure!(ino.is_file(), "{from}: not a regular file");
+        let (np, name, target) = self.resolve(to)?;
+        ensure!(target.is_none(), "{to}: already exists");
+        let mut npi = self.check_parent(np, to)?;
+        let mut val = self.get(&e.key)?.context("internal: directory record vanished")?;
+        let mut next = || -> Result<u64> {
+            let v = self.v()?;
+            v.next_obj += 1;
+            Ok(v.next_obj - 1)
+        };
+        let first = if drec_sibling(&val)?.is_none() { Some(next()?) } else { None };
+        let second = next()?;
+        let with_sibling = |val: &mut Vec<u8>, s: u64| {
+            val.truncate(18);
+            val.extend_from_slice(&[1, 0, 8, 0, DREC_EXT_TYPE_SIBLING_ID, 0, 8, 0]);
+            val.extend_from_slice(&s.to_le_bytes());
+        };
+        if let Some(s) = first {
+            with_sibling(&mut val, s);
+            self.put(&e.key, val.clone())?;
+            self.put(&sibling_link_key(e.id, s), sibling_link_val(op, &e.name))?;
+            self.put(&hdr(s, T_SIBLING_MAP).to_le_bytes(), e.id.to_le_bytes().to_vec())?;
+        }
+        with_sibling(&mut val, second);
+        let key = self.drec_key(np, &name)?;
+        self.put(&key, val)?;
+        self.put(&sibling_link_key(e.id, second), sibling_link_val(np, &name))?;
+        self.put(&hdr(second, T_SIBLING_MAP).to_le_bytes(), e.id.to_le_bytes().to_vec())?;
+        ino.set_nlink(ino.nlink() + 1);
+        ino.touch(self.now, false);
+        self.save_inode(&ino)?;
+        npi.set_nlink(npi.nlink() + 1);
+        npi.touch(self.now, true);
+        self.save_inode(&npi)?;
+        self.log.push(format!("ln {from} {to}: inode {}", e.id));
         Ok(())
     }
 
@@ -624,7 +900,7 @@ impl Editor {
         let (parent, name, e) = self.resolve(path)?;
         ensure!(e.is_none(), "{path}: already exists");
         let mut pino = self.check_parent(parent, path)?;
-        let ino = self.new_inode(&pino, &name, S_IFDIR | attrs.mode.unwrap_or(0o755) & 0o7777, attrs)?;
+        let ino = self.new_inode(&pino, &name, S_IFDIR | 0o755, attrs)?;
         self.save_inode(&ino)?;
         self.link_child(&mut pino, &name, ino.id, DT_DIR)?;
         self.v()?.counts[1] += 1;
