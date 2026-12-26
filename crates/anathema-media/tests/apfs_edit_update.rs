@@ -651,3 +651,28 @@ fn five_thousand_files_and_five_gib() {
         std::fs::rename(&img, to).unwrap();
     }
 }
+
+/// A compressed file whose data is in the resource fork: replacing it frees the fork's stream.
+#[test]
+fn a_compressed_resource_fork_is_freed() {
+    let t = tmpdir("fork");
+    let img = t.0.join("f.img");
+    let (mut tree, mut m) = base_tree(3);
+    let c = tree.file(MemTree::ROOT, "big.bin", b"");
+    let mut hdr = b"fpmc".to_vec();
+    hdr.extend_from_slice(&4u32.to_le_bytes());
+    hdr.extend_from_slice(&100_000u64.to_le_bytes());
+    tree.compress(c, hdr, 100_000, vec![0x5A; 30_000]);
+    build(&img, 8192, &mut tree);
+    let free = |p: &Path| Editor::open(p.to_str().unwrap(), false).unwrap().free_blocks();
+    let before = free(&img);
+    transaction(img.to_str().unwrap(), "Data", false, Fault::default(), &mut |ed| ed.put_file("/big.bin", b"plain", Attrs::default())).unwrap();
+    m.add("/big.bin", Obj::new(Kind::File(b"plain".to_vec()), 0o644, 0));
+    verify(&img, &m);
+    // 8 blocks of the fork are free again, 1 holds the new contents
+    assert!(free(&img) >= before + 6, "{before} -> {}", free(&img));
+    let c = Container::open(Box::new(FileAt::open(&img).unwrap())).unwrap();
+    let v = c.open_volume(0).unwrap();
+    let id = v.lookup("/big.bin", true).unwrap().id;
+    assert!(v.xattr_names(id).unwrap().is_empty());
+}

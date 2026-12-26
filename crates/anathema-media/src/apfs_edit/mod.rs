@@ -28,6 +28,7 @@ use obj::*;
 use spaceman::Spaceman;
 use anyhow::{bail, ensure, Context, Result};
 use std::cmp::Ordering;
+use std::collections::HashMap;
 use std::path::Path;
 
 /// Most file data the editor holds in memory at once, whatever the size of the files.
@@ -194,6 +195,8 @@ pub struct Vol {
     pub case_insensitive: bool,
     pub hashed: bool,
     acct: Acct,
+    /// The entries of the directories looked into so far, by name as the volume compares names.
+    dirs: HashMap<u64, HashMap<Vec<u32>, Vec<fs::Entry>>>,
     pub counts: [i64; 4],
     next_obj: u64,
     snapmeta_nodes: u64,
@@ -445,6 +448,7 @@ impl Editor {
             fs,
             extref,
             acct: Acct::default(),
+            dirs: HashMap::new(),
             counts: [0; 4],
             snapmeta_nodes: snapmeta.info.node_count,
             docid_dirty: false,

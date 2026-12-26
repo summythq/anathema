@@ -291,6 +291,21 @@ pub struct Entry {
     pub kind: u16,
 }
 
+impl Entry {
+    fn new(key: Vec<u8>, val: &[u8], hashed: bool) -> Entry {
+        let name = nul_str(&key[if hashed { 12 } else { 10 }..]);
+        Entry { name, id: r64(val, 0), kind: r16(val, 16) & 0xF, key }
+    }
+}
+
+fn name_key(name: &str, case_insensitive: bool) -> Vec<u32> {
+    if case_insensitive {
+        fold_key(name)
+    } else {
+        name.chars().map(u32::from).collect()
+    }
+}
+
 fn xattr_key(id: u64, name: &str) -> Vec<u8> {
     let mut k = hdr(id, T_XATTR).to_le_bytes().to_vec();
     k.extend_from_slice(&(name.len() as u16 + 1).to_le_bytes());
@@ -368,13 +383,28 @@ impl Editor {
 
     fn put(&mut self, k: &[u8], val: Vec<u8>) -> Result<()> {
         let v = self.vol.as_mut().context("no volume selected")?;
+        let entry = (key_id(k).1 == T_DIR_REC).then(|| Entry::new(k.to_vec(), &val, v.hashed));
         v.fs.insert(&mut Virt { dev: &self.dev, omap: &mut v.omap, xid: self.ck.xid }, k, val)?;
+        if let Some(e) = entry {
+            let name = name_key(&e.name, v.case_insensitive);
+            if let Some(dir) = v.dirs.get_mut(&key_id(k).0) {
+                let same = dir.entry(name).or_default();
+                same.retain(|x| x.key != e.key);
+                same.push(e);
+            }
+        }
         Ok(())
     }
 
     fn del(&mut self, k: &[u8]) -> Result<Vec<u8>> {
         let v = self.vol.as_mut().context("no volume selected")?;
-        v.fs.remove(&mut Virt { dev: &self.dev, omap: &mut v.omap, xid: self.ck.xid }, k)?.with_context(|| format!("internal: record {:02x?} vanished", &k[..k.len().min(16)]))
+        let old = v.fs.remove(&mut Virt { dev: &self.dev, omap: &mut v.omap, xid: self.ck.xid }, k)?.with_context(|| format!("internal: record {:02x?} vanished", &k[..k.len().min(16)]))?;
+        if key_id(k).1 == T_DIR_REC {
+            if let Some(dir) = v.dirs.get_mut(&key_id(k).0) {
+                dir.values_mut().for_each(|same| same.retain(|x| x.key != k));
+            }
+        }
+        Ok(old)
     }
 
     /// Every FS record of object `id`, in key order.
@@ -406,24 +436,22 @@ impl Editor {
             .records(dir)?
             .into_iter()
             .filter(|(k, _)| key_id(k).1 == T_DIR_REC)
-            .map(|(k, v)| {
-                let name = nul_str(&k[if hashed { 12 } else { 10 }..]);
-                Entry { name, id: r64(&v, 0), kind: r16(&v, 16) & 0xF, key: k }
-            })
+            .map(|(k, v)| Entry::new(k, &v, hashed))
             .collect())
     }
 
+    /// The entry called `name`: the exact one, or in a case-insensitive volume one that differs only in case.
     fn find(&mut self, dir: u64, name: &str) -> Result<Option<Entry>> {
         let ci = self.v()?.case_insensitive;
-        let es = self.entries(dir)?;
-        if let Some(e) = es.iter().find(|e| e.name == name) {
-            return Ok(Some(e.clone()));
+        if !self.v()?.dirs.contains_key(&dir) {
+            let mut map: HashMap<Vec<u32>, Vec<Entry>> = HashMap::new();
+            for e in self.entries(dir)? {
+                map.entry(name_key(&e.name, ci)).or_default().push(e);
+            }
+            self.v()?.dirs.insert(dir, map);
         }
-        if ci {
-            let f = fold_key(name);
-            return Ok(es.into_iter().find(|e| fold_key(&e.name) == f));
-        }
-        Ok(None)
+        let same = self.v()?.dirs[&dir].get(&name_key(name, ci));
+        Ok(same.and_then(|s| s.iter().find(|e| e.name == name).or_else(|| s.first())).cloned())
     }
 
     fn xattr_val(&mut self, id: u64, name: &str) -> Result<Option<Vec<u8>>> {
@@ -572,8 +600,9 @@ impl Editor {
         Ok(())
     }
 
-    /// Remove the file extents of stream `owner` and release their blocks (only unshared extents).
-    fn free_stream(&mut self, owner: u64) -> Result<u64> {
+    /// Remove the file extents of stream `owner` and release their blocks (only unshared extents). `holder` is the file
+    /// the stream belongs to: macOS records a large xattr's blocks as owned by the file, not by the xattr's stream.
+    fn free_stream(&mut self, owner: u64, holder: u64) -> Result<u64> {
         let bs = self.dev.bs as u64;
         let exts: Vec<_> = self.records(owner)?.into_iter().filter(|(k, _)| key_id(k).1 == T_FILE_EXTENT).collect();
         let mut by_rec: std::collections::BTreeMap<u64, (u64, u64)> = Default::default();
@@ -591,7 +620,7 @@ impl Editor {
             let plen = r64(&rv, 0) & ID_MASK;
             ensure!(key_id(&rk).1 == T_EXTENT && p <= phys && phys + n <= p + plen, "stream {owner}: blocks {phys}+{n} are not covered by an extent-reference record");
             let refcnt = r32(&rv, 16) as i32;
-            ensure!(refcnt == 1 && r64(&rv, 8) == owner, "stream {owner}: extent at {p} is shared (refcount {refcnt}, owner {}); cloned files are not supported", r64(&rv, 8));
+            ensure!(refcnt == 1 && [owner, holder].contains(&r64(&rv, 8)), "stream {owner}: extent at {p} is shared (refcount {refcnt}, owner {}); cloned files are not supported", r64(&rv, 8));
             let e = by_rec.entry(p).or_insert((plen, 0));
             e.1 += n;
         }
@@ -612,15 +641,22 @@ impl Editor {
         Ok(self.get(&hdr(private, T_DSTREAM_ID).to_le_bytes())?.map(|v| r32(&v, 0)))
     }
 
+    /// Release a large xattr's stream and all its records.
+    fn drop_stream(&mut self, sid: u64, holder: u64) -> Result<u64> {
+        let refs = self.dstream_refs(sid)?;
+        ensure!(refs.unwrap_or(1) == 1, "inode {holder}: the stream of one of its xattrs is shared ({refs:?} references)");
+        let freed = self.free_stream(sid, holder)?;
+        for (k, _) in self.records(sid)? {
+            self.del(&k)?;
+        }
+        Ok(freed)
+    }
+
     /// Drop an xattr record, releasing its stream if it has one.
     fn drop_xattr(&mut self, id: u64, name: &str) -> Result<bool> {
         let Some(v) = self.xattr_val(id, name)? else { return Ok(false) };
         if r16(&v, 0) & XATTR_DATA_STREAM != 0 {
-            let sid = r64(&v, 4);
-            self.free_stream(sid)?;
-            for (k, _) in self.records(sid)? {
-                self.del(&k)?;
-            }
+            self.drop_stream(r64(&v, 4), id)?;
         }
         self.del(&xattr_key(id, name))?;
         Ok(true)
@@ -709,7 +745,7 @@ impl Editor {
                 if old.is_some() || self.dstream_refs(private)?.is_some() {
                     let refs = self.dstream_refs(private)?;
                     ensure!(refs.unwrap_or(1) == 1, "{path}: its data stream is shared ({refs:?} references)");
-                    freed += self.free_stream(private)?;
+                    freed += self.free_stream(private, e.id)?;
                 }
                 let mut f = ino.flags();
                 if ino.bsd() & UF_COMPRESSED != 0 || f & INODE_HAS_UNCOMPRESSED_SIZE != 0 {
@@ -953,18 +989,14 @@ impl Editor {
         if ino.dstream().is_some() || self.dstream_refs(private)?.is_some() {
             let refs = self.dstream_refs(private)?;
             ensure!(refs.unwrap_or(1) == 1, "{path}: its data stream is shared ({refs:?} references)");
-            freed += self.free_stream(private)?;
+            freed += self.free_stream(private, e.id)?;
             if refs.is_some() {
                 self.del(&hdr(private, T_DSTREAM_ID).to_le_bytes())?;
             }
         }
         for (k, v) in &recs {
             if key_id(k).1 == T_XATTR && r16(v, 0) & XATTR_DATA_STREAM != 0 {
-                let sid = r64(v, 4);
-                freed += self.free_stream(sid)?;
-                for (sk, _) in self.records(sid)? {
-                    self.del(&sk)?;
-                }
+                freed += self.drop_stream(r64(v, 4), e.id)?;
             }
         }
         for (k, _) in self.records(e.id)? {
