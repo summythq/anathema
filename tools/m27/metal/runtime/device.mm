@@ -669,7 +669,7 @@ static void anaQuestion(id self, const char *what, const char *arg, BOOL answer)
 	AnaRenderPipeline *p = [[AnaRenderPipeline alloc] initWithDevice:self descriptor:d error:error];
 	if (p && r && (o & ~(MTLPipelineOption)MTLPipelineOptionFailOnBinaryArchiveMiss)) { // reflection from the AIR metadata
 		air2spv::KernelInfo vs = p.vsInfo, fs = p.fsInfo;
-		*r = anaRenderReflection(vs, p.rasterizes ? &fs : nullptr);
+		*r = anaRenderReflection(vs, p.hasFragment ? &fs : nullptr);
 	}
 	return p;
 }

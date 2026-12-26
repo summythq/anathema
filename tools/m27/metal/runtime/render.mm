@@ -311,7 +311,7 @@ static AnaMemRef constUpload(AnaVk *vk, const std::vector<uint8_t> &bytes)
 	_vsConst = constUpload(vk, _vsInfo.constantData);
 	if (!(_vsSamplers = anaConstSamplers(d, _vsInfo, _vsSamplerSlots)))
 		return fail(@"constexpr samplers of the vertex function");
-	_rasterizes = desc.rasterizationEnabled && !_vsInfo.returnsVoid && ff;
+	_rasterizes = desc.rasterizationEnabled && !_vsInfo.returnsVoid; // without a fragment function too: depth and stencil are written then
 	if (ff && _rasterizes) {
 		opt.link = _vsInfo.varyings; // fragment inputs take the vertex outputs' locations (03 §14.4)
 		for (uint32_t i = 0; i < 8; i++) // A8Unorm attachments are R8 images
@@ -466,7 +466,7 @@ static AnaMemRef constUpload(AnaVk *vk, const std::vector<uint8_t> &bytes)
 - (std::vector<uint32_t>)vertexBindings { return _vertexBindings; }
 - (MTLPixelFormat)depthFormat { return _depthFormat; }
 - (MTLPixelFormat)stencilFormat { return _stencilFormat; }
-- (BOOL)rasterizes { return _rasterizes; }
+- (BOOL)hasFragment { return _fs != VK_NULL_HANDLE; }
 - (id<MTLDevice>)device { return self.anaDevice; }
 - (MTLResourceID)gpuResourceID { MTLResourceID r; r._impl = 0; return r; }
 - (BOOL)supportIndirectCommandBuffers { return NO; }
@@ -524,7 +524,7 @@ static AnaMemRef constUpload(AnaVk *vk, const std::vector<uint8_t> &bytes)
 	rs.lineWidth = 1;
 	VkPipelineMultisampleStateCreateInfo ms{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
 	ms.rasterizationSamples = (VkSampleCountFlagBits)_samples;
-	ms.alphaToCoverageEnable = _alphaToCoverage;
+	ms.alphaToCoverageEnable = _alphaToCoverage && _fs; // no fragment function, no alpha
 	ms.alphaToOneEnable = _alphaToOne && vk->features.alphaToOne;
 	VkPipelineDepthStencilStateCreateInfo ds{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
 	VkPipelineColorBlendAttachmentState blends[8];
@@ -536,7 +536,7 @@ static AnaMemRef constUpload(AnaVk *vk, const std::vector<uint8_t> &bytes)
 	for (uint32_t i = 0; i < ncolor; i++) {
 		const AnaFormat *f = i < _targetCount ? anaFormat(_targets[i].format) : nullptr;
 		formats[i] = (VkFormat)key.color[i];
-		if (f && f->vk == formats[i])
+		if (_fs && f && f->vk == formats[i]) // no fragment function: the colours stay as they are
 			blends[i] = _targets[i].blend;
 		else
 			blends[i] = VkPipelineColorBlendAttachmentState{}; // writes nothing

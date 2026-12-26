@@ -60,7 +60,7 @@ $(printf '%-8s not run, because a part before it failed' "$1")"; return; }
 			more=$(sed -n "s/.*Vulkan device: \(.*\), subgroups.*/\1/p" "$T/out" | head -1); note $r "a program that asks gets: $more"; [ $r = 0 ] || BAD="no Metal device of the card"; };;
 	compute) for c in "$T"/cases/*/case.mf; do n=$(basename "$(dirname "$c")"); one 60 "$n" as "$T/mtltest" "$c" || break; done;;
 	runtime) for c in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 42 44 56 57; do one 90 "$c" as "$T/rttest" $c || break; done;;
-	render) for c in tri g1 stagein wind path tex t2 fconst linked selfread queuespi newtex "newtex reuse" texperf surfperf perf; do # one name can be many cases
+	render) for c in tri g1 stagein wind nofrag path tex t2 fconst linked selfread queuespi newtex "newtex reuse" texperf surfperf perf; do # one name can be many cases
 			run 90 "$c" as "$T/r2test" -n 1000 "$c"; r=$?; save ""; grep -a "^PASS\|^FAIL\|^time" "$T/out" | cut -c1-240 >> "$R"
 			a=$(grep -a -c "^PASS" "$T/out"); b=$(grep -a -c "^FAIL" "$T/out"); ok=$((ok + a)); no=$((no + b)); [ "$b" = 0 ] || nos="$nos $c"
 			if [ $r != 0 ] && [ "$b" = 0 ]; then no=$((no + 1)); nos="$nos $c"; tail -n 12 "$T/out" | cut -c1-400 >> "$R"; fi; sync; [ -z "$BAD" ] && ! many || break; done;;

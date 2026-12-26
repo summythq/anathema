@@ -105,5 +105,5 @@ struct AnaRenderVariantKey {
 // the Metal buffer indices the pipeline's vertex input reads (Vulkan binding = Metal index)
 @property(nonatomic, readonly) std::vector<uint32_t> vertexBindings;
 @property(nonatomic, readonly) MTLPixelFormat depthFormat, stencilFormat;
-@property(nonatomic, readonly) BOOL rasterizes;
+@property(nonatomic, readonly) BOOL hasFragment;
 @end

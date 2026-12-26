@@ -3,6 +3,7 @@
 // each compared with a CPU reference. One PASS/FAIL line per case.
 //   r2test [-n FRAMES] [CASE...]      cases: tri, g1, stagein, tex (T2-G3 textures and samplers), t2 (03-T2-xx), surfperf, perf,
 //                                     fconst (function constants: types, index vs name, defined(), guarded paths),
+//                                     nofrag (masks drawn without a fragment function: stencil, depth),
 //                                     linked (extern [[visible]] functions from fragmentLinkedFunctions, a null texture),
 //                                     selfread (passes sampling their own colour target, with textureBarrier),
 //                                     mpsint (MPSImageIntegral, which WindowServer runs for window shadows, vs the CPU),
@@ -1273,6 +1274,90 @@ static void windCases(void)
 	}
 }
 
+// a pipeline without a fragment function still writes stencil and depth, leaves the colours alone, and with rasterization off
+// writes nothing. Masks are drawn this way: the content behind them is missing if the draw is dropped
+static void nofragCases(void)
+{
+	NSError *e = nil;
+	id<MTLLibrary> l = [dev newLibraryWithSource:kT2Source options:[MTLCompileOptions new] error:&e];
+	if (!l) { result("nofrag", NO, @"library: %@", e.localizedDescription); return; }
+	for (int depth = 0; depth < 2; depth++) {
+		MTLRenderPipelineDescriptor *d = [MTLRenderPipelineDescriptor new];
+		d.vertexFunction = [l newFunctionWithName:@"v_pos"];
+		d.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA8Unorm;
+		if (depth) d.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
+		else d.stencilAttachmentPixelFormat = MTLPixelFormatStencil8;
+		id<MTLRenderPipelineState> mask = [dev newRenderPipelineStateWithDescriptor:d error:&e];
+		d.rasterizationEnabled = NO;
+		id<MTLRenderPipelineState> none = [dev newRenderPipelineStateWithDescriptor:d error:&e];
+		d.rasterizationEnabled = YES;
+		d.fragmentFunction = [l newFunctionWithName:@"f_red"];
+		id<MTLRenderPipelineState> red = [dev newRenderPipelineStateWithDescriptor:d error:&e];
+		if (!mask || !none || !red) { result("nofrag", NO, @"pipelines: %@", e.localizedDescription); return; }
+		MTLDepthStencilDescriptor *dd = [MTLDepthStencilDescriptor new];
+		MTLStencilDescriptor *s = [MTLStencilDescriptor new];
+		if (depth) {
+			dd.depthCompareFunction = MTLCompareFunctionLess;
+			dd.depthWriteEnabled = YES;
+		} else {
+			s.depthStencilPassOperation = MTLStencilOperationReplace;
+			dd.frontFaceStencil = dd.backFaceStencil = s;
+		}
+		id<MTLDepthStencilState> write = [dev newDepthStencilStateWithDescriptor:dd];
+		if (!depth) {
+			s.depthStencilPassOperation = MTLStencilOperationKeep;
+			s.stencilCompareFunction = MTLCompareFunctionEqual;
+			dd.frontFaceStencil = dd.backFaceStencil = s;
+		}
+		id<MTLDepthStencilState> test = [dev newDepthStencilStateWithDescriptor:dd];
+		// the mask is the middle square, at depth 0.25; red covers everything at 0.5
+		static const float square[] = {-0.5, -0.5, 0.25, 1, -0.5, 0.5, 0.25, 1, 0.5, -0.5, 0.25, 1, 0.5, 0.5, 0.25, 1};
+		static const float cover[] = {-1, -1, 0.25, 1, -1, 1, 0.25, 1, 1, -1, 0.25, 1, 1, 1, 0.25, 1};
+		static const float full[] = {-1, -1, 0.5, 1, -1, 1, 0.5, 1, 1, -1, 0.5, 1, 1, 1, 0.5, 1};
+		int bad[2] = {0, 0};
+		for (int content = 0; content < 2; content++) { // first the mask alone, then with the content
+			MTLTextureUsage use = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+			id<MTLTexture> c = tex2d(MTLPixelFormatRGBA8Unorm, 16, 16, NO, use);
+			id<MTLTexture> ds = tex2d(depth ? MTLPixelFormatDepth32Float : MTLPixelFormatStencil8, 16, 16, NO, MTLTextureUsageRenderTarget);
+			MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
+			rp.colorAttachments[0].texture = c;
+			rp.colorAttachments[0].loadAction = MTLLoadActionClear;
+			rp.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 1, 1);
+			MTLRenderPassAttachmentDescriptor *a = depth ? (id)rp.depthAttachment : (id)rp.stencilAttachment;
+			a.texture = ds;
+			a.loadAction = MTLLoadActionClear;
+			if (depth) rp.depthAttachment.clearDepth = 1;
+			id<MTLCommandBuffer> cb = [queue commandBuffer];
+			id<MTLRenderCommandEncoder> en = [cb renderCommandEncoderWithDescriptor:rp];
+			[en setDepthStencilState:write];
+			[en setStencilReferenceValue:1];
+			[en setRenderPipelineState:none];
+			[en setVertexBytes:cover length:sizeof cover atIndex:0];
+			[en drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
+			[en setRenderPipelineState:mask];
+			[en setVertexBytes:square length:sizeof square atIndex:0];
+			[en drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
+			if (content) {
+				[en setRenderPipelineState:red];
+				[en setDepthStencilState:test];
+				[en setVertexBytes:full length:sizeof full atIndex:0];
+				[en drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
+			}
+			[en endEncoding];
+			[cb commit];
+			[cb waitUntilCompleted];
+			uint8_t px[16 * 16 * 4] = {0};
+			[c getBytes:px bytesPerRow:64 fromRegion:MTLRegionMake2D(0, 0, 16, 16) mipmapLevel:0];
+			for (int i = 0; i < 256; i++) { // the stencil lets red through inside the square, the depth outside it
+				int x = i % 16, y = i / 16, in = x >= 4 && x < 12 && y >= 4 && y < 12, r = content && in != depth;
+				bad[content] += px[4 * i] != (r ? 255 : 0) || px[4 * i + 1] || px[4 * i + 2] != (r ? 0 : 255);
+			}
+		}
+		result(depth ? "nofrag-depth" : "nofrag-stencil", !bad[0] && !bad[1],
+		       @"a mask without a fragment function: %d of 256 colours changed by the mask, %d of 256 wrong behind it", bad[0], bad[1]);
+	}
+}
+
 // spec 18 (RenderBox's path renderer): the features its path_interior pair and its accumulator depend on
 static NSString *const kPathSource = @"#include <metal_stdlib>\n"
 	"using namespace metal;\n"
@@ -2154,6 +2239,8 @@ int main(int argc, char **argv)
 			pathCases();
 		if (want(only, @"wind"))
 			windCases();
+		if (want(only, @"nofrag"))
+			nofragCases();
 		if (want(only, @"fconst"))
 			fconstCases();
 		if (want(only, @"linked"))
