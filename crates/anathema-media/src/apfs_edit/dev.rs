@@ -1,6 +1,7 @@
-//! Block device under the editor: an image file (or a byte range of one) with a write buffer, so that every block
-//! of a transaction is staged in memory first and reaches the disk only in the commit order that keeps the previous
-//! checkpoint valid until the new superblock is complete.
+//! Block device under the editor: an image file (or a byte range of one). Metadata blocks of a transaction are staged
+//! in memory and reach the disk only in the commit order that keeps the previous checkpoint valid until the new
+//! superblock is complete. File data is not staged: it goes straight to blocks that are free in the latest checkpoint
+//! (nothing there points to them), and the commit flushes it before anything can name it.
 
 use anyhow::{bail, ensure, Context, Result};
 use std::collections::BTreeMap;
@@ -12,8 +13,8 @@ use std::path::Path;
 pub struct Fault {
     /// Stop after this many block writes of the commit (counting from 0).
     pub after_writes: Option<usize>,
-    /// The write that hits the limit is torn: only its first half reaches the disk.
-    pub torn: bool,
+    /// The write that hits the limit is torn: only this byte range of the block (start, end) reaches the disk.
+    pub torn: Option<(usize, usize)>,
 }
 
 pub struct Dev {
@@ -43,6 +44,16 @@ impl Dev {
         // block devices report 0 as their length; trust the caller's range then
         let len = if len != 0 { len } else { flen.checked_sub(base).context("offset is past the end of the image")? };
         Ok(Dev { file, base, len, bs: 4096, writable, staged: BTreeMap::new(), fault: Fault::default(), writes: 0 })
+    }
+
+    /// Whether writes reach the image (false for dry runs and rehearsals).
+    pub fn writable(&self) -> bool {
+        self.writable
+    }
+
+    /// Block writes so far (data and metadata).
+    pub fn writes(&self) -> usize {
+        self.writes
     }
 
     pub fn blocks(&self) -> u64 {
@@ -93,9 +104,9 @@ impl Dev {
         }
         if let Some(limit) = self.fault.after_writes {
             if self.writes >= limit {
-                if self.fault.torn && self.writes == limit {
-                    let half = &data[..data.len().min(self.bs) / 2];
-                    pwrite(&self.file, half, self.base + b * self.bs as u64)?;
+                if let Some((from, to)) = self.fault.torn.filter(|_| self.writes == limit) {
+                    let to = to.min(data.len());
+                    pwrite(&self.file, &data[from.min(to)..to], self.base + b * self.bs as u64 + from as u64)?;
                 }
                 bail!("injected failure after {} block writes", self.writes);
             }
@@ -109,6 +120,19 @@ impl Dev {
         for (i, c) in data.chunks(self.bs).enumerate() {
             self.put(b + i as u64, c)?;
         }
+        Ok(())
+    }
+
+    /// Write file data (whole blocks) to its new place at once. Only for blocks the latest checkpoint has free.
+    pub fn write_data(&mut self, b: u64, data: &[u8]) -> Result<()> {
+        ensure!(data.len() % self.bs == 0, "internal: data is not whole blocks");
+        ensure!(b + (data.len() / self.bs) as u64 <= self.blocks(), "internal: data block {b} is outside the container");
+        if self.fault.after_writes.is_some() {
+            return self.write_now(b, data);
+        }
+        ensure!(self.writable, "internal: write to a read-only image");
+        pwrite(&self.file, data, self.base + b * self.bs as u64).with_context(|| format!("writing block {b}"))?;
+        self.writes += data.len() / self.bs;
         Ok(())
     }
 
