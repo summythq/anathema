@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "calltimes.h"
 #include "vk.h"
+#include "vkneed.h"
 #import <Foundation/Foundation.h>
 #include <CoreFoundation/CoreFoundation.h>
 #include <chrono>
@@ -214,7 +215,7 @@ bool AnaVk::init(std::string &why)
 	VkPhysicalDeviceFeatures2 f2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, hasLoopLayout && hasLoopState ? (void *)&fls : (void *)&f11};
 	vkGetPhysicalDeviceFeatures2(phys, &f2);
 	// the T1 floor (spec 04 §4.13)
-	if (!f12.bufferDeviceAddress || !f2.features.shaderInt64 || !f12.vulkanMemoryModel || !f12.timelineSemaphore) {
+	if (!anaVkEnough(&f12, &f2.features)) {
 		why = std::string(props.deviceName) + " lacks bufferDeviceAddress, shaderInt64, vulkanMemoryModel or timelineSemaphore";
 		return false;
 	}

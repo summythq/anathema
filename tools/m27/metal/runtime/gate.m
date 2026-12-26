@@ -28,6 +28,7 @@
 #include <sys/sysctl.h>
 #include <stdlib.h>
 #include <vulkan/vulkan.h>
+#include "vkneed.h"
 
 @interface _MTLDevice : NSObject <MTLDevice>
 @end
@@ -161,6 +162,7 @@ static BOOL vulkanHardware(const char **why)
 			enumerate(inst, &np, pds);
 		}
 		int bestScore = -1;
+		VkPhysicalDevice bestDevice = VK_NULL_HANDLE;
 		VkPhysicalDeviceProperties best = {0};
 		uint32_t newest = 0;
 		for (uint32_t i = 0; i < np; i++) {
@@ -175,9 +177,25 @@ static BOOL vulkanHardware(const char **why)
 			if (score > bestScore) {
 				bestScore = score;
 				best = p;
+				bestDevice = pds[i];
 			}
 		}
+		// Intel with AnathemaGen9 only: a device that vk.mm would refuse counts as none, so that the driver hears of it
+		bool lacks = false;
+		io_service_t gen9 = bestScore < 0 ? 0 : IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AnathemaGen9"));
+		if (gen9) {
+			IOObjectRelease(gen9);
+			PFN_vkGetPhysicalDeviceFeatures2 features = (PFN_vkGetPhysicalDeviceFeatures2)gipa(inst, "vkGetPhysicalDeviceFeatures2");
+			VkPhysicalDeviceVulkan12Features f12 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
+			VkPhysicalDeviceFeatures2 f2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &f12};
+			if (features) features(bestDevice, &f2);
+			lacks = !anaVkEnough(&f12, &f2.features);
+		}
 		if (destroy) destroy(inst, NULL);
+		if (lacks) {
+			snprintf(reason, sizeof reason, "Vulkan device %s lacks a feature the layer needs", best.deviceName);
+			return;
+		}
 		if (bestScore < 0) {
 			// (a GPU with only Vulkan 1.2, such as Haswell's hasvk, is hardware but the layer needs 1.3)
 			snprintf(reason, sizeof reason, "no Vulkan 1.3 device (%u devices, newest Vulkan %u.%u)", np, VK_API_VERSION_MAJOR(newest),
@@ -232,6 +250,10 @@ static void turnOffOnCPU(const char *found)
 #define kGen9NoVulkan 0x6e6f566bu // 'noVk'
 static void turnOffOnGen9(const char *found)
 {
+	// only WindowServer speaks for the desktop: another program's report could reach the driver after WindowServer opened
+	// its pipes and before it looks for a device, and then nobody would restart it
+	if (strcmp(getprogname(), "WindowServer"))
+		return;
 	io_service_t s = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AnathemaGen9"));
 	if (!s)
 		return;
