@@ -71,9 +71,38 @@ fn the_monitors_own_size_wins_over_the_firmwares() {
     assert_eq!(choose(None, Some((1920, 1080)), s(800, 600)), Some(0));
     assert_eq!(choose(None, Some((1280, 1024)), s(1920, 1080)), Some(4));
     assert_eq!(choose(None, Some((1920, 1080)), s(1920, 1080)), None);
-    // not offered, or only in another pixel format: the firmware's mode stays
-    assert_eq!(choose(None, Some((1680, 1050)), s(800, 600)), None);
-    assert_eq!(choose(None, Some((2560, 1440)), s(800, 600)), None);
+}
+
+#[test]
+fn a_size_the_firmware_does_not_offer_is_treated_as_unknown() {
+    // not offered, or only in another pixel format: a small screen still grows, a large enough one stays
+    for native in [(1680, 1050), (2560, 1440)] {
+        assert_eq!(choose(None, Some(native), s(800, 600)), Some(0), "{native:?}");
+        assert_eq!(choose(None, Some(native), s(1280, 1024)), None, "{native:?}");
+    }
+}
+
+#[test]
+fn nothing_above_2560x1600_by_default() {
+    let all = [s(800, 600), s(1920, 1080), s(2560, 1440), s(2560, 1600), s(3840, 2160), s(3840, 2400), s(5120, 2880)];
+    let pick = |file, edid, now: Size<u32>, modes: &[Size<u32>]| choose_mode(file, edid, now, false, modes).0.map(|i| (modes[i].width, modes[i].height));
+    // 4K and 5K take their own shape, from a small mode and from the firmware's own 4K
+    for native in [(3840, 2160), (5120, 2880)] {
+        assert_eq!(pick(None, Some(native), s(800, 600), &all), Some((2560, 1440)));
+        assert_eq!(pick(None, Some(native), s(3840, 2160), &all), Some((2560, 1440)));
+        assert_eq!(pick(None, Some(native), s(2560, 1440), &all), None);
+    }
+    assert_eq!(pick(None, Some((3840, 2400)), s(800, 600), &all), Some((2560, 1600)));
+    // without a 2560 mode, the next one of that shape
+    let no_1440 = [s(800, 600), s(1920, 1080), s(3840, 2160)];
+    assert_eq!(pick(None, Some((3840, 2160)), s(3840, 2160), &no_1440), Some((1920, 1080)));
+    // no mode of that shape, or no EDID: the no EDID rule, which leaves no screen above the limit either
+    assert_eq!(pick(None, Some((3440, 1440)), s(1024, 768), &all), None);
+    assert_eq!(pick(None, Some((3440, 1440)), s(800, 600), &all), Some((1920, 1080)));
+    assert_eq!(pick(None, None, s(3840, 2160), &all), Some((1920, 1080)));
+    // the file still wins
+    assert_eq!(pick(Some("3840x2160"), Some((3840, 2160)), s(800, 600), &all), Some((3840, 2160)));
+    assert_eq!(pick(Some("keep"), Some((3840, 2160)), s(3840, 2160), &all), None);
 }
 
 #[test]

@@ -29,10 +29,18 @@ pub struct Size<F> {
     pub format: F,
 }
 
+/// Above this macOS is not started by default: most PCs draw its desktop in software today.
+const LARGEST: (usize, usize) = (2560, 1600);
+
+fn too_large((width, height): (usize, usize)) -> bool {
+    width > LARGEST.0 || height > LARGEST.1
+}
+
 /// Picks the mode to set, as an index into `modes`, or none to stay in `current`, and says why for boot.log.
 /// `file` is the text of `\anathema\xgop` ("WIDTHxHEIGHT" or "keep"), which wins over everything else. Without it:
-/// the monitor's own size from its EDID; with no EDID, a screen below 1024x768 goes to the largest mode up to
-/// 1920x1080. Only modes in the current pixel format are taken, and none when the screen has no framebuffer
+/// the monitor's own size from its EDID, and for a monitor larger than 2560x1600 the largest mode of its shape up to
+/// that. With no EDID, or none of those offered, a screen below 1024x768 or above 2560x1600 goes to the largest mode up
+/// to 1920x1080. Only modes in the current pixel format are taken, and none when the screen has no framebuffer
 /// (`blt_only`).
 pub fn choose_mode<F: PartialEq + Copy>(
     file: Option<&str>,
@@ -62,26 +70,39 @@ pub fn choose_mode<F: PartialEq + Copy>(
     if blt_only {
         return stay(String::from("no framebuffer, mode unchanged"));
     }
+    // the largest mode of the current pixel format that fits `limit` and passes `shape`
+    let largest = |limit: (usize, usize), shape: &dyn Fn(&Size<F>) -> bool| {
+        modes
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| m.format == current.format && m.width <= limit.0 && m.height <= limit.1 && shape(m))
+            .max_by_key(|(_, m)| m.width * m.height)
+    };
+    // why the monitor's own size is not taken, for the lines below
+    let mut why = String::from("no EDID");
     if let Some((w, h)) = edid {
-        if (w, h) == now {
+        if too_large((w, h)) {
+            let same = |m: &Size<F>| m.width * h == m.height * w;
+            if let Some((i, m)) = largest(LARGEST, &same) {
+                let note = format!("the monitor's own {w}x{h} is above 2560x1600, its shape at {}x{}", m.width, m.height);
+                return if (m.width, m.height) == now { stay(note + ", already set") } else { (Some(i), note) };
+            }
+            why = format!("the monitor's own {w}x{h} is above 2560x1600 and no mode of its shape is offered");
+        } else if (w, h) == now {
             return stay(format!("already at the monitor's own {w}x{h}"));
+        } else if let Some(i) = find((w, h)) {
+            return (Some(i), format!("the monitor's own {w}x{h}"));
+        } else {
+            why = format!("the monitor's own {w}x{h} is not offered");
         }
-        return match find((w, h)) {
-            Some(i) => (Some(i), format!("the monitor's own {w}x{h}")),
-            None => stay(format!("the monitor's own {w}x{h} is not offered, mode unchanged")),
-        };
     }
-    if current.width >= 1024 && current.height >= 768 {
-        return stay(format!("no EDID, {}x{} is large enough, mode unchanged", current.width, current.height));
+    let large = too_large(now);
+    if !large && current.width >= 1024 && current.height >= 768 {
+        return stay(format!("{why}, {}x{} is large enough, mode unchanged", current.width, current.height));
     }
-    let best = modes
-        .iter()
-        .enumerate()
-        .filter(|(_, m)| m.format == current.format && m.width <= 1920 && m.height <= 1080)
-        .filter(|(_, m)| m.width * m.height > current.width * current.height)
-        .max_by_key(|(_, m)| m.width * m.height);
+    let best = largest((1920, 1080), &|m| large || m.width * m.height > current.width * current.height);
     match best {
-        Some((i, m)) => (Some(i), format!("no EDID, the largest mode up to 1920x1080 is {}x{}", m.width, m.height)),
-        None => stay(String::from("no EDID and no larger mode, unchanged")),
+        Some((i, m)) => (Some(i), format!("{why}, the largest mode up to 1920x1080 is {}x{}", m.width, m.height)),
+        None => stay(format!("{why}, no better mode, unchanged")),
     }
 }
