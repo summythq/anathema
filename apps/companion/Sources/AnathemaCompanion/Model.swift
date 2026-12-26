@@ -512,10 +512,13 @@ final class CompanionModel {
     var hardwareIssueURL: URL { IssueURLs.hardware(info: info, parts: verdicts.parts(for: info.parts)) }
 
     func openPage(_ url: URL, hasBrowser: (URL) -> Bool = { NSWorkspace.shared.urlForApplication(toOpen: $0) != nil },
-                  open: (URL, @escaping @MainActor (Bool) -> Void) -> Void) {
+                  open: (URL, @escaping @Sendable (Bool) -> Void) -> Void) {
         unopenedLink = nil
         guard hasBrowser(url) else { unopenedLink = url; return }
-        open(url) { [weak self] accepted in if !accepted { self?.unopenedLink = url } }
+        // LaunchServices answers on a queue of its own: a closure Swift takes for main-actor code quits the app there
+        open(url) { [weak self] accepted in
+            if !accepted { Task { @MainActor [weak self] in self?.unopenedLink = url } }
+        }
     }
 
     func copyLink(_ url: URL) {

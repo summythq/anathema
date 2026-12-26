@@ -172,9 +172,22 @@ final class IssueURLTests: XCTestCase {
         XCTAssertEqual(m.unopenedLink, m.problemURL)
         // a browser that is there but refuses is the same to the user
         m.openPage(m.hardwareIssueURL, hasBrowser: { _ in true }) { _, done in done(false) }
+        await linkShown(m)
         XCTAssertEqual(m.unopenedLink, m.hardwareIssueURL)
         m.openPage(m.problemURL, hasBrowser: { _ in true }) { _, done in done(true) }
         XCTAssertNil(m.unopenedLink)
+    }
+
+    // the system answers on a queue of its own; 0.1.3 quit there because our closure was main-actor code
+    func testReportTakesTheBrowsersAnswerOffTheMainActor() async {
+        let m = await model()
+        m.openPage(m.problemURL, hasBrowser: { _ in true }) { _, done in Task.detached { done(false) } }
+        await linkShown(m)
+        XCTAssertEqual(m.unopenedLink, m.problemURL)
+    }
+
+    private func linkShown(_ m: CompanionModel) async {
+        for _ in 0..<500 where m.unopenedLink == nil { try? await Task.sleep(for: .milliseconds(10)) }
     }
 
     func testLinksAreTheFiveWeAnnounced() {

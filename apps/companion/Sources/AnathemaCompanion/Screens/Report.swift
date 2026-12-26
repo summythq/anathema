@@ -10,7 +10,7 @@ struct ReportView: View {
 
     private func show(_ url: URL) {
         copied = false
-        model.openPage(url) { url, done in openURL(url) { done($0) } }
+        model.openPage(url) { url, done in openURL(url, completion: done) }
     }
 
     var body: some View {
