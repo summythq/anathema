@@ -1,6 +1,7 @@
 //! What an updater needs from apfs-edit: streamed data, renames and moves, symlinks, hard links, file flags, and
 //! transactions that are all or nothing. Every result is read back with our reader and checked with apfsck.
-//! `APFS_CUT_EXPORT=DIR` keeps the images the cut test produces, for Apple's `fsck_apfs`.
+//! `APFS_CUT_EXPORT=DIR` keeps the images the cut and random tests produce, and `APFS_KEEP_BIG=FILE` the large one,
+//! for Apple's `fsck_apfs`.
 #![cfg(unix)]
 
 mod apfs_edit_common;
@@ -390,6 +391,9 @@ fn random_update_sequences() {
             }
         }
         verify(&img, &m);
+        if let Some(d) = std::env::var_os("APFS_CUT_EXPORT") {
+            std::fs::copy(&img, Path::new(&d).join(format!("random-{seed:x}.img"))).unwrap();
+        }
         eprintln!("seed {seed:x}: put/mkdir/symlink/link/mv/rm/chflags/chmod/chown/xset/xrm {kinds:?}");
     }
 }
@@ -527,6 +531,13 @@ fn a_refusal_anywhere_writes_nothing() {
         assert!(e.contains(why), "{bad:?}: {e}");
         assert!(std::fs::read(&img).unwrap() == before, "{e}: the image changed");
     }
+    // after a failed operation the transaction cannot be committed, even by a caller that carries on
+    let mut ed = Editor::open(img.to_str().unwrap(), true).unwrap();
+    ed.select("Data").unwrap();
+    assert!(ed.rm("/nope").is_err());
+    ed.chmod("/f0", 0o600).unwrap();
+    assert!(ed.commit(false, Fault::default()).unwrap_err().to_string().contains("nothing can be committed"));
+    assert!(std::fs::read(&img).unwrap() == before);
     // a case-only rename is not "already exists", and a dry run writes nothing
     transaction(img.to_str().unwrap(), "Data", true, Fault::default(), &mut |ed| apply(ed, &[Op::Mv("/d1".into(), "/D1".into())])).unwrap();
     assert!(std::fs::read(&img).unwrap() == before);
@@ -635,5 +646,8 @@ fn five_thousand_files_and_five_gib() {
     }
     for i in 1500..6000 {
         check(format!("/usr/d{}/g{i}", i % 30), i + 100_000, len(i));
+    }
+    if let Some(to) = std::env::var_os("APFS_KEEP_BIG") {
+        std::fs::rename(&img, to).unwrap();
     }
 }

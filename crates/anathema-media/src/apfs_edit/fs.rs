@@ -350,6 +350,13 @@ fn drec_sibling(val: &[u8]) -> Result<Option<u64>> {
 }
 
 impl Editor {
+    /// Every operation that changes something goes through this: after a failure the transaction is dead.
+    fn op<T>(&mut self, f: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        let r = f(self);
+        self.failed |= r.is_err();
+        r
+    }
+
     fn v(&mut self) -> Result<&mut Vol> {
         self.vol.as_mut().context("no volume selected")
     }
@@ -683,7 +690,7 @@ impl Editor {
     /// Replace a regular file's contents, or create it, with `len` bytes read from `src`. A replaced file stays the
     /// same inode: owner, mode, flags, creation time, xattrs and hard links are kept unless `attrs` says otherwise.
     pub fn put_from(&mut self, path: &str, len: u64, src: &mut dyn Read, attrs: Attrs) -> Result<()> {
-        self.put_inner(path, len, src, attrs).with_context(|| format!("put {path}"))
+        self.op(|ed| ed.put_inner(path, len, src, attrs)).with_context(|| format!("put {path}"))
     }
 
     fn put_inner(&mut self, path: &str, len: u64, src: &mut dyn Read, attrs: Attrs) -> Result<()> {
@@ -760,6 +767,10 @@ impl Editor {
 
     /// Create a symbolic link to `target`.
     pub fn symlink(&mut self, path: &str, target: &str, attrs: Attrs) -> Result<()> {
+        self.op(|ed| ed.symlink_inner(path, target, attrs))
+    }
+
+    fn symlink_inner(&mut self, path: &str, target: &str, attrs: Attrs) -> Result<()> {
         ensure!(!target.is_empty() && target.len() <= MAX_TARGET && !target.contains('\0'), "{path}: link target of {} bytes (1..{MAX_TARGET}, no NUL)", target.len());
         let (parent, name, e) = self.resolve(path)?;
         ensure!(e.is_none(), "{path}: already exists");
@@ -779,6 +790,10 @@ impl Editor {
 
     /// Change the BSD flags (`chflags`).
     pub fn chflags(&mut self, path: &str, flags: u32) -> Result<()> {
+        self.op(|ed| ed.chflags_inner(path, flags))
+    }
+
+    fn chflags_inner(&mut self, path: &str, flags: u32) -> Result<()> {
         let (_, e, mut ino) = self.existing(path)?;
         let old = ino.bsd();
         ino.apply(Attrs { flags: Some(flags), ..Default::default() }).with_context(|| format!("chflags {path}"))?;
@@ -791,7 +806,7 @@ impl Editor {
     /// Rename or move a file, symlink or directory within the volume. No data is copied and nothing is replaced:
     /// `to` must not exist, except as `from` itself in another case.
     pub fn rename(&mut self, from: &str, to: &str) -> Result<()> {
-        self.rename_inner(from, to).with_context(|| format!("mv {from} {to}"))
+        self.op(|ed| ed.rename_inner(from, to)).with_context(|| format!("mv {from} {to}"))
     }
 
     fn rename_inner(&mut self, from: &str, to: &str) -> Result<()> {
@@ -857,6 +872,10 @@ impl Editor {
     /// Make `to` a second name of the file `from`. Only the tests use it, to build volumes with hard links.
     #[doc(hidden)]
     pub fn hard_link(&mut self, from: &str, to: &str) -> Result<()> {
+        self.op(|ed| ed.hard_link_inner(from, to))
+    }
+
+    fn hard_link_inner(&mut self, from: &str, to: &str) -> Result<()> {
         let (op, e, mut ino) = self.existing(from)?;
         ensure!(ino.is_file(), "{from}: not a regular file");
         let (np, name, target) = self.resolve(to)?;
@@ -897,6 +916,10 @@ impl Editor {
     }
 
     pub fn mkdir(&mut self, path: &str, attrs: Attrs) -> Result<()> {
+        self.op(|ed| ed.mkdir_inner(path, attrs))
+    }
+
+    fn mkdir_inner(&mut self, path: &str, attrs: Attrs) -> Result<()> {
         let (parent, name, e) = self.resolve(path)?;
         ensure!(e.is_none(), "{path}: already exists");
         let mut pino = self.check_parent(parent, path)?;
@@ -910,6 +933,10 @@ impl Editor {
 
     /// Remove a file, symlink or empty directory.
     pub fn rm(&mut self, path: &str) -> Result<()> {
+        self.op(|ed| ed.rm_inner(path))
+    }
+
+    fn rm_inner(&mut self, path: &str) -> Result<()> {
         let (parent, e, ino) = self.existing(path)?;
         let mut pino = self.check_parent(parent, path)?;
         self.note_touch(&ino, true)?;
@@ -959,6 +986,10 @@ impl Editor {
     }
 
     pub fn chmod(&mut self, path: &str, mode: u16) -> Result<()> {
+        self.op(|ed| ed.chmod_inner(path, mode))
+    }
+
+    fn chmod_inner(&mut self, path: &str, mode: u16) -> Result<()> {
         let (_, e, mut ino) = self.existing(path)?;
         let old = ino.mode();
         w16(&mut ino.base, 80, old & S_IFMT | mode & 0o7777);
@@ -969,6 +1000,10 @@ impl Editor {
     }
 
     pub fn chown(&mut self, path: &str, uid: u32, gid: u32) -> Result<()> {
+        self.op(|ed| ed.chown_inner(path, uid, gid))
+    }
+
+    fn chown_inner(&mut self, path: &str, uid: u32, gid: u32) -> Result<()> {
         let (_, e, mut ino) = self.existing(path)?;
         let old = (ino.uid(), ino.gid());
         w32(&mut ino.base, 72, uid);
@@ -986,6 +1021,10 @@ impl Editor {
     }
 
     pub fn xattr_set(&mut self, path: &str, name: &str, data: &[u8]) -> Result<()> {
+        self.op(|ed| ed.xattr_set_inner(path, name, data))
+    }
+
+    fn xattr_set_inner(&mut self, path: &str, name: &str, data: &[u8]) -> Result<()> {
         Self::check_xattr_name(name)?;
         ensure!(data.len() <= XATTR_MAX_EMBEDDED, "xattr {name}: {} bytes; values over {XATTR_MAX_EMBEDDED} bytes (stream xattrs) are not supported", data.len());
         let (_, e, mut ino) = self.existing(path)?;
@@ -1007,6 +1046,10 @@ impl Editor {
     }
 
     pub fn xattr_rm(&mut self, path: &str, name: &str) -> Result<()> {
+        self.op(|ed| ed.xattr_rm_inner(path, name))
+    }
+
+    fn xattr_rm_inner(&mut self, path: &str, name: &str) -> Result<()> {
         Self::check_xattr_name(name)?;
         let (_, e, mut ino) = self.existing(path)?;
         ensure!(self.drop_xattr(e.id, name)?, "{path}: no xattr {name}");

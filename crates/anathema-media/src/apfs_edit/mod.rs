@@ -217,6 +217,8 @@ pub struct Editor {
     pub now: u64,
     pub log: Vec<String>,
     committed: bool,
+    /// An operation failed part way: its half-made changes must never be committed.
+    failed: bool,
     /// Buffer for streamed file data.
     buf: Vec<u8>,
 }
@@ -301,6 +303,7 @@ impl Editor {
             now: now_ns(),
             log: vec![],
             committed: false,
+            failed: false,
             buf: vec![],
             ck,
         };
@@ -453,6 +456,7 @@ impl Editor {
     /// Write the transaction. `dry_run` builds everything in memory and writes nothing.
     pub fn commit(&mut self, dry_run: bool, fault: Fault) -> Result<Report> {
         ensure!(!self.committed, "internal: commit twice");
+        ensure!(!self.failed, "an operation of this transaction failed; nothing can be committed");
         self.committed = true;
         let xid_ = self.xid;
         let old_xid = self.ck.xid;
