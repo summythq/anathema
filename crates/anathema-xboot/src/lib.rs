@@ -10,6 +10,7 @@ pub mod early;
 pub mod fwcfg;
 pub mod fwvars;
 pub mod hwdump;
+pub mod irq;
 pub mod macho;
 pub mod patches;
 pub mod platform_uuid;
