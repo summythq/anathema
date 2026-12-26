@@ -1,0 +1,111 @@
+#!/bin/bash
+# MediaTek USB Bluetooth (MtkWirelessBT.kext) on an installed Anathema, run by launchd at every boot.
+# Apple's bluetoothd does not take a controller that is neither Apple's nor one of the chips it knows. This patches a
+# COPY of the bluetoothd of this very system (nothing of Apple's is shipped), signs it ad hoc with its own
+# entitlements, runs it in place of the btstub and restarts it until it has the controller. Without the driver nothing
+# happens. A bluetoothd the patches do not fit is left alone and the stub stays. `anathema-bt off` undoes everything.
+# The first three patches are BlueToolFixup's (acidanthera/BrcmPatchRAM).
+R=${ANATHEMA_BT_ROOT:-}
+PLISTBUDDY=${ANATHEMA_BT_PLISTBUDDY:-/usr/libexec/PlistBuddy}
+WAIT=${ANATHEMA_BT_WAIT:-20}
+REV=1
+STUB=system/com.anathema.btstub
+SRC=$R/usr/sbin/bluetoothd
+NEW=$R/usr/local/sbin/bluetoothd-mtk
+FROM=$NEW.from
+MISSED=$NEW.missed
+OFF=$R/System/Library/LaunchDaemons/com.apple.bluetoothd.plist.off
+JOB=$R/Library/LaunchDaemons/com.anathema.bluetoothd.plist
+SKIP=$R/etc/bluetool/SkipBluetoothFirmwareBoot
+
+say() { echo "$(date '+%F %T') $*"; }
+
+restore() {
+    [ -f "$JOB" ] || [ -f "$NEW" ] || return 0
+    launchctl bootout system/com.apple.bluetoothd 2>/dev/null
+    rm -f "$JOB" "$NEW" "$NEW.tmp" "$FROM" "$MISSED" "$SKIP"
+    launchctl enable $STUB
+    say "undone: the stub is back after a restart"
+}
+
+# Every pattern has to be found exactly as often as in the bluetoothd these were made for, or nothing is written.
+patch_copy() {
+    perl -0777 -e '
+        my ($in, $out) = @ARGV;
+        open my $i, "<:raw", $in or die "$in: $!\n"; my $d = <$i>; close $i;
+        my @n;
+        push @n, $d =~ s/\x81\xfa\x5c\x0a\x00\x00\x74/\x81\xfa\x5c\x0a\x00\x00\xeb/g;                 # vendor
+        push @n, $d =~ s/\x81\xf9\xcf\x07\x00\x00\x72/\x81\xf9\xcf\x07\x00\x00\xeb/g;                 # chip < 1999
+        push @n, $d =~ s/\x81\xf9\x6f\x17\x00\x00\x77\x30/\x90\x90\x90\x90\x90\x90\x90\x90/g;         # chip < 5999
+        push @n, $d =~ s/\x80\x3d\x89\x5c\xad\x00\x00\x74/\x80\x3d\x89\x5c\xad\x00\x00\xeb/g;         # external controller
+        push @n, $d =~ s/\x84\xc0\x0f\x84\x73\xff\xff\xff(\x8b\x85\x28\xff\xff\xff)/\x90\x90\x90\x90\x90\x90\x90\x90$1/g; # interfaces
+        push @n, $d =~ s/\x41\x80\xfe\x01(\x4c\x8b\xa5\xa0\xfe\xff\xff)\x75\x54/\x41\x80\xfe\x01$1\xeb\x16/g;            # chipset type
+        my $got = join ",", map { $_ || 0 } @n;
+        die "patches found $got times, expected 1,3,1,1,1,1\n" unless $got eq "1,3,1,1,1,1";
+        open my $o, ">:raw", $out or die "$out: $!\n"; print {$o} $d; close $o or die "$out: $!\n";
+    ' "$SRC" "$1"
+}
+
+build() {
+    local ent=$NEW.ent
+    mkdir -p "$(dirname "$NEW")" && patch_copy "$NEW.tmp" || return 1
+    codesign -d --entitlements - --xml "$SRC" > "$ent" 2>/dev/null && [ -s "$ent" ] || return 1
+    codesign -f -s - -i com.apple.bluetoothd --entitlements "$ent" "$NEW.tmp" || return 1
+    rm -f "$ent"
+    chmod 755 "$NEW.tmp" && mv "$NEW.tmp" "$NEW"
+}
+
+job() {
+    mkdir -p "$(dirname "$JOB")" && cp "$OFF" "$JOB.tmp" || return 1
+    "$PLISTBUDDY" -c "Delete :Program" "$JOB.tmp" >/dev/null 2>&1
+    "$PLISTBUDDY" -c "Delete :ProgramArguments" "$JOB.tmp" >/dev/null 2>&1
+    "$PLISTBUDDY" -c "Add :ProgramArguments array" -c "Add :ProgramArguments:0 string /usr/local/sbin/bluetoothd-mtk" "$JOB.tmp" || return 1
+    chown root:wheel "$JOB.tmp" 2>/dev/null; chmod 644 "$JOB.tmp" && mv "$JOB.tmp" "$JOB"
+}
+
+[ "$1" = off ] && { restore; exit 0; }
+
+# the loader stays in the registry once it has put the firmware on the controller
+there=
+for _ in 1 2 3 4 5 6; do
+    ioreg -r -c MtkWirelessBTLoader 2>/dev/null | grep -q MtkWirelessBTLoader && { there=1; break; }
+    sleep "$((WAIT / 2))"
+done
+if [ -z "$there" ]; then
+    # one bad boot is not a reason to undo; three in a row means the driver was taken out
+    [ -f "$JOB" ] || exit 0
+    n=$(($(cat "$MISSED" 2>/dev/null || echo 0) + 1))
+    say "no MediaTek controller (boot $n of 3 without it)"
+    if [ "$n" -ge 3 ]; then restore; else echo "$n" > "$MISSED"; fi
+    exit 0
+fi
+rm -f "$MISSED"
+
+[ -f "$SRC" ] && [ -f "$OFF" ] || { say "no bluetoothd to patch here"; exit 0; }
+want="$REV $(shasum "$SRC" | cut -d' ' -f1)"
+if [ ! -x "$NEW" ] || [ ! -f "$JOB" ] || [ "$(cat "$FROM" 2>/dev/null)" != "$want" ]; then
+    say "making the patched bluetoothd"
+    if ! build || ! job; then
+        say "this bluetoothd cannot be patched; Bluetooth stays off"
+        rm -f "$NEW.tmp" "$NEW.ent" "$JOB.tmp"
+        restore
+        exit 1
+    fi
+    echo "$want" > "$FROM"
+    mkdir -p "$(dirname "$SKIP")" && touch "$SKIP" # BlueTool's own boot script stalls on this controller
+    launchctl disable $STUB
+    launchctl bootstrap system "$JOB" 2>/dev/null
+    killall bluetoothd-mtk 2>/dev/null
+    say "set up; restart once, so that the stub no longer holds the service name"
+fi
+
+# the first start of a boot can come before the controller is ready
+for try in 1 2 3 4 5 6; do
+    sleep "$WAIT"
+    if system_profiler SPBluetoothDataType 2>/dev/null | grep -q 'Chipset: THIRD_PARTY_DONGLE'; then
+        say "controller up (check $try)"; exit 0
+    fi
+    [ "$try" = 6 ] || { say "no controller yet, restarting bluetoothd (check $try)"; killall bluetoothd-mtk 2>/dev/null; }
+done
+say "bluetoothd did not get the controller"
+exit 1

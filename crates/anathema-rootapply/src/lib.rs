@@ -24,6 +24,8 @@ const DATAVOL_SH: &str = include_str!("../../../tools/m27/r273/pipeline/guest/an
 const BOOTFIX_PLIST: &str = include_str!("../../../tools/m27/r273/pipeline/guest/com.anathema.bootfix.plist");
 // Holds bluetoothd's service name while bluetoothd is off (tools/m27/r273/btstub has the source and the build).
 const BTSTUB: &[u8] = include_bytes!("../../../tools/m27/r273/pipeline/guest/anathema-btstub");
+const BT_SH: &str = include_str!("../../../tools/m27/r273/pipeline/guest/anathema-bt");
+const BT_PLIST: &str = include_str!("../../../tools/m27/r273/pipeline/guest/com.anathema.bt.plist");
 const BTSTUB_PLIST: &str = include_str!("../../../tools/m27/r273/pipeline/guest/com.anathema.btstub.plist");
 // Answers in softwareupdated's place while that is off (tools/m27/r273/sustub has the source and the build).
 const SUSTUB: &[u8] = include_bytes!("../../../tools/m27/r273/pipeline/guest/anathema-sustub");
@@ -607,6 +609,10 @@ impl Applier {
         let np = "/usr/local/sbin/anathema-datavol";
         self.t.write_bytes(np, DATAVOL_SH.replace("\r\n", "\n").as_bytes(), 0o755, 0, Some(0))?;
         say(&format!("installed {}", rel(np)));
+        for (np, text, mode) in [("/usr/local/sbin/anathema-bt", BT_SH, 0o755), ("/Library/LaunchDaemons/com.anathema.bt.plist", BT_PLIST, 0o644)] {
+            self.t.write_bytes(np, text.replace("\r\n", "\n").as_bytes(), mode, 0, Some(0))?;
+            say(&format!("installed {}", rel(np)));
+        }
         let np = "/Library/LaunchDaemons/com.anathema.bootfix.plist";
         self.t.write_bytes(np, BOOTFIX_PLIST.replace("\r\n", "\n").as_bytes(), 0o644, 0, Some(0))?;
         say(&format!("installed {}", rel(np)));

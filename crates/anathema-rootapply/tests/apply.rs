@@ -409,6 +409,8 @@ fn applies_like_apply_sh() {
     assert!(!m.contains_key("/System/Library/CoreServices/UAUPlugins/ScreenTimeUAU.bundle"));
     assert!(m.contains_key("/System/Library/LaunchDaemons/com.apple.bluetoothd.plist.off"));
     assert_eq!(m["/usr/local/sbin/anathema-btstub"], (0, 0, 0o755));
+    assert_eq!(m["/usr/local/sbin/anathema-bt"], (0, 0, 0o755));
+    assert_eq!(m["/Library/LaunchDaemons/com.anathema.bt.plist"], (0, 0, 0o644));
     assert_eq!(m["/System/Library/LaunchDaemons/com.anathema.btstub.plist"], (0, 0, 0o644));
     assert_eq!(m["/usr/local/sbin/anathema-sustub"], (0, 0, 0o755));
     assert_eq!(m["/System/Library/LaunchDaemons/com.anathema.sustub.plist"], (0, 0, 0o644));
