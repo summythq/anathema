@@ -819,6 +819,26 @@ pub fn intel_low_power(leaf1_eax: u32) -> bool {
     family == 6 && [0x37, 0x4a, 0x4d, 0x4c, 0x5a, 0x5c, 0x5f, 0x7a, 0x86, 0x96, 0x9c, 0x8a, 0xbe].contains(&model)
 }
 
+/// Intel family 6 models from Haswell to Comet Lake that the kernel's own table misses: Broadwell-E and -DE, Cannon
+/// Lake and six-core Comet Lake U. They are spoofed, and boot as they always have. The list cannot grow.
+const UNLISTED_OLDER_INTEL_MODELS: &[u8] = &[0x4f, 0x56, 0x66, 0xa6];
+
+/// True when an Intel cpu needs the model-specific register and power management patches from the loader itself, its
+/// core count written in and the performance counters left alone: the low-power processors, and every processor the
+/// kernel does not know that is not one of the older ones above. Every other Intel cpu gets the register patches from
+/// \\anathema\\xpatch-amd, which the loader ignores on an unknown cpu, so those would run xcpm and every read unpatched.
+pub fn intel_needs_msr_patches(leaf1_eax: u32) -> bool {
+    let (family, model) = cpuid_family_model(leaf1_eax);
+    intel_low_power(leaf1_eax)
+        || (intel_needs_cpuid_spoof(leaf1_eax) && !(family == 6 && UNLISTED_OLDER_INTEL_MODELS.contains(&(model as u8))))
+}
+
+/// Two kinds of core in one package (cpuid leaf 7 edx bit 15). Their APIC IDs have gaps and only one kind has second
+/// threads, so the loader starts one thread per core.
+pub fn intel_hybrid(max_leaf: u32, leaf7_edx: u32) -> bool {
+    max_leaf >= 7 && leaf7_edx & (1 << 15) != 0
+}
+
 /// Silvermont and Airmont have two programmable performance counters, the kernel writes four. Raising the version
 /// cpc_early_init asks for leaves the counters unused, as on AMD processors.
 pub const LOW_POWER_PATCHES: &[Patch] = &[
@@ -826,13 +846,13 @@ pub const LOW_POWER_PATCHES: &[Patch] = &[
         va: 0xffff_ff80_0041_4384,
         expect: &[0x80, 0xb8, 0x38, 0x01, 0x00, 0x00, 0x02],
         replace: &[0x80, 0xb8, 0x38, 0x01, 0x00, 0x00, 0xff],
-        why: "cpc_early_init: leave the performance counters unused (low-power intel)",
+        why: "cpc_early_init: leave the performance counters unused (low-power or unknown intel)",
     },
     Patch {
         va: 0xffff_ff80_0041_43c8,
         expect: &[0x80, 0xb8, 0x38, 0x01, 0x00, 0x00, 0x02],
         replace: &[0x80, 0xb8, 0x38, 0x01, 0x00, 0x00, 0xff],
-        why: "cpc_early_init: leave the performance counters unused (low-power intel), second check",
+        why: "cpc_early_init: leave the performance counters unused (low-power or unknown intel), second check",
     },
 ];
 

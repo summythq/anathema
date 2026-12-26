@@ -53,7 +53,7 @@ mod uefi_app {
     };
     use core::fmt::Write;
     use anathema_xboot::patches::{
-        apply_dyn_patch_in_buf, apply_patch_in_buf, cpuid_family_model, intel_needs_cpuid_spoof, intel_low_power, spoof_model_stepping, WESTMERE, core_count_patches, LOW_POWER_PATCHES, amd_topology, amd_topology_patches, AmdTopology, build_amd_cpuid_spoof_cave, patch_analytics_hub, patch_jmp_rel32, patch_pci_10bit_tags, patch_xhci_intx,
+        apply_dyn_patch_in_buf, apply_patch_in_buf, cpuid_family_model, intel_needs_cpuid_spoof, intel_low_power, intel_needs_msr_patches, intel_hybrid, spoof_model_stepping, WESTMERE, core_count_patches, LOW_POWER_PATCHES, amd_topology, amd_topology_patches, AmdTopology, build_amd_cpuid_spoof_cave, patch_analytics_hub, patch_jmp_rel32, patch_pci_10bit_tags, patch_xhci_intx,
         commpage_enter_blob_fits, loadkexts_blob_fits, patch_tsc_ratio_site,
         relocate_marker_cave_in_place, relocate_placeholder, COMMPAGE_ENTER_PLACEHOLDER,
         LOADKEXTS_PLACEHOLDER, MARKER_CAVE_MAX, qtn_wait_ms, write_qtn_mailbox, Patch, PatchOutcome, AMD_BACK_PA, AMD_CAVE_PA, AMD_PATCHES,
@@ -463,7 +463,7 @@ mod uefi_app {
     // \anathema\xnosmt: cpus=N starts the first N enabled MADT entries, and the firmware lists a core's threads next to
     // each other (cpus=4 = two cores with both threads). A MADT copy, behind a new xsdt, without the second threads
     // leaves one thread per core. Which APIC ID bits number the threads comes from cpuid, not from "odd ids".
-    fn madt_without_smt_threads() -> String {
+    fn madt_without_smt_threads() -> (String, Option<u32>) {
         use anathema_xboot::acpi::{madt_without_smt, smt_id_bits, update_rsdp_xsdt, xsdt_repoint};
         use core::arch::x86_64::{__cpuid, __cpuid_count};
         let leaf = |l: u32| {
@@ -473,24 +473,24 @@ mod uefi_app {
         let b0 = (__cpuid(0).eax >= 0xb).then(|| leaf(0xb));
         let e1e = (__cpuid(0x8000_0000).eax >= 0x8000_001e).then(|| leaf(0x8000_001e));
         let bits = match smt_id_bits(b0, e1e) {
-            Some(0) => return String::from("nosmt: one thread per core, MADT left alone\n"),
+            Some(0) => return (String::from("nosmt: one thread per core, MADT left alone\n"), None),
             Some(b) => b,
-            None => return String::from("nosmt: cpuid names no thread bits, MADT left alone\n"),
+            None => return (String::from("nosmt: cpuid names no thread bits, MADT left alone\n"), None),
         };
         // the boot cpu must stay enabled
         let bsp = b0.map_or(__cpuid(1).ebx >> 24, |r| r[3]);
         if bsp & ((1 << bits) - 1) != 0 {
-            return alloc::format!("nosmt: boot cpu has APIC ID {:#x}, a second thread; MADT left alone\n", bsp);
+            return (alloc::format!("nosmt: boot cpu has APIC ID {:#x}, a second thread; MADT left alone\n", bsp), None);
         }
         let (Some(rsdp), Some(madt)) = (unsafe { acpi_rsdp() }, acpi_find(b"APIC")) else {
-            return String::from("nosmt: no XSDT or MADT, left alone\n");
+            return (String::from("nosmt: no XSDT or MADT, left alone\n"), None);
         };
         let xsdt = unsafe { acpi_table(core::ptr::read_unaligned((rsdp + 24) as *const u64)) };
         let Some((copy, kept, off)) = madt_without_smt(madt, bits) else {
-            return String::from("nosmt: MADT malformed, left alone\n");
+            return (String::from("nosmt: MADT malformed, left alone\n"), None);
         };
         if off.is_empty() {
-            return String::from("nosmt: no second threads in the MADT\n");
+            return (String::from("nosmt: no second threads in the MADT\n"), Some(kept.len() as u32));
         }
         let madt_off = align_up(xsdt.len() as u64, 64) as usize;
         let Ok(mem) = boot::allocate_pages(
@@ -498,22 +498,23 @@ mod uefi_app {
             MemoryType::ACPI_RECLAIM,
             pages((madt_off + copy.len()) as u64),
         ) else {
-            return String::from("nosmt: no memory for the MADT copy, left alone\n");
+            return (String::from("nosmt: no memory for the MADT copy, left alone\n"), None);
         };
         let base = mem.as_ptr() as u64;
         let mut nx = xsdt.to_vec();
         if !xsdt_repoint(&mut nx, madt.as_ptr() as u64, base + madt_off as u64) {
-            return String::from("nosmt: MADT not in the XSDT, left alone\n");
+            return (String::from("nosmt: MADT not in the XSDT, left alone\n"), None);
         }
         unsafe {
             core::ptr::copy_nonoverlapping(nx.as_ptr(), base as *mut u8, nx.len());
             core::ptr::copy_nonoverlapping(copy.as_ptr(), (base + madt_off as u64) as *mut u8, copy.len());
             update_rsdp_xsdt(core::slice::from_raw_parts_mut(rsdp as *mut u8, 36), base);
         }
-        alloc::format!(
+        let note = alloc::format!(
             "nosmt: {} thread bit(s) per APIC ID; new xsdt at {:#x} with a MADT copy that keeps APIC IDs {:?} and turns off {:?}\n",
             bits, base, kept, off
-        )
+        );
+        (note, Some(kept.len() as u32))
     }
 
     // the ACPI 2.0 root pointer from the uefi configuration table
@@ -2524,18 +2525,12 @@ mod uefi_app {
         };
         // Build the vectors before ExitBootServices. The kernel patch loop
         // runs after the UEFI allocator is gone and must only borrow them.
-        // low-power intel processors also need the amd set's msr and xcpm patches, and their core count from cpuid
+        // low-power intel processors, and the newer ones the kernel does not know, also need the amd set's msr and
+        // xcpm patches and their core count written in (below, once it is known which processors are started)
         let low_power = !is_amd && intel_low_power(leaf1_eax);
+        let msr_patches = !is_amd && intel_needs_msr_patches(leaf1_eax);
+        let hybrid = !is_amd && intel_hybrid(core::arch::x86_64::__cpuid(0).eax, core::arch::x86_64::__cpuid_count(7, 0).edx);
         let args = if low_power { anathema_xboot::irq::with_lapic_dont_panic(&args) } else { args };
-        let topo_patches = match topo.as_ref() {
-            Some(t) => amd_topology_patches(t),
-            None if low_power => {
-                let (cores, threads) = read_intel_counts();
-                println!("low-power intel processor: {} cores, {} threads, msr and power management patches", cores, threads);
-                core_count_patches(cores, threads)
-            }
-            None => Vec::new(),
-        };
         if let Some(t) = topo {
             println!(
                 "amd cpu detected: {} cores, {} threads, {} threads per last level cache",
@@ -2905,10 +2900,27 @@ mod uefi_app {
         };
 
         let base = align_up(kern.end_pa, 4096);
-        let nosmt_note = if fs.read(cstr16!("\\anathema\\xnosmt")).is_ok() { madt_without_smt_threads() } else { String::new() };
+        let (nosmt_note, started) = if hybrid || fs.read(cstr16!("\\anathema\\xnosmt")).is_ok() {
+            madt_without_smt_threads()
+        } else {
+            (String::new(), None)
+        };
         if !nosmt_note.is_empty() {
             println!("{}", nosmt_note.trim_end());
         }
+        let topo_patches = match topo.as_ref() {
+            Some(t) => amd_topology_patches(t),
+            None if msr_patches => {
+                // with one thread per core, the count is that of the processors the MADT still starts
+                let (cores, threads) = started.map_or_else(read_intel_counts, |n| (n, n));
+                println!(
+                    "{} intel processor: {} cores, {} threads, msr and power management patches",
+                    if low_power { "low-power" } else { "unknown" }, cores, threads
+                );
+                core_count_patches(cores, threads)
+            }
+            None => Vec::new(),
+        };
         if want_amd_patch {
             add_amd_cpu_ssdt(fs.read(cstr16!("\\anathema\\xacpiforce")).is_ok());
         }
@@ -3691,8 +3703,8 @@ mod uefi_app {
                 WORK_INTERVAL_PATCHES,
                 vm_patches(hypervisor),
                 if have_kext { empty } else { NOKEXT_PATCHES },
-                if low_power { LOW_POWER_PATCHES } else { empty },
-                if want_amd_patch || low_power { AMD_PATCHES } else { empty },
+                if msr_patches { LOW_POWER_PATCHES } else { empty },
+                if want_amd_patch || msr_patches { AMD_PATCHES } else { empty },
             ];
             for pt in lists.iter().flat_map(|l| l.iter()) {
                 // on an intel cpu (a kvm guest with no intel power-management msrs) only the msr patches of the amd

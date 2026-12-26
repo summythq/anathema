@@ -18,7 +18,7 @@ use anathema_xboot::patches::{
     EARLY_VM_PATCHES, FIXED_LOCATOR_PA, KEXTD_BUSY_PATCHES, KPUTC_CAVE_PA, KPUTC_SITE_BYTES, KPUTC_SITE_PA,
     LOAD_INIT_PA, MARKER_MAGIC, MSGBUF_PA, MSG_MAGIC, NOKEXT_PATCHES, PE_KPUTC_PA, TSC_RATIO_SITE_PA, VM_MAP_EXEC_PA,
     WORK_INTERVAL_PATCHES, AMD_BACK_PA, AMD_SITE_PA, CPUID_FAMILY_PA, CPUID_MODEL_PA, CPUID_STEPPING_PA,
-    PLATFORM_UUID_DONE_PA, core_count_patches, intel_low_power, LOW_POWER_PATCHES, LOCK_PANIC_TIMEOUT, LOCK_PANIC_TIMEOUT_PA, VM_LOCK_PANIC_PATCHES,
+    PLATFORM_UUID_DONE_PA, core_count_patches, intel_low_power, intel_needs_msr_patches, intel_hybrid, LOW_POWER_PATCHES, LOCK_PANIC_TIMEOUT, LOCK_PANIC_TIMEOUT_PA, VM_LOCK_PANIC_PATCHES,
 };
 
 use anathema_xboot::ssealign::{SSE_CAVE_LEN, SSE_CAVE_PA, USER_TRAP_BYTES, USER_TRAP_PA};
@@ -411,6 +411,23 @@ fn low_power_models() {
     for eax in [0x306c3, 0xb06a3] {
         assert!(!intel_low_power(eax), "{eax:#x}");
     }
+}
+
+#[test]
+fn unknown_intel_processors_get_the_msr_patches() {
+    // leaf 1 eax. Tiger Lake i7-11800H (0x8d), U (0x8c), Rocket (0xa7), Alder (0x97, 0x9a), Raptor (0xb7, 0xba),
+    // Meteor (0xaa), Ice Lake server (0x6a), family 18, and the low-power N3710
+    for eax in [0x806d1, 0x806c1, 0xa0671, 0x90672, 0x906a3, 0xb0671, 0xb06a3, 0xa06a4, 0x606a6, 0x40f10, 0x406c4] {
+        assert!(intel_needs_msr_patches(eax), "{eax:#x}");
+    }
+    // Haswell to Comet Lake keeps what it had, listed by the kernel or not: 0x3c, 0x3f, 0x45, 0x3d, 0x4f, 0x56, 0x55,
+    // 0x5e, 0x8e, 0x9e, 0x66, 0x7e, 0xa5, 0xa6
+    for eax in [0x306c3, 0x306f2, 0x40651, 0x306d4, 0x406f1, 0x50663, 0x50654, 0x506e3, 0x806ec, 0x906ea, 0x60663, 0x706e5, 0xa0655, 0xa0660] {
+        assert!(!intel_needs_msr_patches(eax), "{eax:#x}");
+    }
+    assert!(intel_hybrid(0x20, 1 << 15));
+    assert!(!intel_hybrid(0x20, !(1 << 15)));
+    assert!(!intel_hybrid(6, u32::MAX));
 }
 
 /// The AMFI stand-in and AnathemaAMFI's MAC policy fill interface slots by offset, so the offsets must be the ones
