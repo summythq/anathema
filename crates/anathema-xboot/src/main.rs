@@ -516,6 +516,68 @@ mod uefi_app {
         )
     }
 
+    // EFI_EDID_ACTIVE_PROTOCOL and EFI_EDID_DISCOVERED_PROTOCOL have one layout
+    #[repr(C)]
+    struct Edid {
+        size: u32,
+        data: *const u8,
+    }
+    #[repr(transparent)]
+    #[uefi::proto::unsafe_protocol("bd8c1056-9f36-44ec-92a8-a6337f817986")]
+    struct EdidActive(Edid);
+    #[repr(transparent)]
+    #[uefi::proto::unsafe_protocol("1c0c34f6-d380-41fa-a049-8ad06c1a66aa")]
+    struct EdidDiscovered(Edid);
+
+    impl core::ops::Deref for EdidActive {
+        type Target = Edid;
+        fn deref(&self) -> &Edid {
+            &self.0
+        }
+    }
+    impl core::ops::Deref for EdidDiscovered {
+        type Target = Edid;
+        fn deref(&self) -> &Edid {
+            &self.0
+        }
+    }
+
+    fn edid_on<P: uefi::proto::ProtocolPointer + core::ops::Deref<Target = Edid>>(handle: uefi::Handle) -> Option<(usize, usize)> {
+        let params = boot::OpenProtocolParams { handle, agent: boot::image_handle(), controller: None };
+        // not exclusively, which would take the screen from the firmware
+        let p = unsafe { boot::open_protocol::<P>(params, boot::OpenProtocolAttributes::GetProtocol) }.ok()?;
+        let e: &Edid = p.get()?;
+        if e.data.is_null() || e.size < 128 {
+            return None;
+        }
+        anathema_xboot::screen::edid_native_size(unsafe { core::slice::from_raw_parts(e.data, 128) })
+    }
+
+    // the monitor's own size, from the screen's handle first. Where the firmware's graphics output is a virtual one
+    // in front of the real outputs, the EDID is on another handle: taken only if all of those name one size
+    fn monitor_size(screen: uefi::Handle) -> (Option<(usize, usize)>, String) {
+        if let Some((w, h)) = edid_on::<EdidActive>(screen) {
+            return (Some((w, h)), alloc::format!("gop: active EDID names {}x{}\n", w, h));
+        }
+        if let Some((w, h)) = edid_on::<EdidDiscovered>(screen) {
+            return (Some((w, h)), alloc::format!("gop: discovered EDID names {}x{}\n", w, h));
+        }
+        for (guid, kind) in [(<EdidActive as uefi::Identify>::GUID, "active"), (<EdidDiscovered as uefi::Identify>::GUID, "discovered")] {
+            let Ok(handles) = boot::locate_handle_buffer(boot::SearchType::ByProtocol(&guid)) else { continue };
+            let mut sizes: Vec<_> = handles
+                .iter()
+                .filter_map(|&h| if kind == "active" { edid_on::<EdidActive>(h) } else { edid_on::<EdidDiscovered>(h) })
+                .collect();
+            sizes.dedup();
+            match sizes[..] {
+                [] => {}
+                [(w, h)] => return (Some((w, h)), alloc::format!("gop: {} EDID of another handle names {}x{}\n", kind, w, h)),
+                _ => return (None, alloc::format!("gop: several monitors ({:?}), no EDID taken\n", sizes)),
+            }
+        }
+        (None, String::from("gop: no EDID\n"))
+    }
+
     // the ACPI 2.0 root pointer from the uefi configuration table
     unsafe fn acpi_rsdp() -> Option<u64> {
         const ACPI20: [u8; 16] = [
@@ -3223,33 +3285,44 @@ mod uefi_app {
                     boot::OpenProtocolAttributes::GetProtocol,
                 )
             } {
-                // \anathema\xgop (e.g. 1440x900) switches the mode first; the kernel then gets the new mode's size,
-                // stride and framebuffer, read below. Only a mode in the current pixel format; none found: unchanged.
+                // the mode is chosen here (screen::choose_mode), before anything reads the framebuffer: the kernel gets
+                // the new mode's size, stride and address
+                use anathema_xboot::screen::{choose_mode, Size};
+                use uefi::proto::console::gop::PixelFormat;
                 let cur = gop.current_mode_info();
+                let size = |i: &uefi::proto::console::gop::ModeInfo| {
+                    let (width, height) = i.resolution();
+                    Size { width, height, format: i.pixel_format() as u32 }
+                };
+                let modes: Vec<_> = gop.modes().collect();
+                let sizes: Vec<_> = modes.iter().map(|m| size(m.info())).collect();
                 let mut list = String::new();
-                let mut pick = None;
-                let want = fs.read(cstr16!("\\anathema\\xgop")).ok().map(|b| anathema_xboot::boot_data::parse_gop_mode(&String::from_utf8_lossy(&b)));
-                for m in gop.modes() {
+                for m in &modes {
                     let (mw, mh) = m.info().resolution();
                     let _ = write!(list, " {}x{}/{:?}", mw, mh, m.info().pixel_format());
-                    if pick.is_none()
-                        && want == Some(Some((mw, mh)))
-                        && m.info().pixel_format() == cur.pixel_format()
-                        && cur.pixel_format() != uefi::proto::console::gop::PixelFormat::BltOnly
-                    {
-                        pick = Some(m);
-                    }
                 }
                 gop_note = alloc::format!("gop: modes{}\n", list);
-                match (want, pick) {
-                    (None, _) => {}
-                    (Some(None), _) => gop_note.push_str("gop: \\anathema\\xgop is not WIDTHxHEIGHT, mode unchanged\n"),
-                    (Some(Some((ww, wh))), None) => {
-                        let _ = writeln!(gop_note, "gop: \\anathema\\xgop {}x{}: no such mode, unchanged", ww, wh);
-                    }
-                    (Some(Some((ww, wh))), Some(m)) => {
-                        let r = gop.set_mode(&m);
-                        let _ = writeln!(gop_note, "gop: \\anathema\\xgop {}x{}: set_mode {:?}", ww, wh, r.map_err(|e| e.status()));
+                let (edid, edid_note) = monitor_size(h);
+                gop_note.push_str(&edid_note);
+                let want = fs.read(cstr16!("\\anathema\\xgop")).ok();
+                let want = want.as_deref().map(String::from_utf8_lossy);
+                let blt = cur.pixel_format() == PixelFormat::BltOnly;
+                let (pick, why) = choose_mode(want.as_deref(), edid, size(&cur), blt, &sizes);
+                let _ = writeln!(gop_note, "gop: {}", why);
+                if let Some(new) = pick {
+                    let old = modes.iter().find(|m| size(m.info()) == size(&cur) && m.info().stride() == cur.stride());
+                    let r = gop.set_mode(&modes[new]).map_err(|e| e.status());
+                    let now = gop.current_mode_info();
+                    let _ = writeln!(gop_note, "gop: set_mode {:?}, now {:?}", r, now.resolution());
+                    // a refused mode can leave the screen black: put the firmware's one back
+                    if r.is_err() || now.resolution() != modes[new].info().resolution() {
+                        match old {
+                            Some(old) => {
+                                let r = gop.set_mode(old);
+                                let _ = writeln!(gop_note, "gop: back to the old mode: {:?}", r.map_err(|e| e.status()));
+                            }
+                            None => gop_note.push_str("gop: the old mode is not in the list, cannot go back\n"),
+                        }
                     }
                 }
                 print!("{}", gop_note);
