@@ -69,7 +69,7 @@ const OVERRIDES: [&str; 5] = [
 ];
 /// Prebuilt kexts the assets may carry. Each one found is linked into the collection with its bundle id as a root; a stick
 /// for hardware that needs none of them just leaves them out. (asset folder, bundle id)
-pub const OPTIONAL_KEXTS: [(&str, &str); 14] = [
+pub const OPTIONAL_KEXTS: [(&str, &str); 15] = [
     ("AnathemaDriveGuard.kext", DRIVE_GUARD),
     ("AnathemaUSBMap.kext", "net.summyt.anathema.usbmap"),
     ("AnathemaGbE.kext", "net.summyt.anathema.gbe"),
@@ -79,6 +79,8 @@ pub const OPTIONAL_KEXTS: [(&str, &str); 14] = [
     ("AnathemaRGE.kext", "net.summyt.anathema.rge"),
     ("AnathemaHDA.kext", "net.summyt.anathema.hda"),
     ("AnathemaFB.kext", "net.summyt.anathema.fb"),
+    // Intel Xe-LP graphics, experimental: it does nothing without the boot argument anametal
+    ("AnathemaXe.kext", "net.summyt.anathema.xe"),
     // a laptop's own keyboard and touchpad: PS/2, HID over I2C, and the GPIO controller an AMD laptop's touchpad
     // interrupts through. Each looks for its device in ACPI first and touches nothing on a PC without it
     ("AnathemaPS2.kext", "net.summyt.anathema.ps2"),
