@@ -81,6 +81,8 @@ if [ -z "$STOP" ]; then
 	step 60 window as env ANATHEMA_METAL=1 ANATHEMA_METAL_VK="$GPU" "$T/mtlwin" --seconds 10 --size 1280x800; r=$?; res $r "the Metal window: $(said "fps\|frames")"
 	# macOS has this app draw its large list itself; without a Metal device the list is blank (gate.m, kWithDisplay). A program of that name must get one unasked
 	cp "$T/mtlwin" "$T/Activity Monitor"; step 30 "Activity Monitor's device" as "$T/Activity Monitor" --seconds 3 --size 320x200; r=$?; res $r "Activity Monitor gets the card for its list: $(said "^window")"
+	# WindowServer died of this filter on 26C62 (metal/runtime/nullcall.mm); Digital Color Meter uses it
+	wsnow=$(pgrep -x WindowServer); step 20 "display-aware filter" as "$T/deskmove" invert 3; sleep 2; [ -n "$wsnow" ] && [ "$(pgrep -x WindowServer)" = "$wsnow" ]; res $? "WindowServer survives a filter that asks for the display's inversion"
 	# only to compare (docs/DESKTOP-TU116.md, "The window at 15.6 frames a second"): is it the size, or the pace at which macOS takes frames?
 	step 20 "small window" as env ANATHEMA_METAL=1 ANATHEMA_METAL_VK="$GPU" "$T/mtlwin" --seconds 5 --size 160x100; tell "--    the same, 160x100: $(said "^window")"
 	step 20 "window without sync" as env MTLWIN_NOSYNC=1 ANATHEMA_METAL=1 ANATHEMA_METAL_VK="$GPU" "$T/mtlwin" --seconds 5 --size 1280x800; tell "--    the same, not waiting for the display: $(said "^window")"

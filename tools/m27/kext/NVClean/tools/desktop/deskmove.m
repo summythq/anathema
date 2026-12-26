@@ -1,9 +1,12 @@
-// deskmove move|scroll|still [SECONDS]: gives WindowServer something to draw and says how many frames reached the display. A window that moves in a circle, a
+// deskmove move|scroll|still|invert [SECONDS]: gives WindowServer something to draw and says how many frames reached the display. A window that moves in a circle, a
 // text that scrolls, or a window that does nothing. The frames are the display pipe's own count (NVCleanPipeFrames of the framebuffer), not the program's. MIT licence.
 #import <AppKit/AppKit.h>
 #import <IOKit/IOKitLib.h>
 #import <QuartzCore/QuartzCore.h>
 #include <math.h>
+@interface NSObject (DeskmoveFilter)
++ (id)filterWithType:(NSString *)type; // CAFilter's
+@end
 static long long count(NSString *name)
 {
 	io_service_t s = IOServiceGetMatchingService(MACH_PORT_NULL, IOServiceMatching("NVCleanFB"));
@@ -28,6 +31,12 @@ int main(int argc, char **argv)
 		NSMutableString *t = [NSMutableString string];
 		for (int i = 0; i < 2000; i++) [t appendFormat:@"%4d  The quick brown fox jumps over the lazy dog, and the desktop draws it.  %08x\n", i, i * 2654435761u];
 		tv.string = t; tv.font = [NSFont monospacedSystemFontOfSize:13 weight:NSFontWeightRegular]; sv.documentView = tv; sv.hasVerticalScroller = YES; w.contentView = sv;
+		if (!strcmp(what, "invert")) {                    // a filter that asks whether the display is inverted. WindowServer died of it on 26C62 (metal/runtime/nullcall.mm)
+			CAGradientLayer *g = [CAGradientLayer layer];
+			g.frame = CGRectMake(100, 100, 300, 300); g.colors = @[(id)NSColor.redColor.CGColor, (id)NSColor.blueColor.CGColor];
+			g.filters = @[[NSClassFromString(@"CAFilter") filterWithType:@"colorInvertDisplayAware"]];
+			w.contentView = [NSView new]; w.contentView.wantsLayer = YES; [w.contentView.layer addSublayer:g];
+		}
 		[w makeKeyAndOrderFront:nil]; [NSApp activateIgnoringOtherApps:YES];
 		id awake = [NSProcessInfo.processInfo beginActivityWithOptions:NSActivityUserInitiated | NSActivityLatencyCritical reason:@"a measurement"]; (void)awake;
 		const NSPoint o = w.frame.origin;

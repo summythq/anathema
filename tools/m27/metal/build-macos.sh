@@ -48,7 +48,7 @@ for s in spvbuilder translate passes cfg insts intrinsics air_intrinsics simd gr
 	objs+=("$OUT/obj/$s.o")
 	[ "$(jobs -r | wc -l)" -ge "${JOBS:-8}" ] && wait -n
 done
-for s in calltimes twin vk object device buffer pipeline queue sync reflection formats texture render; do
+for s in calltimes nullcall twin vk object device buffer pipeline queue sync reflection formats texture render; do
 	clang++ -x objective-c++ -fobjc-arc $CXXF -c "$here/runtime/$s.mm" -o "$OUT/obj/$s.o" &
 	objs+=("$OUT/obj/$s.o")
 	[ "$(jobs -r | wc -l)" -ge "${JOBS:-8}" ] && wait -n
