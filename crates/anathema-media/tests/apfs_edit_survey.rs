@@ -70,13 +70,18 @@ fn survey_of_a_used_volume() {
         }
     }
     let total = all.len();
+    let mut seen = std::collections::BTreeSet::new();
     for (n, (path, _, kind)) in all.iter().enumerate().skip(1).rev() {
         let t = top(path);
         // the last part of an error, without the names in it, is the reason
-        let reason = |e: anyhow::Error| {
+        let mut reason = |e: anyhow::Error| {
             let s = format!("{:#}", e);
             let s = s.rsplit(": ").next().unwrap_or("").to_string();
-            s.split(|c: char| c.is_ascii_digit()).collect::<Vec<_>>().join("#")
+            let masked = s.split(|c: char| c.is_ascii_digit()).collect::<Vec<_>>().join("#");
+            if seen.insert((masked.clone(), t.clone())) {
+                eprintln!("example in {t}: {s}");
+            }
+            masked
         };
         if *kind == 8 {
             if let Err(e) = ed.put_from(path, 0, &mut std::io::empty(), Attrs::default()) {
@@ -98,4 +103,67 @@ fn survey_of_a_used_volume() {
         by.truncate(6);
         eprintln!("{n:>8}  {what}   {}", by.iter().map(|(n, t)| format!("{t} {n}")).collect::<Vec<_>>().join(", "));
     }
+}
+
+/// An update-shaped transaction on a COPY of a used volume, which is changed: thousands of system files moved aside
+/// and written again, others replaced in place (compressed and hard-linked ones among them), some removed. Check the
+/// result with `fsck_apfs`. `APFS_UPDATE_IMAGE=COPY APFS_OBS_VOLUME=NAME`.
+#[test]
+#[ignore = "changes a copy of a used volume (APFS_UPDATE_IMAGE, APFS_OBS_VOLUME)"]
+fn update_a_copy_of_a_used_volume() {
+    let (Ok(img), Ok(vol)) = (std::env::var("APFS_UPDATE_IMAGE"), std::env::var("APFS_OBS_VOLUME")) else { return };
+    let mut ed = Editor::open(&img, false).unwrap();
+    ed.select_read(&vol).unwrap();
+    // every file under these, except clones
+    let mut files = vec![];
+    let mut stack: Vec<String> = ["/usr", "/System/Library/CoreServices", "/System/Applications", "/Library/Apple"].map(String::from).to_vec();
+    while let Some(dir) = stack.pop() {
+        for (name, id, kind) in ed.ls(&dir).unwrap() {
+            let p = format!("{dir}/{name}");
+            match kind {
+                'd' => stack.push(p),
+                '-' => {
+                    let ino = ed.inode(id).unwrap();
+                    if ino.flags() & 0x410 == 0 {
+                        files.push((p, id, ino.bsd() & 0x20 != 0, ino.nlink() > 1));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let moved: Vec<_> = files.iter().step_by(7).take(2500).collect();
+    let replaced: Vec<_> = files.iter().skip(3).step_by(7).take(2500).collect();
+    let removed: Vec<_> = files.iter().skip(5).step_by(7).filter(|f| !f.3).take(500).collect();
+    let count = |v: &[&(String, u64, bool, bool)]| (v.len(), v.iter().filter(|f| f.2).count(), v.iter().filter(|f| f.3).count());
+    eprintln!("(files, compressed, hard linked): moved {:?}, replaced {:?}, removed {:?}", count(&moved), count(&replaced), count(&removed));
+    let data = |i: usize| vec![(i % 251) as u8 + 1; 1 + (i * 7919) % 200_000];
+    let (r, mut ed) = anathema_media::apfs_edit::transaction(&img, &vol, false, Default::default(), &mut |ed| {
+        for d in ["/private/var/db/anathema", "/private/var/db/anathema/previous"] {
+            if ed.ls(d).is_err() {
+                ed.mkdir(d, Attrs::default())?;
+            }
+        }
+        for (i, f) in moved.iter().enumerate() {
+            ed.rename(&f.0, &format!("/private/var/db/anathema/previous/{i}"))?;
+            ed.put_file(&f.0, &data(i), Attrs { mode: Some(0o755), ..Default::default() })?;
+        }
+        for (i, f) in replaced.iter().enumerate() {
+            ed.put_file(&f.0, &data(i), Attrs::default())?;
+        }
+        for f in &removed {
+            ed.rm(&f.0)?;
+        }
+        ed.symlink("/private/var/db/anathema/current", "previous", Attrs::default())?;
+        ed.rename("/usr/share", "/private/var/db/anathema/previous/share")
+    })
+    .unwrap();
+    eprintln!("{r:?}");
+    ed.verify_spaceman().ok();
+    let mut ed = Editor::open(&img, false).unwrap();
+    assert!(ed.container_refusal().is_none());
+    ed.verify_spaceman().unwrap();
+    ed.select_read(&vol).unwrap();
+    let (have, sum) = ed.alloc_balance().unwrap();
+    assert_eq!(have, sum, "apfs_fs_alloc_count");
 }
