@@ -398,6 +398,43 @@ case ${M27_WIFI:-} in
   *) die "M27_WIFI must be native or intel, not '$M27_WIFI'" ;;
 esac
 
+# M27_WIFI_3P=1 (experimental, needs M27_NET=1; third-party GPLv2 driver, never in the default assets):
+# AirPort_RTW89, a port of Linux's rtw89 driver for Realtek PCIe Wi-Fi cards (RTL8851B/8852A/8852B/8852BTE/8852C/
+# 8922A/8922D, including the RTL8852BE-VT 10ec:b520 of this PC). Only the core kext is built: it presents a plain
+# Ethernet interface (no IO80211Family UI), so join a network from the boot-args rtw89_ssid=NAME and optional
+# rtw89_psk=PASSPHRASE (RTW89_SSID / RTW89_PSK are passed through here; they are plain text on the stick and readable
+# with sysctl kern.bootargs). Realtek's firmware is fetched at the pinned linux-firmware commit and embedded, with
+# its licence next to the stick. The driver and its source patches live in kext/thirdparty-wifi (see NOTICE.md).
+RTW89_ARGS=
+if [ "${M27_WIFI_3P:-0}" = 1 ]; then
+  [ "${M27_NET:-0}" = 1 ] || die "M27_WIFI_3P needs M27_NET=1 (AirPort_RTW89 sits on IONetworkingFamily)"
+  if [ -z "${RTW89_FW_DIR:-}" ]; then
+    log "Realtek rtw89 Wi-Fi firmware (linux-firmware, pinned)"
+    python3 -I "$M27T/drivers/wifi/fetch_firmware_rtw89.py" "$WORK/fw/rtw89" >&2 || die "Realtek firmware download failed (or set RTW89_FW_DIR=path)"
+    RTW89_FW_DIR=$WORK/fw/rtw89
+  fi
+  [ -f "$RTW89_FW_DIR/LICENCE.rtlwifi_firmware.txt" ] || die "RTW89_FW_DIR=$RTW89_FW_DIR lacks LICENCE.rtlwifi_firmware.txt (run drivers/wifi/fetch_firmware_rtw89.py)"
+  export RTW89_FW_DIR
+  log "AirPort_RTW89 (third-party GPLv2, core Ethernet-fallback kext)"
+  bash "$M27T/kext/thirdparty-wifi/build.sh" "$S/wifi3p" >"$S/wifi3p_build.log" 2>&1 ||
+    { tail -20 "$S/wifi3p_build.log" >&2; die "AirPort_RTW89 build failed (log: $S/wifi3p_build.log)"; }
+  cp -R "$S/wifi3p/AirPort_RTW89.kext" "$S/ext_ana/"
+  cp "$S/wifi3p/LICENCE.rtlwifi_firmware.txt" "$S/LICENCE.rtlwifi_firmware.txt"
+  cp "$S/wifi3p/NOTICE.rtw89.md" "$S/NOTICE.rtw89.md"
+  NET_ROOTS="$NET_ROOTS com.rtw89.driver"
+  if [ -n "${RTW89_SSID:-}" ]; then
+    case "$RTW89_SSID" in *[[:space:]]*) die "RTW89_SSID must not contain whitespace: XNU boot-args cannot carry it (join with rtw89ctl after boot instead)";; esac
+    RTW89_ARGS=" rtw89_ssid=$RTW89_SSID"
+    if [ -n "${RTW89_PSK:-}" ]; then
+      case "$RTW89_PSK" in *[[:space:]]*) die "RTW89_PSK must not contain whitespace: XNU boot-args cannot carry it (join with rtw89ctl after boot instead)";; esac
+      RTW89_ARGS="$RTW89_ARGS rtw89_psk=$RTW89_PSK"
+      log "warning: rtw89_psk puts the Wi-Fi password in plain text on the stick (readable through sysctl kern.bootargs)"
+    fi
+  elif [ -n "${RTW89_PSK:-}" ]; then
+    die "RTW89_PSK needs RTW89_SSID for the rtw89_ssid= boot-arg"
+  fi
+fi
+
 # A laptop's own keyboard and touchpad, in by default where kexts are built from source (M27_INPUT=0 leaves them out):
 # PS/2 (kext/AnathemaPS2) and HID over I2C (kext/AnathemaI2CHID), with the AMD GPIO controller a touchpad's interrupt
 # comes through on AMD laptops (kext/AnathemaAMDGPIO). They look for their devices in ACPI and touch nothing without them.
@@ -482,7 +519,7 @@ cp "$M27T/debian/xmark-273.bin" "$S/xmark.bin"
 # since whoever boots one wants them; M27_CRASH_DETAIL=0 leaves only the two-line summary. Nothing leaves the machine.
 CRASH_ARGS=" m27aot_crash_detail=1"; [ "${M27_CRASH_DETAIL:-1}" = 0 ] && CRASH_ARGS=""
 CPU_ARGS=" cpus=1"; [ "${M27_CPUS:-1}" = 0 ] && CPU_ARGS=""
-printf '%s' "-v keepsyms=1 debug=0x14e npci=0x3000 dart=0${CPU_ARGS} kt_fixed_zones=200 kt_var_heaps=6 rd=uuid boot-uuid=${BOOT_UUID} ipc_control_port_options=0 serial=3 anxlog=1 dk=0x8001${CRASH_ARGS}${LAPTOP_ARGS}${LIST_ARGS}" >"$S/xargs.txt"
+printf '%s' "-v keepsyms=1 debug=0x14e npci=0x3000 dart=0${CPU_ARGS} kt_fixed_zones=200 kt_var_heaps=6 rd=uuid boot-uuid=${BOOT_UUID} ipc_control_port_options=0 serial=3 anxlog=1 dk=0x8001${CRASH_ARGS}${LAPTOP_ARGS}${RTW89_ARGS}${LIST_ARGS}" >"$S/xargs.txt"
 printf '1' >"$S/xpatch-amd"
 
 # ---- 9. the stick image: 200 MiB FAT32 superfloppy, written with mkfs.vfat + mtools (no mount, no root)

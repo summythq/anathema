@@ -176,6 +176,23 @@ MediaTek's firmware (`WIFI_MT7961_patch_mcu_1_2_hdr.bin`, `WIFI_RAM_CODE_MT7961_
 repository. A build with `M27_WIFI_MT76=1` embeds it in the kext; a built kext or stick that is handed out must carry
 MediaTek's licence (`LICENCE.mediatek`, for use only with MediaTek chipsets).
 
+## AirPort_RTW89 (Realtek rtw89 Wi-Fi, M27_WIFI_3P=1)
+
+`tools/m27/kext/thirdparty-wifi/` holds no driver source: its `build.sh` fetches
+[AirPort_RTW89](https://github.com/FranciumOS-org/Airport_RTW89) at the pinned commit
+`4e0b29276df9304ff9298647aeef5eb1e8b0518e` (v0.8.5) and applies the two patches beside it
+(`hostap-assert.patch`, `AirPortRTW89-autojoin.patch`). AirPort_RTW89 is a port of Linux's rtw89 driver for Realtek
+PCIe Wi-Fi cards under the GNU General Public License, version 2 (GPL-2.0; `LICENSE` in that folder), and the
+patches are under the same licence. Its vendored hostap, Mbed TLS and MacKernelSDK carry their own licences in the
+built kext's `Contents/Resources`. Anathema does not ship this driver: it is built only with `M27_WIFI_3P=1`, and
+never committed. Only the core kext (`com.rtw89.driver`, Ethernet-fallback interface, no IO80211 front or Lilu
+bridge) is built; see `tools/m27/kext/thirdparty-wifi/NOTICE.md`.
+
+Realtek's rtw89 firmware blobs are fetched from linux-firmware commit
+`d947e4e8e314e9254a1242dc1a5d9cede2cce33d` by `tools/m27/drivers/wifi/fetch_firmware_rtw89.py`, checked against
+SHA-256 and embedded at build time; they are not in this repository. Redistribution in unmodified binary form is
+allowed under Realtek's `LICENCE.rtlwifi_firmware.txt`, which is copied into the kext bundle and next to the stick.
+
 ## OpenBSD crypto and net80211 (Wi-Fi drivers)
 
 From OpenBSD src (revision fd468ffb9b9db155b7099c592c3b9cdec4838a11), each file with its own header kept:

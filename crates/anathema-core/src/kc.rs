@@ -69,7 +69,7 @@ const OVERRIDES: [&str; 5] = [
 ];
 /// Prebuilt kexts the assets may carry. Each one found is linked into the collection with its bundle id as a root; a stick
 /// for hardware that needs none of them just leaves them out. (asset folder, bundle id)
-pub const OPTIONAL_KEXTS: [(&str, &str); 14] = [
+pub const OPTIONAL_KEXTS: [(&str, &str); 15] = [
     ("AnathemaDriveGuard.kext", DRIVE_GUARD),
     ("AnathemaUSBMap.kext", "net.summyt.anathema.usbmap"),
     ("AnathemaGbE.kext", "net.summyt.anathema.gbe"),
@@ -87,10 +87,13 @@ pub const OPTIONAL_KEXTS: [(&str, &str); 14] = [
     // Wi-Fi, one of the two (both match the same cards): a real Wi-Fi interface, or a plain Ethernet one to try a card
     ("AnxWiFi80211.kext", IO80211_DRIVER),
     ("AnathemaWiFi.kext", "net.summyt.anathema.wifi"),
+    // third-party GPLv2 Realtek rtw89 driver (M27_WIFI_3P=1, never shipped in the default assets): the core
+    // Ethernet-fallback kext only, with boot-arg auto-join; see tools/m27/kext/thirdparty-wifi/NOTICE.md
+    ("AirPort_RTW89.kext", "com.rtw89.driver"),
 ];
 /// Our network drivers: any one of them in the assets adds Apple's networking stack. GbE and EM match the same Intel
 /// cards, so a bundle carries one of the two.
-const NET_DRIVERS: [&str; 7] = ["net.summyt.anathema.gbe", "net.summyt.anathema.em", "net.summyt.anathema.igc", "net.summyt.anathema.re", "net.summyt.anathema.rge", IO80211_DRIVER, "net.summyt.anathema.wifi"];
+const NET_DRIVERS: [&str; 8] = ["net.summyt.anathema.gbe", "net.summyt.anathema.em", "net.summyt.anathema.igc", "net.summyt.anathema.re", "net.summyt.anathema.rge", IO80211_DRIVER, "net.summyt.anathema.wifi", "com.rtw89.driver"];
 const IO80211_DRIVER: &str = "net.summyt.anathema.io80211";
 /// Keeps the volumes of a firmware RAID's member drives from being mounted: macOS writes on each half of a mirror by itself.
 const DRIVE_GUARD: &str = "net.summyt.anathema.driveguard";
@@ -246,6 +249,11 @@ fn realtek_notice(assets: &Path) -> Result<()> {
     if kext.join("Contents/Info.plist").is_file() {
         let t = fs::read_to_string(kext.join("Contents/Resources/rge-license")).unwrap_or_default();
         ensure!(t.contains("Realtek Semiconductor"), "{} lacks Contents/Resources/rge-license, Realtek's notice for the microcode in it: build it with tools/m27/kext/AnathemaRGE/build.sh", kext.display());
+    }
+    let rtw = assets.join("AirPort_RTW89.kext");
+    if rtw.join("Contents/Info.plist").is_file() {
+        let t = fs::read_to_string(rtw.join("Contents/Resources/LICENCE.rtlwifi_firmware.txt")).unwrap_or_default();
+        ensure!(t.contains("Realtek Semiconductor"), "{} lacks Contents/Resources/LICENCE.rtlwifi_firmware.txt, Realtek's licence for the firmware in it: build it with tools/m27/kext/thirdparty-wifi/build.sh", rtw.display());
     }
     Ok(())
 }

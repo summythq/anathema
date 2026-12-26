@@ -56,7 +56,8 @@ From general market knowledge, not measured on Anathema users.
 | 8265 / 7260 / 7265 | older laptops and cards | 24fd, 08b1, 095a | 8000 / 7000 |
 
 Realtek (RTL8822CE, 8852BE) and MediaTek (MT7921/MT7922) are common in laptops and recent AMD boards. Each is a
-separate driver. Not in scope yet.
+separate driver. Anathema's own MediaTek backend is described above; Realtek rtw89 parts are handled by an opt-in
+third-party driver, see section 9.
 
 ## 4. Path
 
@@ -137,3 +138,34 @@ dongle does not avoid the transport work.
 ## 8. Hardware to test on
 
 An **Intel AX200 PCIe card** (8086:2723) in the OptiPlex 9020 (it has no Wi-Fi of its own).
+
+## 9. Realtek rtw89 (RTL8852BE-VT and other 10ec cards, M27_WIFI_3P=1)
+
+The PC this was set up for has a **Realtek RTL8852BE-VT** (`10ec:b520`, subsystem `103c:88e9`, HP; Linux's
+`rtw89_8852bte`). Anathema's own drivers do not cover Realtek Wi-Fi, so support comes from the opt-in GPLv2
+third-party kext `AirPort_RTW89` (`tools/m27/kext/thirdparty-wifi/`, pinned upstream commit
+`4e0b29276df9304ff9298647aeef5eb1e8b0518e`; see `NOTICE.md` there). It is never included in default builds or
+assets.
+
+- Only the core kext (`AirPort_RTW89.kext`, `com.rtw89.driver`) is built, with the Ethernet fallback front end.
+  Upstream's IO80211 front plugin, Lilu bridge and BroadTek are not built: they require OpenCore, Lilu and the old
+  `IO80211FamilyLegacy` stack. The core kext registers an Ethernet interface rather than a Wi-Fi one, so System
+  Settings and the menu bar cannot scan/join through it.
+- The core kext matches `10ec:b851/8852/a85a/b852/b85b/b520/c852/8922/892b/892d/882d/895d` and embeds Realtek's
+  firmware for all of them. `tools/m27/drivers/wifi/fetch_firmware_rtw89.py` fetches the pinned linux-firmware
+  commit (`d947e4e8e314e9254a1242dc1a5d9cede2cce33d`) with SHA-256 checks; Realtek's
+  `LICENCE.rtlwifi_firmware.txt` is copied beside the stick and into the kext bundle.
+- Join from boot-args `rtw89_ssid=NAME` and optional `rtw89_psk=PASSPHRASE` (`AirPortRTW89-autojoin.patch`): a
+  kernel thread waits for probe, scans for the SSID, joins with WPA2/WPA3-PSK (or open with no password), and stops
+  after connecting or five attempts; the driver's rejoin takes over afterwards. `RTW89_SSID` / `RTW89_PSK` in the
+  stick environment are passed into `xargs.txt`. Both are plain text on the stick and readable by every local user
+  (`sysctl kern.bootargs`); whitespace is not supported in either value. Upstream's `rtw89ctl` can control the core
+  kext from macOS after boot but needs a macOS SDK and is not built by the Linux pipeline.
+- Build a stick with `M27_NET=1 M27_WIFI_3P=1` (and `M27_KEXT_LINUX=1` on Linux), optionally
+  `RTW89_SSID=... RTW89_PSK=...`. Kext builds on Linux use `clang` with the upstream tree's MacKernelSDK headers and
+  `anathema-kextld`; no Apple SDK is needed for this driver. An existing firmware directory can be reused with
+  `RTW89_FW_DIR=path`, and a pristine upstream checkout with `RTW89_SRC=path`.
+
+Not tested on real silicon: QEMU has no RTL8852BE model, so the kext has only been compiled and linked into a 27.3
+collection (and booted without its PCI device present). Wi-Fi UI, scan/join and data traffic on `10ec:b520` remain
+unverified here.
