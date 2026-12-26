@@ -36,6 +36,8 @@ without the plugin:
   pipe (no restart).
 - `anametal=1`: only processes that opt in (`ANATHEMA_METAL=1` in their environment, or their name in that plist's
   array `Processes`), on any Vulkan device, lavapipe included. The desktop's own processes never get it.
+  While WindowServer composites with Metal, Activity Monitor gets it unasked: CoreAnimation has it draw its large list
+  into a surface of its own then, and without a device that stays empty.
 - `anametal=2`: every process, on any Vulkan device, except those named under `Never` or started with `ANATHEMA_METAL=0`.
 - WindowServer, in every mode: only when the GPU display path is on (AnathemaGA has display pipes and CoreDisplay's
   `useIOP`/`useIOP_onIG` are not set to NO). Otherwise it gets no Metal device of ours and composites in software.

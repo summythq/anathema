@@ -8,7 +8,8 @@
 //     composites in software as before.
 //   anametal=1 (normal builds, the "UI gate"): only processes that opt in: ANATHEMA_METAL=1 in their environment, or
 //     their name in /Library/Preferences/net.summyt.anathema.metal.plist (array "Processes"); the desktop's own
-//     processes (kNever) never get it, whatever they say.
+//     processes (kNever) never get it, whatever they say. While WindowServer composites with Metal, kWithDisplay gets it
+//     unasked (ANATHEMA_METAL=0 turns that off).
 //   anametal=2 (the lite profile only, owner decision 2026-12-16): every process, WindowServer and UI apps included,
 //     except those named in the same plist's array "Never" or started with ANATHEMA_METAL=0 (to bisect crashes
 //     without a new stick).
@@ -47,6 +48,11 @@ static const char *const kNever[] = {"loginwindow", "SecurityAgent", "Dock", "Sy
 	"ControlCenter", "NotificationCenter", "Finder", "WallpaperAgent", "coreautha", "universalaccessd",
 	"UserNotificationCenter", "CoreServicesUIAgent", "Spotlight", "TextInputMenuAgent", "screencaptureui",
 	"AXVisualSupportAgent", "talagentd", "chronod", "WindowManager", NULL};
+
+// Apps that need the device as soon as WindowServer composites with Metal. CoreAnimation then has them draw a large list
+// into a surface of their own; without a device that surface stays empty, and so does the list (Activity Monitor's in a
+// wide window, macOS 26C62). With a WindowServer that composites in software they do not do that.
+static const char *const kWithDisplay[] = {"Activity Monitor", NULL};
 
 // the value of the boot-arg anametal: -1 when absent (the default mode)
 static int bootMode(void)
@@ -270,6 +276,12 @@ static BOOL optedIn(const char **why)
 		*why = "listed in net.summyt.anathema.metal.plist";
 		return YES;
 	}
+	const char *path;
+	for (int i = 0; kWithDisplay[i] && !(e && !strcmp(e, "0")); i++)
+		if (!strcmp(me, kWithDisplay[i]) && gpuDisplayPath(&path)) {
+			*why = "draws its lists itself while WindowServer composites with Metal";
+			return YES;
+		}
 	*why = "not opted in";
 	return NO;
 }

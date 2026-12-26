@@ -79,6 +79,8 @@ if [ -z "$STOP" ]; then
 	fi
 	step 30 scroll as "$T/deskmove" scroll 10; r=$?; res $r "a scrolling text: $(said deskmove | sed 's/^deskmove scroll: //')"
 	step 60 window as env ANATHEMA_METAL=1 ANATHEMA_METAL_VK="$GPU" "$T/mtlwin" --seconds 10 --size 1280x800; r=$?; res $r "the Metal window: $(said "fps\|frames")"
+	# macOS has this app draw its large list itself; without a Metal device the list is blank (gate.m, kWithDisplay). A program of that name must get one unasked
+	cp "$T/mtlwin" "$T/Activity Monitor"; step 30 "Activity Monitor's device" as "$T/Activity Monitor" --seconds 3 --size 320x200; r=$?; res $r "Activity Monitor gets the card for its list: $(said "^window")"
 	# only to compare (docs/DESKTOP-TU116.md, "The window at 15.6 frames a second"): is it the size, or the pace at which macOS takes frames?
 	step 20 "small window" as env ANATHEMA_METAL=1 ANATHEMA_METAL_VK="$GPU" "$T/mtlwin" --seconds 5 --size 160x100; tell "--    the same, 160x100: $(said "^window")"
 	step 20 "window without sync" as env MTLWIN_NOSYNC=1 ANATHEMA_METAL=1 ANATHEMA_METAL_VK="$GPU" "$T/mtlwin" --seconds 5 --size 1280x800; tell "--    the same, not waiting for the display: $(said "^window")"
@@ -100,4 +102,4 @@ save "== the framebuffer"; ioreg -r -c NVCleanFB -d 1 | grep "NVClean" | cut -c1
 save "== the driver's messages"; dmesg | grep -a "nvclean\|NVRM\|Xid\|anathema-\(ga\|dp\)" | tail -n 150 | cut -c1-300 >> "$R"
 echo; [ -z "$STOP" ] || tell "STOPPED: $STOP"
 [ $no = 0 ] && [ -z "$STOP" ] && r=0 || r=1; tell "RESULT $([ $r = 0 ] && echo PASS || echo "FAIL ($no wrong)")"; echo "All of it is in $R"
-for f in out m sample said lsof s.png deskmove mtlwin shorts pipectl; do [ ! -e "${T:?}/${f:?}" ] || unlink "${T:?}/${f:?}"; done; rmdir "${T:?}"; sync; exit $r
+for f in out m sample said lsof s.png "Activity Monitor" deskmove mtlwin shorts pipectl; do [ ! -e "${T:?}/${f:?}" ] || unlink "${T:?}/${f:?}"; done; rmdir "${T:?}"; sync; exit $r

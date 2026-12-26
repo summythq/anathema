@@ -18,7 +18,7 @@ processor, and NVK's side up to compiled shaders with a faked GTX 1650. Below: h
 
 **Two things keep the desktop on the processor:** no display belongs to the service, and the gate in the bundle (`tools/m27/metal/runtime/gate.m`) never gives a device to WindowServer or the other desktop
 processes without AnathemaGA's display pipes. Any other program gets one only with `ANATHEMA_METAL=1` in its environment, or when its name is in the array `Processes` of
-`/Library/Preferences/net.summyt.anathema.metal.plist`.
+`/Library/Preferences/net.summyt.anathema.metal.plist`. While the card draws the desktop, Activity Monitor gets one unasked: without it its list is blank in a wide window.
 
 The service checks at its start that the kernel's `IOService` and `IOAccelerator` have the sizes it was compiled with, and refuses to start otherwise.
 
