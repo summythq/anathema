@@ -4,6 +4,11 @@ The one place for Anathema's live status. Keep the status table here so that the
 
 Anyone, human or agent, may commit changes to this file directly to `main`, with no branch or pull request. Keep it honest: only mark something as working once you have booted it and seen it.
 
+## MediaTek Bluetooth (branch bluetooth-mediatek)
+
+- ASUS Vivobook M513UA (Ryzen 5 5500U, MediaTek MT7921, USB 13d3:3563), installed 27.3 (26C62): with MtkWirelessBT.kext, six byte patches on a copy of bluetoothd, `/etc/bluetool/SkipBluetoothFirmwareBoot` and the btstub disabled, the controller is on, scans and connects AirPods. Done by hand there; `anathema-bt` does the same at boot and has only run against that bluetoothd with stand-in tools on Linux.
+- Open: the Bluetooth pane of System Settings crashes (SIGSEGV at 0x8 in swift_retain). Audio over Bluetooth not tested. The kext is not in anathema-drivers yet.
+
 ## Where it stands
 
 Updated 2026-12-23.
