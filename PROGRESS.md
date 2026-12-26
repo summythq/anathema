@@ -6,7 +6,7 @@ Anyone, human or agent, may commit changes to this file directly to `main`, with
 
 ## Where it stands
 
-Updated 2026-12-23.
+Updated 2026-12-26.
 
 Target: macOS 27.3, the final release (26C62). One row per PC. ✅ works · 🟡 partly or slow · ❌ not working yet · untested
 
@@ -16,7 +16,7 @@ Target: macOS 27.3, the final release (26C62). One row per PC. ✅ works · 🟡
 | Dell OptiPlex 9020 (Haswell) | ✅ | ✅ | ✅ | ✅ | ✅ | untested | ❌ software rendering | ✅ 4 cores, one install |
 | HP ProDesk 400 G5 (Coffee Lake) | ✅ | untested | untested | ✅ | ✅ | untested | 🟡 | ✅ |
 | Ryzen 5 5500 + GTX 1650 (A520MHP) | ✅ | ✅ | ✅ | ✅ | untested | untested | 🟡 whole desktop in test starts | ✅ 12 threads |
-| HP 14" laptop (Core 3 100U, Raptor Lake) | 🟡 local build | ✅ | 🟡 software drawing, slow | untested | ➖ no port | untested | 🟡 test apps only | 🟡 `cpus=2` |
+| HP 14" laptop (Core 3 100U, Raptor Lake) | 🟡 local build | ✅ | ✅ | untested | ➖ no port | ❌ | 🟡 whole desktop through Metal, local build | 🟡 `cpus=4` |
 
 These rows are machines with our own measurements. Reports from testers are [further down](#reported-by-testers).
 
@@ -25,7 +25,7 @@ These rows are machines with our own measurements. Reports from testers are [fur
 - **QEMU** combines results from several runs. The [26C62 build](#2026-12-15) reached Finder, Dock and the menu bar clock with four CPUs. The single-CPU `full5` test used the earlier build with [1,008 recompiled programs](tools/m27/r273/pipeline/aot_targets.txt). Individual apps still have [known issues](tools/m27/aot/KNOWN-ISSUES.md), including missing menu-bar status items.
 - **Dell** results come from a native 26C62 install by the graphical installer (test13, 2026-12-20), beside an existing Linux on internal SATA. Its first boot reached the login window and the desktop on all cores, with Finder, the Dock, System Settings and Safari online. The kernel paused for about two minutes early in that boot. A Dell XPS 8700 (i7-4790K) also reached the desktop login from a test10 install, without `cpus=1`.
 - **HP** results cover [Coffee Lake recovery (PR #57)](https://github.com/summythq/anathema/pull/57), including partial Metal on UHD 630. Desktop login and the 27-only build were outside that test.
-- **HP 14" laptop** (Core 3 100U, Raptor Lake, iGPU `8086:a7ad`, 12 GB) boots from a USB SSD beside Ubuntu on the internal NVMe, which is left alone. The keyboard, touchpad, GPU driver and Metal results come from local builds that are not on `main` yet. Metal works in test programs; the desktop is still drawn in software. See [2026-12-22](#2026-12-22). It was booted on 26C62 from 2026-12-20 to 2026-12-22, with local builds that are not all on `main`; the loader's xHCI fix is still draft [#401](https://github.com/summythq/anathema/pull/401). There is no Ethernet port, and USB keyboard and mouse are untested. Laptop keyboard and touchpad support has since come into `main` (`aa7980c3`), tried there on emulated models, not on this laptop.
+- **HP 14" laptop** (Core 3 100U, Raptor Lake, iGPU `8086:a7ad`, 12 GB) boots from a USB SSD beside Ubuntu on the internal NVMe, which is left alone. The keyboard, touchpad, GPU driver, Wi-Fi and Metal results come from local builds that are not all on `main` yet. The whole desktop is drawn by the GPU through Metal, at about 30 frames a second. There is no hardware video decoding, and WebGL and 3D apps are untested. The driver is a draft, off by default: [anathema-drivers#14](https://github.com/summythq/anathema-drivers/pull/14) and [#616](https://github.com/summythq/anathema/pull/616); that rebased version has not been booted here yet. See [2026-12-25](#2026-12-25). It has been booted on 26C62 since 2026-12-20; the loader's xHCI fix is still draft [#401](https://github.com/summythq/anathema/pull/401). There is no Ethernet port, and USB keyboard and mouse are untested. Laptop keyboard and touchpad support has since come into `main` (`aa7980c3`), tried there on emulated models, not on this laptop.
 - **Ryzen 5 5500 + GTX 1650** reached the desktop on a locally repaired 26C5056a image installed on a 75 GB SATA partition. The USB loader used the console fallback from `4d5fa89` and first booted with `cpus=1`. Later boots reached the desktop with 2, 4 and all 12 threads, one boot each. See the [native test](#2026-12-17) for details. Login window and password work, and in test starts the GTX 1650 draws the whole desktop.
 - **Ryzen B550** reached WindowServer for about 90 seconds on an earlier image. A separate beta1 USB boot stopped on a UEFI console write before kernel handoff. See [hardware reports](docs/hardware.md).
 
@@ -74,6 +74,12 @@ These were in the status table before. They have been tried in QEMU and on the m
 ## Log
 
 Newest first. One line per milestone, finding or fix, with the date. Link commits or pull requests where you can.
+
+### 2026-12-25
+
+- HP 14" laptop (Raptor Lake, iGPU `8086:a7ad`): the whole desktop now runs through Metal on the Intel GPU: WindowServer, over AnathemaMetal, Mesa's Intel Vulkan driver and our kernel driver AnathemaXe, with direct page flips. About 30 frames a second in use, 55 at best. It was slow (about 3 a second) because the driver never set up the GPU's cache tables (MOCS), so memory went uncached; with Linux xe's values a job takes 2 to 6 ms instead of about 160. Local build; the rebased version is in the drafts [anathema-drivers#14](https://github.com/summythq/anathema-drivers/pull/14) and [#616](https://github.com/summythq/anathema/pull/616), not booted yet. No video decoding; WebGL and 3D apps untested.
+- HP 14" laptop: Wi-Fi (Realtek RTL8852BE, `10ec:b852`) joins a WPA2 network from System Settings and rejoins it by itself after a restart. The first join took several tries, about 12 s. Longest logged connection so far about 90 s, 2.4 GHz only. Based on agent/wifi-rtw89, local build, not pushed.
+- HP 14" laptop: four cores run (`cpus=4`, one thread per core). Some starts froze at `cpu 1`; the kernel edits of [#534](https://github.com/summythq/anathema/pull/534) are in since, and both starts logged with them were good, too few to call it fixed. No sound: the audio device has PCI class 0401 and AnathemaHDA only takes 0403. A fix is built, not booted yet.
 
 ### 2026-12-24
 
