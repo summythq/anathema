@@ -20,6 +20,9 @@ processor, and NVK's side up to compiled shaders with a faked GTX 1650. Below: h
 processes without AnathemaGA's display pipes. Any other program gets one only with `ANATHEMA_METAL=1` in its environment, or when its name is in the array `Processes` of
 `/Library/Preferences/net.summyt.anathema.metal.plist`. While the card draws the desktop, Activity Monitor gets one unasked: without it its list is blank in a wide window.
 
+On 26C62 QuartzCore calls a function that is not there when a layer uses the filter `colorInvertDisplayAware` (Digital Color Meter does). In WindowServer
+`runtime/nullcall.mm` answers such a call with 0 and logs it once; without that the whole session ends. Every other crash is reported as before.
+
 The service checks at its start that the kernel's `IOService` and `IOAccelerator` have the sizes it was compiled with, and refuses to start otherwise.
 
 ## Building it
