@@ -19,6 +19,7 @@ card_of() { case "$1" in
 	591498963a495da8cced87dc1304d954f084492909ebe607006679a54e73dcbc) echo 6e5950aee485b3f47bbd58d04fb7757f20689f3e1499bb8a57c2440707c00c94;;     # 26C5056a
 	5a2afcf80305dfb0b525aed2cbb0ff4b4e047ca65adf8ba4821dadd25e111db6) echo 9a2b32f0935c98cfd106bd7c55cc4a6271ddadc2f9552a9bd86a5113084fd4b5;;     # 26C62, main of 24 December (6ee4424a)
 	42994079bace46db78d41a7f5017af7f3ad032fe4b632816597aeeb6982d27a2) echo 80ae0348daa452c1ecd37e123cc46f43f86f6ab2b6abdde51d7682dda58a08da;;     # 26C62, public installer 0.1.2: computed, not seen on such a disk
+	19256b544a43a57cfdc84dfefad935fa4dba23f442fca5bf83ae788133f2570c) echo 064d0c9c583686c173e974536cbc0f183acdc1e79bdf40d46f7c35f17a48f037;;     # 26C62, 0.1.3 test images
 	*) cat "$K/old/card.sum" 2>/dev/null;; esac; }
 [ "$(id -u)" = 0 ] || { echo "This needs sudo:  sudo sh $0"; exit 1; }
 sum() { shasum -a 256 "$1" 2>/dev/null | cut -c1-64; }
