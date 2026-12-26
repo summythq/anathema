@@ -198,13 +198,17 @@ static BOOL vulkanHardware(const char **why)
 // finds the CPU device already holds pipes and would stay black: it exits once, right after the kernel turned them
 // off (never when they already were, so it cannot loop), and launchd starts a WindowServer that finds no pipes and no
 // plugin and composites in software exactly as with anametal=0.
+static void turnOffOnGen9(const char *found);
+
 static void turnOffOnCPU(const char *found)
 {
 	if (getuid() != 0 && getuid() != 88)
 		return;
 	io_service_t s = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AnathemaVirtGPU"));
-	if (!s)
+	if (!s) {
+		turnOffOnGen9(found);
 		return;
+	}
 	io_connect_t c = 0;
 	uint64_t now = 0;
 	kern_return_t kr = IOServiceOpen(s, mach_task_self(), 0, &c);
@@ -217,6 +221,27 @@ static void turnOffOnCPU(const char *found)
 	os_log(gateLog(), "%{public}s: Metal and display pipes turned off for this boot (%{public}s: 0x%x, now %llu)", found,
 	       getprogname(), kr, now);
 	if (kr == KERN_SUCCESS && now == 1 && !strcmp(getprogname(), "WindowServer")) {
+		os_log(gateLog(), "WindowServer restarts without display pipes (it opened them before the Metal device)");
+		_exit(75); // EX_TEMPFAIL; launchd keeps WindowServer alive
+	}
+}
+
+// The same on an Intel chip that AnathemaGen9 offers to the desktop: a client of this type tells the driver that there is no
+// Vulkan device for it. It takes the chip away from the desktop and answers kIOReturnOffline to the one who told it first;
+// any other answer (no such driver, not offered, told before) changes nothing here, so WindowServer can't restart in a loop.
+#define kGen9NoVulkan 0x6e6f566bu // 'noVk'
+static void turnOffOnGen9(const char *found)
+{
+	io_service_t s = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AnathemaGen9"));
+	if (!s)
+		return;
+	io_connect_t c = 0;
+	kern_return_t kr = IOServiceOpen(s, mach_task_self(), kGen9NoVulkan, &c);
+	IOObjectRelease(s);
+	if (kr == KERN_SUCCESS)
+		IOServiceClose(c);
+	os_log(gateLog(), "%{public}s: AnathemaGen9 told that the desktop has no Vulkan device (%{public}s: 0x%x)", found, getprogname(), kr);
+	if (kr == kIOReturnOffline && !strcmp(getprogname(), "WindowServer")) {
 		os_log(gateLog(), "WindowServer restarts without display pipes (it opened them before the Metal device)");
 		_exit(75); // EX_TEMPFAIL; launchd keeps WindowServer alive
 	}
