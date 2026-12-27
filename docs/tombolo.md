@@ -35,6 +35,7 @@ Four things that matter for more than one app:
 
 - **Programs that arrive later.** Vicinae downloads a Node for Apple silicon when it runs, and starting it fails with "Bad CPU type in executable". Translating an app once, when it is installed, doesn't cover what it downloads itself.
 - **Code made while running.** FeedFlow (Java) and Stability Matrix (.NET) can't start without it, and VSCodium, FreeTube and VibeTunnel's server (V8) only with `--jitless`. Tried on an M1 with the original programs and JIT memory refused, as m27aot refuses it. `--jitless` was tried with VSCodium's engine; the other two use the same one.
+- **Pages of 16 KB (December 26).** Node 26, translated whole and run on an M1 under Rosetta with `--jitless`, stops at its start: it counts on the 16 KB pages of Apple silicon and gets 4 KB ones. VSCodium, FreeTube and VibeTunnel's server use the same engine, so they will probably stop there too. With 16 KB answers from a test library it gets further, to a jump target that m27aot doesn't follow. Details are in the design under "What stops V8 before that".
 - **Waiting loops can hang.** The translator merges repeated reads of the same place, so a program that waits for another thread with plain reads may wait forever. Shown with a small test program with `main` and #552; not yet seen in an app.
 - **Jump tables that aren't followed** are in 15 of the 30 apps. So far only Writer is known to run into one. #550 removes 23 of 247 such places, so there is at least one more cause.
 
