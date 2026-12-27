@@ -292,7 +292,11 @@ Node 26 was translated whole on the M1 with `main` (922644d8): 111 seconds with 
 1. **Pages of 16 KB.** Programs for Apple silicon are built for 16 KB pages, an Intel system has 4 KB ones. V8 asks for memory with just as much room to spare as 16 KB pages need, gets an address that is only aligned to 4 KB, computes a negative rest and gives up ("Check failed: 0 == munmap(address, size)"). With a small test library that answers 16 KB for the page size and aligns new memory to it, Node gets past this point. Proposal: the runtime does the same for translated apps, in `mmap`, `munmap`, `getpagesize`, `sysconf` and the Mach calls. Java and .NET weren't tried. Apple's own programs run as they are and should stay so.
 2. **A jump whose target was kept on the stack.** In a function at 0x1005930b4 the address from a jump table is stored and only loaded again right before `br x23` (0x10059334c). m27aot doesn't follow that, and doesn't warn about it either. The program ends with "is not a known function start". This is the case for the miss handler.
 
-What comes after those isn't known.
+Update, 27 December 2026: the experiment gets past both. Programs with live translation see 16 KB pages, system libraries keep 4 KB, and the loop takes the jump. Node then runs simple scripts with `--jitless`, with the same output as on the Mac (on the M1 under Rosetta, not yet in macOS on a PC). What stops it now:
+
+- *An exception caught several calls higher up* ends the program a little later. Probably V8 jumps straight to the handler, and the x86 frames in between stay behind. Not proven, and the next thing to solve, since code from V8's JIT will do the same.
+- *Very deep recursion* uses up the 8 MB x86 stack before V8 reaches its own limit.
+- *With its JIT* Node crashes at start. The cause isn't known.
 
 #### Order
 
