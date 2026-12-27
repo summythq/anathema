@@ -23,7 +23,7 @@ What stays as it was:
 - A translated app never has more rights than the original.
 - Translation happens on the person's own PC, of their own copy, and never leaves it.
 
-### Stage 1, for 0.2.0: every program on the disk
+### Stage 1: every program on the disk
 
 **Which part catches which case**
 
@@ -98,13 +98,13 @@ One arm64 instruction becomes about five Intel ones, and about a third of those 
 3. **One copy.** In place keeps the whole original app as well, unchanged pictures and all. Beside keeps only translated programs.
 4. **Clean up.** A translation goes when its original is gone or has changed. One that wasn't used for 90 days goes too, and is made again when needed.
 
-Proposed limit for 0.2.0: the original and its translation together take at most three times the original's programs. The numbers above would just pass with LZFSE (2.4 to 2.6 times) and fail without.
+Proposed limit for the first alpha: the original and its translation together take at most three times the original's programs. The numbers above would just pass with LZFSE (2.4 to 2.6 times) and fail without.
 
 **Done means:** all apps of the table that don't need stage 2 open by a double click on a fresh installation, straight after copying and straight from the disk image. Vicinae's Node is caught and translated. A Homebrew tool runs in Terminal. An app that Gatekeeper refuses leaves nothing in the cache. The size stays under the limit.
 
 ### Stage 2: code made while running
 
-aiyan, December 26, 2026: "it should have live and pre translation." Both belong to the product. 0.2.0 starts with stage 1; stage 2 follows as soon as it runs something real, with no date promised. The design below is a proposal. Its parts in m27aot and AnathemaAMFI wait for destinal's yes.
+aiyan, December 26, 2026: "it should have live and pre translation." Both belong to the product. Tombolo isn't tied to 0.2.0: it ships there only if it is ready, otherwise later. The first alpha has stage 1, once the hang and the size are fixed. Stage 2 follows as soon as it runs something real, with no date promised. The design below is a proposal. Its parts in m27aot and AnathemaAMFI wait for destinal's yes.
 
 **Who needs it.** All programs of the 30 apps were searched for the JIT permission, the system calls for JIT memory and the engines' names. An engine that asks for memory another way would be missed.
 
@@ -217,7 +217,7 @@ The last row has a trap: programs with their own crash reporter (Electron has on
 | 3 | On a Mac, a thread that runs JIT code can't write it. Here it can write the arm64 bytes | the bytes aren't executable, and a change counts only once announced. Weaker than Apple silicon, like an Intel Mac | aiyan, destinal |
 | 4 | Pieces remembered on the disk, if the third answer above is built | the app hands over arm64 bytes only. The daemon translates and keeps them, per app, writable by root only. No app can put x86 code there | aiyan, destinal, before anybody writes it |
 
-Without the fourth nothing survives the end of the app.
+Until these are decided, the strictest version counts: only apps whose original may make code get code memory, and nothing translated while running is kept on the disk.
 
 #### What stops V8 before that
 
@@ -231,7 +231,7 @@ What comes after those isn't known.
 #### Order
 
 1. **Merged reads** (stage 1, below). A waiting loop that never ends is worse in programs with many threads, and every JIT engine is one. destinal has it as the first item after 0.1.3 (hub #2648).
-2. **Size** (stage 1, above). It decides whether 0.2.0 can ship at all. Stage 2 adds nothing to the disk, except for remembered pieces.
+2. **Size** (stage 1, above). The first alpha waits for it. Stage 2 adds nothing to the disk, except for remembered pieces.
 3. **Pages of 16 KB** (above). Small, and without it Node doesn't start, not even with `--jitless`.
 4. **The loop as miss handler,** for code from files. No new permission, and it removes a cause of crashes in stage 1.
 5. **Live code, own test programs, then PCRE2:** small pieces, no signals, no exceptions. KeePassXC, Clementine and Tauon use it.

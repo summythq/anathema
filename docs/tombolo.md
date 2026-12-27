@@ -2,7 +2,7 @@
 
 macOS 27 is made for Apple silicon, and some apps are too. Tombolo translates such an app on the person's own PC, from their own copy, so that it runs on Anathema. The translator is [m27aot](../tools/m27/aot), the same one that translates Apple's programs during installation. The design is in [design/arm64-app-translation.md](design/arm64-app-translation.md).
 
-The target is Rosetta in reverse: a person opens an app and it runs, with no button and no step to know about. Stage 1, for 0.2.0, covers every program on the disk, also one that arrives later. Stage 2, after it, covers code that an app makes while it runs. Both are in the design under [The target](design/arm64-app-translation.md#the-target-rosetta-in-reverse).
+The target is Rosetta in reverse: a person opens an app and it runs, with no button and no step to know about. Stage 1 covers every program on the disk, also one that arrives later. Stage 2, after it, covers code that an app makes while it runs. Both are in the design under [The target](design/arm64-app-translation.md#the-target-rosetta-in-reverse).
 
 Tombolo is not in any release. This page says what has been measured, and nothing else counts as working.
 
