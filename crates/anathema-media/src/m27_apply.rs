@@ -690,6 +690,12 @@ pub const BTSTUB: &[u8] = include_bytes!("../../../tools/m27/r273/pipeline/guest
 
 pub const BTSTUB_PLIST: &str = include_str!("../../../tools/m27/r273/pipeline/guest/com.anathema.btstub.plist");
 
+/// MediaTek Bluetooth: patches this system's bluetoothd at boot when MtkWirelessBT.kext has the controller, and does
+/// nothing without it.
+pub const BT_SH: &str = include_str!("../../../tools/m27/r273/pipeline/guest/anathema-bt");
+
+pub const BT_PLIST: &str = include_str!("../../../tools/m27/r273/pipeline/guest/com.anathema.bt.plist");
+
 /// bluetoothd off, [`BTSTUB`] in its place. In /System, so that the name is there before WindowServer first asks.
 pub fn bluetooth_off(t: &mut Tree) -> Result<()> {
     t.say("== inst.sh: no Bluetooth controller in QEMU");
@@ -751,6 +757,8 @@ pub fn system_fixes(t: &mut Tree, autologin: bool) -> Result<()> {
     // a Windows checkout of this repository may hold both files with CRLF line ends, and /bin/sh would not run that
     t.put("usr/local/sbin/anathema-bootfix", BOOTFIX_SH.replace("\r\n", "\n").as_bytes(), 0o755)?;
     t.put("usr/local/sbin/anathema-datavol", DATAVOL_SH.replace("\r\n", "\n").as_bytes(), 0o755)?;
+    t.put("usr/local/sbin/anathema-bt", BT_SH.replace("\r\n", "\n").as_bytes(), 0o755)?;
+    t.put("Library/LaunchDaemons/com.anathema.bt.plist", BT_PLIST.replace("\r\n", "\n").as_bytes(), 0o644)?;
     t.put("Library/LaunchDaemons/com.anathema.bootfix.plist", BOOTFIX_PLIST.replace("\r\n", "\n").as_bytes(), 0o644)
 }
 
