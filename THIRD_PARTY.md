@@ -103,8 +103,15 @@ mac-ctxt,utils,mac80211}.c`. The GPL-only `mvm/rs.c` was not read or used.
 The rate control, `src/iwl/amrr.c` and `.h`, is OpenBSD's AMRR: `sys/net80211/ieee80211_amrr.c` 1.12 and `.h` 1.4 (ISC,
 Copyright (c) 2006 Damien Bergamini, notice kept; what was changed is in the header).
 
+Reading CCMP frames in the driver, `src/wpa/ccmp_soft.h` (8260 and 8265 with `anxwifi_swgroup=1` only), is ported from OpenBSD's
+`sys/net80211/ieee80211_crypto_ccmp.c` 1.22 (ISC, Copyright (c) 2008 Damien Bergamini, notice kept).
+
 Intel's firmware for these parts (`iwlwifi-9260-th-b0-jf-b0-46.ucode`, `iwlwifi-9000-pu-b0-jf-b0-46.ucode`, and
 `iwlwifi-{Qu-b0,Qu-c0,QuZ-a0}-jf-b0-77.ucode`) is fetched at build time under the same terms as above.
+
+The 8000 family (Wireless-AC 8265 and 8260; `gen1/IwlGen8000.inc`, `src/iwl/rx_legacy.h`, the second half of
+`iwl_gen1.h`; never run on a real card) follows the same `iwm(4)` files and notices. Its firmware
+(`iwlwifi-8265-36.ucode`, `iwlwifi-8000C-36.ucode`) is fetched at build time under the same terms.
 
 ## OpenBSD qwx(4) (Wi-Fi drivers, Qualcomm WCN6855 and QCA6390)
 
