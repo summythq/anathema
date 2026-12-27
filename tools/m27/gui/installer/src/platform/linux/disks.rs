@@ -529,12 +529,20 @@ fn refuse_other_halves(drives: &mut [Disk]) {
     }
 }
 
-/// Every drive, usable or not, each with the reason when it is not.
-pub fn list() -> Vec<Disk> {
-    let boot = rd("/run/anathema/boot-disk");
+/// Every drive of this PC, by the name /sys/block gives it: the ones that are not drives (loop and RAM devices and the
+/// rest of the list in `list`) are left out, and the rest is sorted, for the order of /sys/block itself is not one to
+/// rely on.
+pub fn names() -> Vec<String> {
     let mut names: Vec<String> = fs::read_dir("/sys/block").map(|d| d.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect()).unwrap_or_default();
     names.retain(|n| !["loop", "ram", "zram", "dm-", "sr", "fd", "md", "nbd"].iter().any(|p| n.starts_with(p)) && !n.contains("boot") && !n.contains("rpmb"));
     names.sort();
+    names
+}
+
+/// Every drive, usable or not, each with the reason when it is not.
+pub fn list() -> Vec<Disk> {
+    let boot = rd("/run/anathema/boot-disk");
+    let names = names();
     let (mut out, mut halves) = (vec![], false);
     for name in names {
         let base = format!("/sys/block/{name}");
