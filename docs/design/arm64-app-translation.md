@@ -179,9 +179,9 @@ Recommendation: in the program.
 | translated ahead | live | `aot_icall` sees that the target is in a live range and starts the loop. It ends when the code returns to `x30` with the same `sp` |
 | live | translated ahead | the loop calls the function, then goes on at `x30` |
 | live | system (Intel) | through the same bridges as today. They are chosen by import name when a file is translated; live code has only an address, so the runtime must find name and rule at run time. It does so already for some calls through pointers (`icsig_for`) |
-| system (Intel) | live | the system calls an address in memory that isn't executable, and the processor faults there. The runtime's fault handler continues it in the loop. Exact, but slow, so functions handed to the system often should get a small x86 entry of their own |
+| system (Intel) | live | the system calls an address in memory that isn't executable, and the processor faults there. The runtime's fault handler continues it in the loop. Exact, but far too slow, see below |
 
-The last row has a trap: programs with their own crash reporter (Electron has one) see faults before our handler does. Those need the small entry from the start.
+The last row was tried in the VM: sorting 1,000 numbers with a live compare function took 53 seconds, about 6 ms a call. The kernel writes "Data/Stack execution not permitted" to its log each time. The test system also sends that to a serial port, so a real PC may be faster, but not fast enough. There is a second trap: programs with their own crash reporter (Electron has one) see faults before our handler does. So functions handed to the system must get a small x86 entry of their own when they are handed over, and the fault stays as the way out for those we didn't see.
 
 **6. Throwing pieces away.** The bridge of `sys_icache_invalidate` drops every piece that overlaps the range, before it returns. The same goes for `ic ivau` in translated code, and for unmapping or remapping the memory. Links into a dropped piece are cut, and its memory is reused only once every thread has been through the loop since. A piece keeps a copy of the arm64 bytes it was made from: a test mode compares them each time and finds an engine that forgot to announce something.
 
@@ -193,17 +193,68 @@ The last row has a trap: programs with their own crash reporter (Electron has on
 - *A fault in live code* (null check, stop page): must be delivered at once, with the registers as arm64 would have them at that instruction. Each piece carries a table from its x86 addresses to its arm64 ones, and registers are written back before an instruction that may fault. That costs speed. Doing better needs knowledge from Cranelift about where values are.
 - *The handler changes the place to go on:* works, since the loop can start anywhere. Stage 1 can't do this inside a function.
 
-**9. The first seconds.** This is the largest open problem. m27aot translates 0.07 MB (PCRE2) to 0.2 MB (Writer) of arm64 code per second on one core of an M1. PowerShell makes 3.3 MB while it starts. If all of that runs, that is 16 to 47 seconds of work at every start. The original needs half a second on an M3 Pro. Three answers, all needed for .NET, in this order:
+**9. The first seconds.** m27aot translates 0.07 MB (PCRE2) to 0.2 MB (Writer) of arm64 code per second on one core of an M1. PowerShell makes 3 MB while it starts. If all of that ran, it would be 15 to 45 seconds of work at every start, where the original needs half a second on an M3 Pro. So live code needs a translator of its own that is fast first and good second. See "Speed" below; a prototype of it exists.
 
-1. Only translate what really runs. The loop does so by itself. How much that saves has to be measured.
-2. A fast first version of each piece, without Cranelift: fixed x86 sequences per arm64 instruction. Cranelift makes a second one for pieces that run often, on another core.
-3. Remember pieces between starts, named by the hash of their arm64 bytes. This saves code on the disk, see the decisions below.
+#### Speed
+
+aiyan: "make the fastest translator on planet earth". So the speed of translating and the speed of the result are both goals. Nothing here says that we have reached that: the other translators below weren't measured on the same code.
+
+**What there is to translate.** The code that PowerShell, Java and Node announce was recorded and sorted by kind of instruction. It stays on aiyan's Mac.
+
+| | Size | What it is |
+|---|---|---|
+| PowerShell, start | 3.0 MB | 80 % is loading an address, reading a value and jumping: mostly tiny call stubs |
+| Java, start | 2.5 MB | 44 % is vector and crypto code, made at every start whether used or not |
+| Node, 3 s | 26 KB | reads, writes, constants, jumps |
+
+How much of it really runs isn't known yet.
+
+**Two tiers.**
+
+1. *Fast tier.* One pass, a fixed x86 sequence for each arm64 instruction, no optimizer. Eleven arm64 registers always sit in the same x86 registers, the others in memory. Each instruction is complete before the next one starts, so the registers are exact at a fault, which also makes the hard part of 8 easier. Only flags and some constants look at the neighbours.
+2. *Better tier.* Code that runs often goes to Cranelift in the background, on another core, in larger pieces. The fast version runs until the better one is ready. Not built.
+
+**Measured** with the prototype of the fast tier in macOS 27.3 (26C62), in a VM on a Core i5-4570 from 2013, one thread, median of 7 runs:
+
+| Input | Fast tier | ns per instruction | Left to Cranelift |
+|---|---|---|---|
+| PowerShell | 99 MB/s | 40 | 4.1 % |
+| Java | 115 MB/s | 35 | **43.9 %** |
+| Node | 91 MB/s | 44 | 7.8 % |
+| PCRE2 | 99 MB/s | 41 | 1.7 % |
+
+- Left-over instructions are only counted here, not translated, so Java's number says little until vector code is in the fast tier. Part of the left-over is data between the code.
+- Baseline, Cranelift on the same input, on the M1 under Rosetta: 0.02 to 0.05 MB/s piece by piece, 0.16 to 0.34 MB/s for whole functions.
+- From announcing a small new function to its first result, in the VM: 2.2 microseconds, against 484 with Cranelift.
+- Target: at least 30 MB/s, so that PowerShell's 3 MB take 0.1 s. Reached on this PC. A slow laptop and a whole start of PowerShell weren't measured.
+
+**Is it right?** The judge is a real Apple processor. Test pieces run on the M1 as they are, and translated; all registers, flags and memory must match. 389,408 cases under Rosetta and 149,408 on the Intel PC in macOS: no difference. The own tests and PCRE2's JIT pass with the fast tier in macOS too. Not tested this way: signals, faults, several threads in the same piece, and the instructions left to Cranelift.
+
+**How fast is the result?** Same VM, best of the runs, in ms:
+
+| Loop | clang for Intel | Translated ahead (m27aot) | Fast tier | Cranelift, piece by piece |
+|---|---|---|---|---|
+| Sum | 19.0 | 21.5 | 57.8 | 240 |
+| Copy bytes | 5.0 | 10.0 | 25.6 | 140 |
+| Collatz | 14.6 | 19.8 | 57.6 | 118 |
+| Fibonacci, calls itself | 2.9 | 16.2 | 9.5 | 58 |
+| Bubble sort | 4.5 | 10.8 | 24.0 | 114 |
+
+So the fast tier is 3 to 5 times slower than native Intel code. It beats m27aot where code mostly calls, which is worth a look at m27aot's calls as well. Known causes, in the order to fix them:
+
+1. Flags are written to memory at the end of every piece, although the next one often overwrites them. In a trial without that (wrong, only for measuring, under Rosetta) copying bytes went from 28 to 5.3 ms.
+2. The choice of the eleven registers. `x10`, which clang likes, is in memory.
+3. Vector instructions, for Java first.
+
+**Others.** No published translation speed was found for Rosetta 2, FEX, Box64 or QEMU, so they'd have to be measured by us. Close relatives, on other input and other PCs: copy-and-patch turns WebAssembly into x86 at about 58 to 78 MB/s, V8's Liftoff at 9 to 16 and Cranelift at about 1 (i7-7700HQ, read off Fig. 17 of [the paper](https://arxiv.org/pdf/2011.13127)). For code quality, published in 2022: 7-Zip under Rosetta 2 reaches 71 % of native, under Box64 57 % on the same Mac ([box86.org](https://box86.org/2022/03/box86-box64-vs-qemu-vs-fex-vs-rosetta2/)). They translate the other way round and have more registers to work with than the program needs; we have fewer. All code of ours is written from the processor manuals, none from other translators.
+
+**What the prototype can't do:** it never frees its memory and stops when it is full, a signal sees old registers, and dropping code looks at every piece. It is an experiment on a local branch and isn't meant to be merged.
 
 #### What it needs from the system
 
 | Part | Needs | State |
 |---|---|---|
-| Kernel | one range that is writable, and the same range executable at another address, or `MAP_JIT` | Chrome's Intel half runs V8 with its JIT on 27.3 (hub #673), so `MAP_JIT` works. Two views weren't tried there |
+| Kernel | one range that is writable, and the same range executable at another address, or `MAP_JIT` | Chrome's Intel half runs V8 with its JIT on 27.3 (hub #673), so `MAP_JIT` works. Two views work too, tried in the VM. One range that is both is refused without `MAP_JIT` |
 | AnathemaAMFI | nothing new expected | to be confirmed in the VM, with a sandboxed and a hardened program |
 | Sandbox | nothing: no helper, no new file or service. The library must be readable from inside | to be confirmed |
 | m27aot | 16 KB pages, the ranges in `aot_jit_ok`, one test in `aot_icall`, a bridge for the announcement, the signal part, and the lifter as a library | destinal's |
@@ -213,9 +264,9 @@ The last row has a trap: programs with their own crash reporter (Electron has on
 | | What changes | Proposed limit | Decision |
 |---|---|---|---|
 | 1 | Translated programs get code memory, refused to all today | only if the original would get it: its own permissions, read from the original and recorded in the translation. The runtime answers the app; that the kernel enforces the same is part of this decision | aiyan, destinal |
-| 2 | A program holds x86 code that nobody signed | the same as every JIT on an Intel Mac. No range is writable and executable at once: made at one address, run at another | destinal |
+| 2 | A program holds x86 code that nobody signed | the same as every JIT on an Intel Mac. No range is writable and executable at once: made at one address, run at another. The prototype does this in the VM | destinal |
 | 3 | On a Mac, a thread that runs JIT code can't write it. Here it can write the arm64 bytes | the bytes aren't executable, and a change counts only once announced. Weaker than Apple silicon, like an Intel Mac | aiyan, destinal |
-| 4 | Pieces remembered on the disk, if the third answer above is built | the app hands over arm64 bytes only. The daemon translates and keeps them, per app, writable by root only. No app can put x86 code there | aiyan, destinal, before anybody writes it |
+| 4 | Translated pieces remembered on the disk between starts, only if the two tiers aren't enough | the app hands over arm64 bytes only. The daemon translates and keeps them, per app, writable by root only. No app can put x86 code there | aiyan, destinal, before anybody writes it |
 
 Until these are decided, the strictest version counts: only apps whose original may make code get code memory, and nothing translated while running is kept on the disk.
 
@@ -234,13 +285,13 @@ What comes after those isn't known.
 2. **Size** (stage 1, above). The first alpha waits for it. Stage 2 adds nothing to the disk, except for remembered pieces.
 3. **Pages of 16 KB** (above). Small, and without it Node doesn't start, not even with `--jitless`.
 4. **The loop as miss handler,** for code from files. No new permission, and it removes a cause of crashes in stage 1.
-5. **Live code, own test programs, then PCRE2:** small pieces, no signals, no exceptions. KeePassXC, Clementine and Tauon use it.
+5. **Live code, own test programs, then PCRE2:** small pieces, no signals, no exceptions. Both run as an experiment in the VM, with either tier. KeePassXC, Clementine and Tauon use it.
 6. **V8:** little code and few signals, but ready-made code in the file, and odd frames. Node first, then an Electron app. `--jitless` stays as the way back.
-7. **.NET, then Java:** faults on purpose, much code at start. The fast first version is needed here. These two gain the most, since nothing else helps them, but they are also the hardest.
+7. **.NET, then Java:** faults on purpose, much code at start. The fast tier is needed here. These two gain the most, since nothing else helps them, but they are also the hardest.
 
 **Done means,** for each engine: its own tests give the same results as on a Mac, an app of the table that uses it does its main thing, and an app without the permission is still refused.
 
-**The largest risks,** in order: the first seconds (9), exact faults (8), and calls from live code to system functions whose rules aren't known (5).
+**The largest risks,** in order: exact faults and signals (8), calls from live code to system functions whose rules aren't known (5), and Java's vector code. The first seconds (9) were the largest until the fast tier was measured. A whole start of .NET has yet to prove it.
 
 #### Memory order
 
