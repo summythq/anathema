@@ -197,7 +197,7 @@ The last row was tried in the VM: sorting 1,000 numbers with a live compare func
 
 #### Speed
 
-aiyan: "make the fastest translator on planet earth". So the speed of translating and the speed of the result are both goals. Nothing here says that we have reached that: the other translators below weren't measured on the same code.
+aiyan: "make the fastest translator on planet earth". So the speed of translating and the speed of the result are both goals. Against Rosetta 2, the only other one we measured, the first is ahead and the second far behind (see "Against Rosetta 2").
 
 **What there is to translate.** The code that PowerShell, Java and Node announce was recorded and sorted by kind of instruction. It stays on aiyan's Mac.
 
@@ -211,44 +211,59 @@ How much of it really runs isn't known yet.
 
 **Two tiers.**
 
-1. *Fast tier.* One pass, a fixed x86 sequence for each arm64 instruction, no optimizer. Eleven arm64 registers always sit in the same x86 registers, the others in memory. Each instruction is complete before the next one starts, so the registers are exact at a fault, which also makes the hard part of 8 easier. Only flags and some constants look at the neighbours.
+1. *Fast tier.* One pass, a fixed x86 sequence for each arm64 instruction, no optimizer. Eleven arm64 registers and the vector registers v0 to v7 always sit in the same x86 registers, the others in memory. Each instruction is complete before the next one starts, so the registers are exact at a fault, which also makes the hard part of 8 easier. Only flags and some constants look at the neighbours. It covers whole numbers, floating point and the common vector instructions.
 2. *Better tier.* Code that runs often goes to Cranelift in the background, on another core, in larger pieces. The fast version runs until the better one is ready. Not built.
 
-**Measured** with the prototype of the fast tier in macOS 27.3 (26C62), in a VM on a Core i5-4570 from 2013, one thread, median of 7 runs:
+**Translating, the translator alone.** Its first version made 91 to 115 MB/s out of the recorded code in macOS 27.3 (26C62), in a VM on a Core i5-4570 from 2013, one thread. Two things made it dearer since: it now drops flags nobody reads, which makes loops up to twice as fast, and it keeps the state exact at faults. On the M1 that is about 1.3 times the work of the first version. The share of slow instructions, left to Cranelift one by one, fell from 43.9 % to 1.8 % in Java's code with the vector part.
 
-| Input | Fast tier | ns per instruction | Left to Cranelift |
-|---|---|---|---|
-| PowerShell | 99 MB/s | 40 | 4.1 % |
-| Java | 115 MB/s | 35 | **43.9 %** |
-| Node | 91 MB/s | 44 | 7.8 % |
-| PCRE2 | 99 MB/s | 41 | 1.7 % |
-
-- Left-over instructions are only counted here, not translated, so Java's number says little until vector code is in the fast tier. Part of the left-over is data between the code.
 - Baseline, Cranelift on the same input, on the M1 under Rosetta: 0.02 to 0.05 MB/s piece by piece, 0.16 to 0.34 MB/s for whole functions.
-- From announcing a small new function to its first result, in the VM: 2.2 microseconds, against 484 with Cranelift.
-- Target: at least 30 MB/s, so that PowerShell's 3 MB take 0.1 s. Reached on this PC. A slow laptop and a whole start of PowerShell weren't measured.
+- Target: at least 30 MB/s, so that PowerShell's 3 MB take 0.1 s. The translator alone reaches it. In a running program it's 18 to 32 MB/s today, see below. A slow laptop and a whole start of PowerShell weren't measured.
 
-**Is it right?** The judge is a real Apple processor. Test pieces run on the M1 as they are, and translated; all registers, flags and memory must match. 389,408 cases under Rosetta and 149,408 on the Intel PC in macOS: no difference. The own tests and PCRE2's JIT pass with the fast tier in macOS too. Not tested this way: signals, faults, several threads in the same piece, and the instructions left to Cranelift.
+**Is it right?** The judge is a real Apple processor. Test pieces run on the M1 as they are, and translated; all registers, flags and memory must match. The last version: 1,111,480 cases under Rosetta and 255,740 on the Intel PC in macOS, no difference. With faults in the middle: 100,000 and 30,000 cases, different only in registers whose content the processor manual leaves open. The own tests, among them signals, faults, several threads and crash reports, and PCRE2's JIT pass with the fast tier. Not compared: the processor's notes about inexact results and the like (FPSR), except saturation, and a few rare modes (FPCR's DN, AH, FZ16).
 
-**How fast is the result?** Same VM, best of the runs, in ms:
+#### Against Rosetta 2
 
-| Loop | clang for Intel | Translated ahead (m27aot) | Fast tier | Cranelift, piece by piece |
-|---|---|---|---|---|
-| Sum | 19.0 | 21.5 | 57.8 | 240 |
-| Copy bytes | 5.0 | 10.0 | 25.6 | 140 |
-| Collatz | 14.6 | 19.8 | 57.6 | 118 |
-| Fibonacci, calls itself | 2.9 | 16.2 | 9.5 | 58 |
-| Bubble sort | 4.5 | 10.8 | 24.0 | 114 |
+Rosetta turns x86 into arm64 on a Mac, Tombolo arm64 into x86 on a PC. They can't be given the same machine code, so the same C, built by the same clang with the same flags for each, is the input. Rosetta ran on an M1, Tombolo in macOS 27.3 in a VM on the Core i5-4570. 27 December 2026.
 
-So the fast tier is 3 to 5 times slower than native Intel code. It beats m27aot where code mostly calls, which is worth a look at m27aot's calls as well. Known causes, in the order to fix them:
+| Translating while the program runs | Rosetta 2, M1 | Tombolo, i5-4570 |
+|---|---|---|
+| 3,000 mixed functions, best run | 210 ms | 70 ms |
+| the same, median | 218 ms | 119 ms |
+| 3,000 functions, whole numbers only, best / median | 167 / 187 ms | 56 / 62 ms |
+| 5,000 tiny functions, best / median | 26 / 27 ms | 7.3 / 8.1 ms |
+| A new tiny function until its first result, best | 6.7 us | 3.1 us |
 
-1. Flags are written to memory at the end of every piece, although the next one often overwrites them. In a trial without that (wrong, only for measuring, under Rosetta) copying bytes went from 28 to 5.3 ms.
-2. The choice of the eleven registers. `x10`, which clang likes, is in memory.
-3. Vector instructions, for Java first.
+| Translating ahead, median | Rosetta 2, M1 | m27aot, 4 cores of the i5-4570 |
+|---|---|---|
+| 5 MB program | 2.0 s | 19.6 s |
+| 20 MB program | 16.7 s | 71.6 s |
 
-**Others.** No published translation speed was found for Rosetta 2, FEX, Box64 or QEMU, so they'd have to be measured by us. Close relatives, on other input and other PCs: copy-and-patch turns WebAssembly into x86 at about 58 to 78 MB/s, V8's Liftoff at 9 to 16 and Cranelift at about 1 (i7-7700HQ, read off Fig. 17 of [the paper](https://arxiv.org/pdf/2011.13127)). For code quality, published in 2022: 7-Zip under Rosetta 2 reaches 71 % of native, under Box64 57 % on the same Mac ([box86.org](https://box86.org/2022/03/box86-box64-vs-qemu-vs-fex-vs-rosetta2/)). They translate the other way round and have more registers to work with than the program needs; we have fewer. All code of ours is written from the processor manuals, none from other translators.
+| Speed of the result, % of native code on the same machine | Rosetta 2 | Tombolo |
+|---|---|---|
+| Translated ahead | 79 to 84 % | 50 to 51 % |
+| Translated while running | 79 to 81 % | 36 to 37 % |
 
-**What the prototype can't do:** it never frees its memory and stops when it is full, a signal sees old registers, and dropping code looks at every piece. It is an experiment on a local branch and isn't meant to be merged.
+The last table is the geometric mean of 13 small loops, best runs, with and without vector instructions. A 14th, copying bytes, is left out: clang makes something else of it for each processor.
+
+What isn't even about it:
+
+- Different processors, ours from 2013 and in a VM, Rosetta's from 2020.
+- The M1 had other work the whole time (load above 20). That slows Rosetta's half. It was measured twice, hours apart, and the best runs differ by up to 10 %.
+- Rosetta spends its time on better code. A program that runs for long gains more from that than from a quick start.
+- Small loops, no whole app.
+
+So Tombolo translates running code about 2 to 3.5 times faster, and its result is less than half as good. "Fastest" isn't true as a whole.
+
+**Where the time goes, and what to do next**
+
+1. *Too much x86 code:* about 13 bytes for each arm64 instruction. It costs time to write, and in a running program every new page of it costs a fault: 5,618 in a run of 60 ms. That is the likely reason why it reaches 18 to 32 MB/s there and about 100 alone.
+2. *The result of the fast tier* is worst where bytes are copied (3 % of native in the plain version), at sorting (16 %), SHA-256 (19 %) and calls (24 %).
+3. *m27aot's calls and floating point:* code that mostly calls reaches 17 to 18 % of native, multiplying matrices 20 to 22 %, sorting floating point numbers 28 to 30 %. The fast tier is ahead of it in most of these. For destinal, as something to look at after 0.1.3.
+4. *The better tier,* not built.
+
+**Others.** No published translation speed was found for FEX, Box64 or QEMU, and we haven't measured them. Close relatives, on other input and other PCs: copy-and-patch turns WebAssembly into x86 at about 58 to 78 MB/s, V8's Liftoff at 9 to 16 and Cranelift at about 1 (i7-7700HQ, read off Fig. 17 of [the paper](https://arxiv.org/pdf/2011.13127)). For code quality, published in 2022: 7-Zip under Rosetta 2 reaches 71 % of native, under Box64 57 % on the same Mac ([box86.org](https://box86.org/2022/03/box86-box64-vs-qemu-vs-fex-vs-rosetta2/)). Both translate the other way round and have more registers to work with than the program needs; we have fewer. All code of ours is written from the processor manuals, none from other translators.
+
+**What the prototype can't do:** it never frees its memory and stops when it is full, functions handed to the system still go through a fault (5), and dropping code looks at every piece. It is an experiment on a local branch and isn't meant to be merged.
 
 #### What it needs from the system
 
