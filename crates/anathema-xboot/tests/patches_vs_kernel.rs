@@ -18,7 +18,7 @@ use anathema_xboot::patches::{
     EARLY_VM_PATCHES, FIXED_LOCATOR_PA, KEXTD_BUSY_PATCHES, KPUTC_CAVE_PA, KPUTC_SITE_BYTES, KPUTC_SITE_PA,
     LOAD_INIT_PA, MARKER_MAGIC, MSGBUF_PA, MSG_MAGIC, NOKEXT_PATCHES, PE_KPUTC_PA, TSC_RATIO_SITE_PA, VM_MAP_EXEC_PA,
     WORK_INTERVAL_PATCHES, AMD_BACK_PA, AMD_SITE_PA, CPUID_FAMILY_PA, CPUID_MODEL_PA, CPUID_STEPPING_PA,
-    PLATFORM_UUID_DONE_PA, LOCK_PANIC_TIMEOUT, LOCK_PANIC_TIMEOUT_PA, VM_LOCK_PANIC_PATCHES,
+    PLATFORM_UUID_DONE_PA, core_count_patches, intel_low_power, intel_needs_msr_patches, intel_hybrid, LOW_POWER_PATCHES, LOCK_PANIC_TIMEOUT, LOCK_PANIC_TIMEOUT_PA, VM_LOCK_PANIC_PATCHES,
 };
 
 use anathema_xboot::ssealign::{SSE_CAVE_LEN, SSE_CAVE_PA, USER_TRAP_BYTES, USER_TRAP_PA};
@@ -83,6 +83,8 @@ const ADDRESSES: &[(u64, &str, u64)] = &[
     (0x40885a, "_lapic_init", 0x20a),
     (0x4100ba, "_mtrr_update_all_cpus", 0x28a),
     (0x41074a, "_pat_init", 0x6a),
+    (0x414384, "_cpc_early_init", 0x34),
+    (0x4143c8, "_cpc_early_init", 0x78),
     (0x41e020, "_xcpm_bootstrap", 0x0),
     (0x41eb00, "_xcpm_init", 0x0),
     (0x45f2e0, "_random", 0x0),
@@ -386,6 +388,46 @@ fn amd_topology_patches_apply_after_the_static_ones() {
         let r = apply_dyn_patch_in_buf(&mut img[..], KBASE, &pt);
         assert_eq!(r, PatchOutcome::Applied, "{:#x} {}", pt.va, pt.why);
     }
+}
+
+#[test]
+fn low_power_intel_patches_apply_with_the_msr_set() {
+    let Some(mut img) = kernel_image() else { return };
+    let msr: Vec<Patch> = AMD_PATCHES.iter().filter(|p| p.why.contains("msr") || p.why.contains("xcpm")).map(|p| Patch { va: p.va, expect: p.expect, replace: p.replace, why: p.why }).collect();
+    assert!(apply_lists(&mut img, &[LOW_POWER_PATCHES, &msr]).is_empty());
+    let counts = core_count_patches(4, 4);
+    assert_eq!(counts.len(), 2);
+    for pt in counts {
+        assert_eq!(apply_dyn_patch_in_buf(&mut img[..], KBASE, &pt), PatchOutcome::Applied, "{:#x} {}", pt.va, pt.why);
+    }
+}
+
+#[test]
+fn low_power_models() {
+    // Pentium N3710 (family 6 model 0x4c), Celeron N3350 (0x5c), N100 (0xbe); Haswell (0x3c), Raptor Lake (0xba)
+    for eax in [0x406c4, 0x506c9, 0xb06e0] {
+        assert!(intel_low_power(eax), "{eax:#x}");
+    }
+    for eax in [0x306c3, 0xb06a3] {
+        assert!(!intel_low_power(eax), "{eax:#x}");
+    }
+}
+
+#[test]
+fn unknown_intel_processors_get_the_msr_patches() {
+    // leaf 1 eax. Tiger Lake i7-11800H (0x8d), U (0x8c), Rocket (0xa7), Alder (0x97, 0x9a), Raptor (0xb7, 0xba),
+    // Meteor (0xaa), Ice Lake server (0x6a), family 18, and the low-power N3710
+    for eax in [0x806d1, 0x806c1, 0xa0671, 0x90672, 0x906a3, 0xb0671, 0xb06a3, 0xa06a4, 0x606a6, 0x40f10, 0x406c4] {
+        assert!(intel_needs_msr_patches(eax), "{eax:#x}");
+    }
+    // Haswell to Comet Lake keeps what it had, listed by the kernel or not: 0x3c, 0x3f, 0x45, 0x3d, 0x4f, 0x56, 0x55,
+    // 0x5e, 0x8e, 0x9e, 0x66, 0x7e, 0xa5, 0xa6
+    for eax in [0x306c3, 0x306f2, 0x40651, 0x306d4, 0x406f1, 0x50663, 0x50654, 0x506e3, 0x806ec, 0x906ea, 0x60663, 0x706e5, 0xa0655, 0xa0660] {
+        assert!(!intel_needs_msr_patches(eax), "{eax:#x}");
+    }
+    assert!(intel_hybrid(0x20, 1 << 15));
+    assert!(!intel_hybrid(0x20, !(1 << 15)));
+    assert!(!intel_hybrid(6, u32::MAX));
 }
 
 /// The AMFI stand-in and AnathemaAMFI's MAC policy fill interface slots by offset, so the offsets must be the ones

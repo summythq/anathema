@@ -53,7 +53,7 @@ mod uefi_app {
     };
     use core::fmt::Write;
     use anathema_xboot::patches::{
-        apply_dyn_patch_in_buf, apply_patch_in_buf, cpuid_family_model, intel_needs_cpuid_spoof, amd_topology, amd_topology_patches, AmdTopology, build_amd_cpuid_spoof_cave, patch_analytics_hub, patch_jmp_rel32, patch_pci_10bit_tags, patch_xhci_intx,
+        apply_dyn_patch_in_buf, apply_patch_in_buf, cpuid_family_model, intel_needs_cpuid_spoof, intel_low_power, intel_needs_msr_patches, intel_hybrid, spoof_model_stepping, WESTMERE, core_count_patches, LOW_POWER_PATCHES, amd_topology, amd_topology_patches, AmdTopology, build_amd_cpuid_spoof_cave, patch_analytics_hub, patch_jmp_rel32, patch_pci_10bit_tags, patch_xhci_intx,
         commpage_enter_blob_fits, loadkexts_blob_fits, patch_tsc_ratio_site,
         relocate_marker_cave_in_place, relocate_placeholder, COMMPAGE_ENTER_PLACEHOLDER,
         LOADKEXTS_PLACEHOLDER, MARKER_CAVE_MAX, qtn_wait_ms, write_qtn_mailbox, Patch, PatchOutcome, AMD_BACK_PA, AMD_CAVE_PA, AMD_PATCHES,
@@ -198,6 +198,148 @@ mod uefi_app {
         out
     }
 
+    // the interrupt sources as the firmware leaves them (anathema_xboot::irq says why they matter)
+    mod intc {
+        use alloc::string::String;
+        use anathema_xboot::irq::{self, IoApic, IoApicRegs, MASKED};
+        use core::arch::asm;
+        use core::fmt::Write;
+
+        struct Mmio(u32);
+        impl IoApicRegs for Mmio {
+            fn read(&mut self, register: u8) -> u32 {
+                unsafe {
+                    core::ptr::write_volatile(self.0 as usize as *mut u32, register as u32);
+                    core::ptr::read_volatile((self.0 as usize + 0x10) as *const u32)
+                }
+            }
+            fn write(&mut self, register: u8, value: u32) {
+                unsafe {
+                    core::ptr::write_volatile(self.0 as usize as *mut u32, register as u32);
+                    core::ptr::write_volatile((self.0 as usize + 0x10) as *mut u32, value);
+                }
+            }
+        }
+
+        unsafe fn inb(port: u16) -> u8 {
+            let v: u8;
+            asm!("in al, dx", out("al") v, in("dx") port, options(nomem, nostack));
+            v
+        }
+
+        unsafe fn outb(port: u16, v: u8) {
+            asm!("out dx, al", in("dx") port, in("al") v, options(nomem, nostack));
+        }
+
+        unsafe fn rdmsr(msr: u32) -> u64 {
+            let (lo, hi): (u32, u32);
+            asm!("rdmsr", in("ecx") msr, out("eax") lo, out("edx") hi, options(nomem, nostack));
+            lo as u64 | (hi as u64) << 32
+        }
+
+        unsafe fn wrmsr(msr: u32, v: u32) {
+            asm!("wrmsr", in("ecx") msr, in("eax") v, in("edx") 0u32, options(nostack));
+        }
+
+        /// The local APIC of this processor: registers in memory, or MSRs in x2APIC mode.
+        #[derive(Clone, Copy)]
+        enum Lapic {
+            Memory(usize),
+            Msr,
+        }
+
+        impl Lapic {
+            unsafe fn find() -> Option<Lapic> {
+                let base = rdmsr(0x1b);
+                if base & (1 << 11) == 0 {
+                    return None;
+                }
+                Some(if base & (1 << 10) != 0 { Lapic::Msr } else { Lapic::Memory((base & 0x000f_ffff_ffff_f000) as usize) })
+            }
+            unsafe fn read(self, register: usize) -> u32 {
+                match self {
+                    Lapic::Memory(base) => core::ptr::read_volatile((base + register) as *const u32),
+                    Lapic::Msr => rdmsr(0x800 + (register >> 4) as u32) as u32,
+                }
+            }
+            unsafe fn write(self, register: usize, v: u32) {
+                match self {
+                    Lapic::Memory(base) => core::ptr::write_volatile((base + register) as *mut u32, v),
+                    Lapic::Msr => wrmsr(0x800 + (register >> 4) as u32, v),
+                }
+            }
+        }
+
+        const ESR: usize = 0x280;
+        const LINT0: usize = 0x350;
+        const LINT1: usize = 0x360;
+        const ERROR: usize = 0x370;
+
+        /// For boot.log. Changes nothing: the I/O APIC's index register is put back, and the ESR is only read.
+        pub fn state(ioapics: &[IoApic], fadt: Option<&[u8]>) -> String {
+            let mut out = String::new();
+            unsafe {
+                let _ = writeln!(out, "interrupts: 8259 masks {:#04x} {:#04x}", inb(0x21), inb(0xa1));
+                for a in ioapics {
+                    let select = core::ptr::read_volatile(a.address as usize as *const u32);
+                    let mut regs = Mmio(a.address);
+                    let n = irq::entries(&mut regs);
+                    let _ = writeln!(out, "interrupts: i/o apic {} at {:#x}, gsi {}, {} entries", a.id, a.address, a.gsi_base, n);
+                    for i in 0..n {
+                        let (low, high) = irq::entry(&mut regs, i);
+                        let _ = writeln!(out, "  gsi {}: {:#010x} {:#010x}{}", a.gsi_base + i as u32, high, low, if low & MASKED == 0 { " open" } else { "" });
+                    }
+                    core::ptr::write_volatile(a.address as usize as *mut u32, select);
+                }
+                match Lapic::find() {
+                    Some(l) => {
+                        let _ = writeln!(
+                            out,
+                            "interrupts: {} lint0 {:#x} lint1 {:#x} error {:#x} esr {:#x}",
+                            if matches!(l, Lapic::Msr) { "x2apic" } else { "apic" },
+                            l.read(LINT0), l.read(LINT1), l.read(ERROR), l.read(ESR)
+                        );
+                    }
+                    None => out.push_str("interrupts: local apic off\n"),
+                }
+                match fadt.and_then(irq::fadt_acpi_mode) {
+                    Some(m) => {
+                        let sci_en = (m.pm1a_cnt != 0).then(|| {
+                            let v: u16;
+                            asm!("in ax, dx", out("ax") v, in("dx") m.pm1a_cnt, options(nomem, nostack));
+                            v & 1
+                        });
+                        let _ = writeln!(
+                            out,
+                            "interrupts: smi_cmd {:#x} acpi_enable {:#x} sci_int {} sci_en {:?}",
+                            m.smi_cmd, m.acpi_enable, m.sci_int, sci_en
+                        );
+                    }
+                    None => out.push_str("interrupts: no FADT\n"),
+                }
+            }
+            out
+        }
+
+        /// Masks the 8259s, every I/O APIC entry, LINT0 (the kernel opens it again as ExtINT) and a LINT1 whose
+        /// vector would be refused. No allocation: the boot services are gone.
+        pub unsafe fn quiet(ioapics: &[IoApic]) {
+            asm!("cli", options(nomem, nostack));
+            outb(0x21, 0xff);
+            outb(0xa1, 0xff);
+            for a in ioapics {
+                irq::mask_all(&mut Mmio(a.address));
+            }
+            if let Some(l) = Lapic::find() {
+                l.write(LINT0, l.read(LINT0) | MASKED);
+                let lint1 = l.read(LINT1);
+                if irq::fixed_below_16(lint1) {
+                    l.write(LINT1, lint1 | MASKED);
+                }
+            }
+        }
+    }
+
     // empty when the firmware gave no address
     unsafe fn acpi_table(at: u64) -> &'static [u8] {
         if at == 0 {
@@ -281,6 +423,20 @@ mod uefi_app {
         out
     }
 
+    // cores and threads of the package from cpuid leaf 0xb; without it, leaf 1's count with one thread per core
+    fn read_intel_counts() -> (u32, u32) {
+        use core::arch::x86_64::{__cpuid, __cpuid_count};
+        if __cpuid(0).eax >= 0xb {
+            let per_core = __cpuid_count(0xb, 0).ebx & 0xffff;
+            let threads = __cpuid_count(0xb, 1).ebx & 0xffff;
+            if per_core != 0 && threads >= per_core {
+                return (threads / per_core, threads);
+            }
+        }
+        let threads = (__cpuid(1).ebx >> 16 & 0xff).max(1);
+        (threads, threads)
+    }
+
     fn read_amd_topology() -> AmdTopology {
         use core::arch::x86_64::{__cpuid, __cpuid_count};
         let max = __cpuid(0x8000_0000).eax;
@@ -307,7 +463,7 @@ mod uefi_app {
     // \anathema\xnosmt: cpus=N starts the first N enabled MADT entries, and the firmware lists a core's threads next to
     // each other (cpus=4 = two cores with both threads). A MADT copy, behind a new xsdt, without the second threads
     // leaves one thread per core. Which APIC ID bits number the threads comes from cpuid, not from "odd ids".
-    fn madt_without_smt_threads() -> String {
+    fn madt_without_smt_threads() -> (String, Option<u32>) {
         use anathema_xboot::acpi::{madt_without_smt, smt_id_bits, update_rsdp_xsdt, xsdt_repoint};
         use core::arch::x86_64::{__cpuid, __cpuid_count};
         let leaf = |l: u32| {
@@ -317,24 +473,24 @@ mod uefi_app {
         let b0 = (__cpuid(0).eax >= 0xb).then(|| leaf(0xb));
         let e1e = (__cpuid(0x8000_0000).eax >= 0x8000_001e).then(|| leaf(0x8000_001e));
         let bits = match smt_id_bits(b0, e1e) {
-            Some(0) => return String::from("nosmt: one thread per core, MADT left alone\n"),
+            Some(0) => return (String::from("nosmt: one thread per core, MADT left alone\n"), None),
             Some(b) => b,
-            None => return String::from("nosmt: cpuid names no thread bits, MADT left alone\n"),
+            None => return (String::from("nosmt: cpuid names no thread bits, MADT left alone\n"), None),
         };
         // the boot cpu must stay enabled
         let bsp = b0.map_or(__cpuid(1).ebx >> 24, |r| r[3]);
         if bsp & ((1 << bits) - 1) != 0 {
-            return alloc::format!("nosmt: boot cpu has APIC ID {:#x}, a second thread; MADT left alone\n", bsp);
+            return (alloc::format!("nosmt: boot cpu has APIC ID {:#x}, a second thread; MADT left alone\n", bsp), None);
         }
         let (Some(rsdp), Some(madt)) = (unsafe { acpi_rsdp() }, acpi_find(b"APIC")) else {
-            return String::from("nosmt: no XSDT or MADT, left alone\n");
+            return (String::from("nosmt: no XSDT or MADT, left alone\n"), None);
         };
         let xsdt = unsafe { acpi_table(core::ptr::read_unaligned((rsdp + 24) as *const u64)) };
         let Some((copy, kept, off)) = madt_without_smt(madt, bits) else {
-            return String::from("nosmt: MADT malformed, left alone\n");
+            return (String::from("nosmt: MADT malformed, left alone\n"), None);
         };
         if off.is_empty() {
-            return String::from("nosmt: no second threads in the MADT\n");
+            return (String::from("nosmt: no second threads in the MADT\n"), Some(kept.len() as u32));
         }
         let madt_off = align_up(xsdt.len() as u64, 64) as usize;
         let Ok(mem) = boot::allocate_pages(
@@ -342,22 +498,23 @@ mod uefi_app {
             MemoryType::ACPI_RECLAIM,
             pages((madt_off + copy.len()) as u64),
         ) else {
-            return String::from("nosmt: no memory for the MADT copy, left alone\n");
+            return (String::from("nosmt: no memory for the MADT copy, left alone\n"), None);
         };
         let base = mem.as_ptr() as u64;
         let mut nx = xsdt.to_vec();
         if !xsdt_repoint(&mut nx, madt.as_ptr() as u64, base + madt_off as u64) {
-            return String::from("nosmt: MADT not in the XSDT, left alone\n");
+            return (String::from("nosmt: MADT not in the XSDT, left alone\n"), None);
         }
         unsafe {
             core::ptr::copy_nonoverlapping(nx.as_ptr(), base as *mut u8, nx.len());
             core::ptr::copy_nonoverlapping(copy.as_ptr(), (base + madt_off as u64) as *mut u8, copy.len());
             update_rsdp_xsdt(core::slice::from_raw_parts_mut(rsdp as *mut u8, 36), base);
         }
-        alloc::format!(
+        let note = alloc::format!(
             "nosmt: {} thread bit(s) per APIC ID; new xsdt at {:#x} with a MADT copy that keeps APIC IDs {:?} and turns off {:?}\n",
             bits, base, kept, off
-        )
+        );
+        (note, Some(kept.len() as u32))
     }
 
     // the ACPI 2.0 root pointer from the uefi configuration table
@@ -1502,7 +1659,7 @@ mod uefi_app {
         }
     }
 
-    unsafe fn install_amd_cpuid_spoof() {
+    unsafe fn install_amd_cpuid_spoof((model, stepping): (u8, u8)) {
         let site = core::slice::from_raw_parts_mut(AMD_SITE_PA as *mut u8, 7);
         let cave = core::slice::from_raw_parts_mut(AMD_CAVE_PA as *mut u8, 26);
         if build_amd_cpuid_spoof_cave(
@@ -1514,8 +1671,14 @@ mod uefi_app {
             CPUID_FAMILY_PA,
             CPUID_MODEL_PA,
             CPUID_STEPPING_PA,
+            model,
+            stepping,
         ) {
-            com1("anathema-xboot: cpuid spoofed to haswell\n");
+            com1(if (model, stepping) == WESTMERE {
+                "anathema-xboot: cpuid spoofed to westmere\n"
+            } else {
+                "anathema-xboot: cpuid spoofed to haswell\n"
+            });
         } else {
             com1("anathema-xboot: cpuid spoof site bytes differ, not patched\n");
         }
@@ -2362,7 +2525,12 @@ mod uefi_app {
         };
         // Build the vectors before ExitBootServices. The kernel patch loop
         // runs after the UEFI allocator is gone and must only borrow them.
-        let topo_patches = topo.as_ref().map(amd_topology_patches).unwrap_or_default();
+        // low-power intel processors, and the newer ones the kernel does not know, also need the amd set's msr and
+        // xcpm patches and their core count written in (below, once it is known which processors are started)
+        let low_power = !is_amd && intel_low_power(leaf1_eax);
+        let msr_patches = !is_amd && intel_needs_msr_patches(leaf1_eax);
+        let hybrid = !is_amd && intel_hybrid(core::arch::x86_64::__cpuid(0).eax, core::arch::x86_64::__cpuid_count(7, 0).edx);
+        let args = if low_power { anathema_xboot::irq::with_lapic_dont_panic(&args) } else { args };
         if let Some(t) = topo {
             println!(
                 "amd cpu detected: {} cores, {} threads, {} threads per last level cache",
@@ -2370,12 +2538,17 @@ mod uefi_app {
             );
         }
         let want_intel_spoof = intel_unknown;
+        let spoof = spoof_model_stepping(is_amd, core::arch::x86_64::__cpuid(1).ecx);
         {
             let (family, model) = cpuid_family_model(leaf1_eax);
             println!(
                 "cpu: family {:#x} model {:#x} (leaf1 eax {:#x}), amd={}, amd patches={}{}",
                 family, model, leaf1_eax, is_amd, want_amd_patch,
-                if want_intel_spoof { ", unknown to the kernel: spoofing haswell" } else { "" }
+                match want_intel_spoof {
+                    true if spoof == WESTMERE => ", unknown to the kernel and no avx: spoofing westmere",
+                    true => ", unknown to the kernel: spoofing haswell",
+                    false => "",
+                }
             );
         }
         // tsc speed in units of the 100 MHz bus, measured against the firmware timer: the kernel's tsc_init
@@ -2727,10 +2900,27 @@ mod uefi_app {
         };
 
         let base = align_up(kern.end_pa, 4096);
-        let nosmt_note = if fs.read(cstr16!("\\anathema\\xnosmt")).is_ok() { madt_without_smt_threads() } else { String::new() };
+        let (nosmt_note, started) = if hybrid || fs.read(cstr16!("\\anathema\\xnosmt")).is_ok() {
+            madt_without_smt_threads()
+        } else {
+            (String::new(), None)
+        };
         if !nosmt_note.is_empty() {
             println!("{}", nosmt_note.trim_end());
         }
+        let topo_patches = match topo.as_ref() {
+            Some(t) => amd_topology_patches(t),
+            None if msr_patches => {
+                // with one thread per core, the count is that of the processors the MADT still starts
+                let (cores, threads) = started.map_or_else(read_intel_counts, |n| (n, n));
+                println!(
+                    "{} intel processor: {} cores, {} threads, msr and power management patches",
+                    if low_power { "low-power" } else { "unknown" }, cores, threads
+                );
+                core_count_patches(cores, threads)
+            }
+            None => Vec::new(),
+        };
         if want_amd_patch {
             add_amd_cpu_ssdt(fs.read(cstr16!("\\anathema\\xacpiforce")).is_ok());
         }
@@ -3362,6 +3552,11 @@ mod uefi_app {
                 "no amd patches, xnu's own pat_init makes PA6 write-combining anyway"
             });
         }
+        // read here, masked after exit_boot_services (no MADT: no I/O APIC to touch)
+        let ioapics = acpi_find(b"APIC").map(anathema_xboot::irq::madt_ioapics).unwrap_or_default();
+        let irq_note = intc::state(&ioapics, acpi_find(b"FACP"));
+        print!("{}", irq_note);
+        hw.push_str(&irq_note);
         let blog = alloc::format!(
             "anathema-xboot boot log\nprevious boot trail: {}\nprevious kernel log: {} bytes\ncommand line: {}\n{}\n{}\npatches left out: {}\nkernel entry {:#x}\nstops (pa, J/R/P/A): {:x?} stage L{}\n{}leaving boot services next\n",
             prev_trail, prev_log.len(), args, fb_note, alloc::format!("{}\nkext collection: {}\n{}", dp_note, kc_name, igpu_note), skip_text.trim(), kern.entry_pa, stops, stop_stage, hw
@@ -3448,7 +3643,7 @@ mod uefi_app {
             }
             paint_band(40, 0x00ff_ff00); // yellow: kext block installed
             if (want_amd_patch && is_amd) || want_intel_spoof {
-                install_amd_cpuid_spoof();
+                install_amd_cpuid_spoof(spoof);
             }
             if tsc_ratio != 0 {
                 let site = core::slice::from_raw_parts_mut(TSC_RATIO_SITE_PA as *mut u8, 7);
@@ -3500,7 +3695,7 @@ mod uefi_app {
             // NECP_PATCHES is left out: its address is from the 27.2 kernel, and a 4-byte expect could match by
             // chance on 27.3. Re-add it with a 27.3 address once someone finds the 27.3 site.
             // the amd list stays last: the loop below finds it with lists.last()
-            let lists: [&[Patch]; 8] = [
+            let lists: [&[Patch]; 9] = [
                 EARLY_VM_PATCHES,
                 AMFI_STANDIN_PATCHES,
                 if want_csr_internal { CSR_INTERNAL_PATCHES } else { empty },
@@ -3508,7 +3703,8 @@ mod uefi_app {
                 WORK_INTERVAL_PATCHES,
                 vm_patches(hypervisor),
                 if have_kext { empty } else { NOKEXT_PATCHES },
-                if want_amd_patch { AMD_PATCHES } else { empty },
+                if msr_patches { LOW_POWER_PATCHES } else { empty },
+                if want_amd_patch || msr_patches { AMD_PATCHES } else { empty },
             ];
             for pt in lists.iter().flat_map(|l| l.iter()) {
                 // on an intel cpu (a kvm guest with no intel power-management msrs) only the msr patches of the amd
@@ -3657,6 +3853,8 @@ mod uefi_app {
         for (pa, b) in byte_patches.iter() {
             unsafe { core::ptr::copy_nonoverlapping(b.as_ptr(), *pa as *mut u8, b.len()) };
         }
+        unsafe { intc::quiet(&ioapics) };
+        com1("anathema-xboot: interrupt sources masked\n");
         com1("anathema-xboot: kernel copied, jumping\n");
         unsafe { paint_band(4, 0x00ff_00ff); }
         unsafe { handoff(pml4_pa, gdtr_pa, kern.entry_pa as u32, boot_args_pa as u32) }
