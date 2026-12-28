@@ -178,16 +178,16 @@ class InTheCache(unittest.TestCase):
         have = [t.decode() for t in text.split(b'\0') if t]
         self.assertEqual(have, [f for f in FIRMLINKS if f.startswith(('/System/', '/usr/'))])
 
-    @unittest.skipUnless(shutil.which('clang'), 'no clang')
-    def test_source(self):
-        code, calls = sysfolders.build(sysfolders.source())
-        self.assertEqual(calls, sysfolders.CALLS)
-
 
 @unittest.skipUnless(platform.machine() in ('x86_64', 'AMD64'), 'runs x86_64 code')
 class Rule(unittest.TestCase):
     def test_cases(self):
         self.assertEqual(wrong(sysfolders.blob(), sysfolders.CALLS), [])
+
+    @unittest.skipUnless(shutil.which('clang'), 'no clang')
+    def test_source(self):
+        # not its bytes or where its calls are: every version of clang places them differently
+        self.assertEqual(wrong(*sysfolders.build(sysfolders.source())), [])
 
     @unittest.skipUnless(shutil.which('clang'), 'no clang')
     def test_each_rule_broken_is_noticed(self):
