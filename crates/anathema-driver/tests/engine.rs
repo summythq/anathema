@@ -360,6 +360,51 @@ fn nobody_gets_past_the_password() {
     assert_eq!(s.states(), ["1.0 kept true"]);
 }
 
+/// Something comes between the password and the write: the driver is still kept, and can be removed later.
+#[test]
+fn a_removal_that_fails_can_be_asked_for_again() {
+    let s = system("again");
+    let second = kext(&s.d.join("t2"), "Second", "org.example.second", "1.0", "", vec![2; 0x200], "_kernel_fn");
+    for (k, id) in [(s.mine("1.0"), "org.example.mine"), (second, "org.example.second")] {
+        assert_eq!(s.try_it(&k)["ok"], true);
+        s.restart(false);
+        s.e.keep(&ADMIN, id, &pw(), &mut |_| {}).unwrap();
+    }
+    s.restart(false);
+    let kept = ["1.0 kept true", "1.0 kept true"];
+    assert_eq!(s.states(), kept);
+    let usual = Boot(&s.e.world.esp).read(USUAL).unwrap().unwrap();
+    // an update brings another collection while the password is typed
+    let mut other = usual.clone();
+    *other.last_mut().unwrap() ^= 1;
+    let r = line(s.e.remove(&ADMIN, "Second", &pw(), &mut |p| if p == "password" { put_file(s.img(), USUAL, &other) }));
+    assert_eq!((r["code"].clone(), s.states()), (json!("update-waiting"), kept.map(String::from).to_vec()));
+    put_file(s.img(), USUAL, &usual);
+    // the boot partition takes no writes
+    let r = line(s.e.remove(&ADMIN, "Second", &pw(), &mut |p| if p == "writing" { s.power.store(0, SeqCst) }));
+    s.power.store(i64::MAX, SeqCst);
+    assert_eq!((r["ok"].clone(), s.states()), (json!(false), kept.map(String::from).to_vec()), "{r}");
+    let r = line(s.e.remove(&ADMIN, "Second", &pw(), &mut |_| {}));
+    assert_eq!((r["ok"].clone(), s.states()), (json!(true), vec!["1.0 kept true".to_string(), "1.0 removing true".to_string()]), "{r}");
+}
+
+/// The boot partition can't be opened for a moment: that is no reason to take a collection for one nobody needs.
+#[test]
+fn tidying_up_needs_to_read_the_records() {
+    struct Shy<'a>(&'a Image, AtomicU32);
+    impl EspOpener for Shy<'_> {
+        fn open(&self) -> Result<Box<dyn Dev>, String> {
+            if self.1.fetch_add(1, SeqCst) < 2 { Err("busy".into()) } else { self.0.open() }
+        }
+    }
+    let s = system("shy");
+    s.try_it(&s.mine("1.0"));
+    let file = Boot(&s.e.world.esp).record(added::TRIAL).unwrap().unwrap().file;
+    assert_eq!(Boot(&Shy(&s.e.world.esp, AtomicU32::new(0))).tidy(), Err("busy".into()));
+    assert!(Boot(&s.e.world.esp).read(&file).unwrap().is_some());
+    assert_eq!(s.restart(false), Some(added::Kind::Trial));
+}
+
 #[test]
 fn in_place_of_the_built_in_one() {
     let s = system("builtin");

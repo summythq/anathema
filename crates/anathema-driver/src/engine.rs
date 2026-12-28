@@ -536,25 +536,34 @@ impl<W: World> Engine<W> {
         self.world.password(peer, proof, &format!("Anathema wants to remove the driver \"{}\".", s.drivers[i].name)).map_err(|c| Bad(c, json!({})))?;
         tell("writing");
         let _held = self.quiet()?;
+        if let Some((_, base)) = &new {
+            if sha256(&self.installed()?) != *base {
+                return bad("update-waiting");
+            }
+        }
         let runs = s.drivers[i].running;
+        let since = std::mem::replace(&mut s.drivers[i].since, now_rfc3339());
         s.drivers[i].state = store::REMOVING.into();
-        s.drivers[i].since = now_rfc3339();
         self.save(&s)?;
         if was == store::KEPT {
-            match &new {
+            let done = match &new {
                 Some((xkc, base)) => {
-                    if sha256(&self.installed()?) != *base {
-                        return bad("update-waiting");
-                    }
                     let names: Vec<&str> = s.drivers.iter().filter(|d| d.state == store::KEPT).map(|d| d.name.as_str()).collect();
-                    self.boot().put(KEPT, xkc, base, &names.join(", ")).map_err(boot_fault)?;
-                    s.kept = Some(sha256(xkc));
+                    self.boot().put(KEPT, xkc, base, &names.join(", ")).map_err(boot_fault)
                 }
-                None => {
-                    self.boot().off(KEPT).map_err(no_esp)?;
-                    s.kept = None;
+                None => self.boot().off(KEPT).map_err(no_esp),
+            };
+            if let Err(e) = done {
+                // The next start still has it: it is kept, and "remove" can be asked for again. If the record can't be
+                // read, or is the new one in spite of the error, the next start decides (Store::new_start).
+                if s.kept.is_some() && self.boot().record(KEPT).ok().flatten().map(|r| r.sha256) == s.kept {
+                    s.drivers[i].state = was;
+                    s.drivers[i].since = since;
+                    self.save(&s)?;
                 }
+                return Err(e);
             }
+            s.kept = new.as_ref().map(|(xkc, _)| sha256(xkc));
         }
         self.boot().tidy().map_err(no_esp)?;
         if !runs {
