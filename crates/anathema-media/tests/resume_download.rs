@@ -131,3 +131,33 @@ fn empty_range_retries_then_advances_by_actual_bytes() {
     assert!(!cache.0.join("media.part").exists());
     assert!(!cache.0.join("media.part.etag").exists());
 }
+
+/// A download that is complete but wrong must not be taken for a finished one again and again.
+#[test]
+fn a_download_with_the_wrong_sha1_is_not_resumed() {
+    use anathema_media::download::download;
+    let dir = std::env::temp_dir().join(format!("media-sha1-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir(&dir).unwrap();
+    // all 8 bytes are there, one of them damaged
+    std::fs::write(dir.join("media.part"), b"abcdefgX").unwrap();
+    std::fs::write(dir.join("media.part.etag"), "\"v1\"").unwrap();
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/media", server.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for stream in server.incoming() {
+            let mut stream = stream.unwrap();
+            let mut request = String::new();
+            let mut reader = BufReader::new(&stream);
+            while !request.ends_with("\r\n\r\n") && reader.read_line(&mut request).unwrap() != 0 {}
+            let (range, body) = if request.to_ascii_lowercase().contains("range: bytes=0-0\r\n") { ("0-0", "a") } else { ("0-7", "abcdefgh") };
+            write!(stream, "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {range}/8\r\nContent-Length: {}\r\nETag: \"v1\"\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+        }
+    });
+    let sha1 = hash::sha1_reader(&b"abcdefgh"[..], &mut |_| {}).unwrap();
+    let e = download(&url, &dir, Some(&sha1)).unwrap_err().to_string();
+    assert!(e.contains("sha1 mismatch"), "{e}");
+    let got = download(&url, &dir, Some(&sha1)).unwrap();
+    assert_eq!(std::fs::read(got).unwrap(), b"abcdefgh");
+    std::fs::remove_dir_all(&dir).unwrap();
+}

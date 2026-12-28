@@ -104,7 +104,10 @@ pub fn download(url: &str, dir: &Path, sha1: Option<&str>) -> Result<PathBuf> {
     eprintln!();
     if let Some(h) = sha1 {
         if !verify_sha1(&part, h)? {
-            bail!("sha1 mismatch for {}", part.display());
+            // kept, it would be "resumed" as it is and fail here every time
+            std::fs::remove_file(&part).with_context(|| format!("removing {}", part.display()))?;
+            let _ = std::fs::remove_file(&meta);
+            bail!("sha1 mismatch for {}; the download was deleted, try again", part.display());
         }
     }
     std::fs::rename(&part, &target)?;
