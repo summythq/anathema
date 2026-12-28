@@ -200,7 +200,8 @@ class Rule(unittest.TestCase):
                 if not pid:
                     os._exit(1 if wrong(*code) else 0)
                 rc = os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
-                self.assertIn(rc, (1, -4, -11), 'not noticed')
+                # a crash counts: SIGILL, SIGSEGV, or SIGBUS (the empty path reads 4 GB further on, whatever lies there)
+                self.assertIn(rc, (1, -4, -7, -11), 'not noticed')
 
 
 if __name__ == '__main__':
