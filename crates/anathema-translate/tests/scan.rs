@@ -390,3 +390,88 @@ fn an_app_that_changes_under_us_is_left_alone() {
         std::fs::remove_dir_all(root).unwrap();
     }
 }
+
+/// The place for the original can't be made: the app has to stay as it is, not lose its only original.
+#[cfg(unix)]
+#[test]
+fn nothing_is_exchanged_without_a_place_for_the_original() {
+    let root = tmp("no-place");
+    let app = app(&root);
+    let exe = app.join("Contents/MacOS/demo");
+    let before = std::fs::read(&exe).unwrap();
+    let d = Daemon::new(root.join("state"), translator(&root, "")).unwrap().installing(true);
+    d.process(&app).unwrap();
+    d.undo(&app).unwrap();
+    let slot = std::fs::read_dir(root.join("state/apps")).unwrap().next().unwrap().unwrap().path();
+    std::fs::remove_file(slot.join("undone")).unwrap();
+    std::fs::write(slot.join("original"), b"in the way").unwrap();
+    assert!(d.process(&app).is_err());
+    assert_eq!(std::fs::read(&exe).unwrap(), before);
+    std::fs::remove_file(slot.join("original")).unwrap();
+    d.process(&app).unwrap();
+    assert_eq!(kind(&std::fs::read(&exe).unwrap()), Kind::HasX86);
+    d.undo(&app).unwrap();
+    assert_eq!(std::fs::read(&exe).unwrap(), before);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// The power goes right after the exchange, or right before it.
+#[cfg(unix)]
+#[test]
+fn an_original_left_in_the_work_folder_is_kept() {
+    use std::os::unix::fs::MetadataExt;
+    let root = tmp("cut");
+    let app = app(&root);
+    let exe = app.join("Contents/MacOS/demo");
+    let before = std::fs::read(&exe).unwrap();
+    let d = Daemon::new(root.join("state"), translator(&root, "")).unwrap().installing(true);
+    d.process(&app).unwrap();
+    let slot = std::fs::read_dir(root.join("state/apps")).unwrap().next().unwrap().unwrap().path();
+    let (work, original) = (slot.join("work/Demo.app"), slot.join("original/Demo.app"));
+    let id = |p: &Path| std::fs::metadata(p).map(|m| format!("{} {}", m.dev(), m.ino())).unwrap();
+    // after it: the app is the translated folder, the original still in `work`
+    std::fs::create_dir_all(slot.join("work")).unwrap();
+    std::fs::rename(&original, &work).unwrap();
+    std::fs::write(slot.join("exchange"), id(&app)).unwrap();
+    d.process(&app).unwrap();
+    assert!(original.is_dir() && !work.exists());
+    d.undo(&app).unwrap();
+    assert_eq!(std::fs::read(&exe).unwrap(), before);
+    // before it: `work` holds the translated folder, which is nobody's original
+    std::fs::remove_file(slot.join("undone")).unwrap();
+    std::fs::create_dir_all(&work).unwrap();
+    std::fs::create_dir_all(slot.join("original")).unwrap();
+    std::fs::write(slot.join("exchange"), id(&work)).unwrap();
+    d.process(&app).unwrap();
+    d.undo(&app).unwrap();
+    assert_eq!(std::fs::read(&exe).unwrap(), before);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// A helper that failed is translated later, by a newer translator: undo still brings back the app as it came.
+#[cfg(unix)]
+#[test]
+fn translating_the_rest_later_keeps_the_first_original() {
+    later(false);
+    later(true);
+}
+
+#[cfg(unix)]
+fn later(old_install: bool) {
+    let root = tmp(&format!("later-{old_install}"));
+    let app = app(&root);
+    let (exe, helper) = (app.join("Contents/MacOS/demo"), put(&app, "Contents/Helpers/late", &thin(ARM, &[], &[])));
+    let before = (std::fs::read(&exe).unwrap(), std::fs::read(&helper).unwrap());
+    let run = |also: &str| Daemon::new(root.join("state"), translator(&root, also)).unwrap().installing(true).process(&app).unwrap();
+    run("case \"$*\" in *'--name late'*) exit 3;; esac");
+    assert_eq!((kind(&std::fs::read(&exe).unwrap()), kind(&std::fs::read(&helper).unwrap())), (Kind::HasX86, Kind::Arm64Only));
+    if old_install {
+        let slot = std::fs::read_dir(root.join("state/apps")).unwrap().next().unwrap().unwrap().path();
+        std::fs::remove_file(slot.join("exchange")).unwrap();
+    }
+    run("");
+    assert_eq!(kind(&std::fs::read(&helper).unwrap()), Kind::HasX86);
+    Daemon::new(root.join("state"), root.join("m27aot")).unwrap().undo(&app).unwrap();
+    assert!((std::fs::read(&exe).unwrap(), std::fs::read(&helper).unwrap()) == before);
+    std::fs::remove_dir_all(root).unwrap();
+}
