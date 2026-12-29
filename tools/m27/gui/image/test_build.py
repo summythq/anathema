@@ -109,9 +109,9 @@ class CompanionApp(unittest.TestCase):
                 (programs / name).write_bytes(bytes.fromhex(head) + bytes(24))
             return subprocess.run(["bash", "-c", "set -euo pipefail\n" + part + "echo packed"], env={**os.environ, "b": d}, capture_output=True, text=True)
 
-    def test_all_three_programs_are_thin_arm64(self):
+    def test_all_the_programs_are_thin_arm64(self):
         arm, intel, universal = "cffaedfe0c000001", "cffaedfe07000001", "cafebabe00000002"
-        names = ("Anathema", "anathema-driver", "anathema-update-helper")
+        names = ("Anathema", "anathema-driver", "anathema-update-helper", "anathema-flash")
         good = dict.fromkeys(names, arm)
         self.assertEqual(self.check(good).stdout, "packed\n")
         for name in names:

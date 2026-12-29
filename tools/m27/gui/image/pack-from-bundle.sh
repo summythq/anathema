@@ -118,7 +118,7 @@ got=$(python3 -c 'import plistlib, sys; print(plistlib.load(open(sys.argv[1], "r
 # The installer translates the app's programs on the user's PC and stops at one that isn't thin arm64, with the drive already erased.
 app_programs() { # APP
 	python3 -c 'import sys
-for n in ("Anathema", "anathema-driver", "anathema-update-helper"):
+for n in ("Anathema", "anathema-driver", "anathema-update-helper", "anathema-flash"):
     head = open(sys.argv[1] + "/Contents/MacOS/" + n, "rb").read(8)
     if head != bytes.fromhex("cffaedfe0c000001"): sys.exit(f"pack-from-bundle.sh: {n} in the bundle'"'"'s Anathema.app is not a thin arm64 program")' "$1"
 }

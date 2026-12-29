@@ -3,7 +3,7 @@
 #   input : COMPANION_APP, the arm64 bundle apps/companion/make-app.sh builds (Contents/MacOS/Anathema plus the
 #           anathema-update-helper it embeds). Default $WORK/companion/Anathema.app. Our own code, no Apple binaries.
 #   output: $DEBDIR/$NAME.companion.tar with root owners and modes:
-#             Applications/Anathema.app            both executables translated by m27aot (x86_64), signed ad hoc
+#             Applications/Anathema.app            its programs translated by m27aot (x86_64), signed ad hoc
 #             Library/Anathema/anathema-update-helper   the copy of the helper launchd runs (root:wheel 0755), outside
 #                                                  the admin writable /Applications; app updates replace it
 #             Library/Anathema/app-version         the app's version, root only: what app updates compare against
@@ -29,7 +29,7 @@ if [ ! -x "$COMPANION_APP/Contents/MacOS/Anathema" ]; then
 	log "WARNING: no companion app at $COMPANION_APP (build it with apps/companion/make-app.sh); this image ships without it"
 	rm -f "$OUT"; exit 0
 fi
-for exe in anathema-update-helper anathema-driver; do
+for exe in anathema-update-helper anathema-driver anathema-flash; do
 	[ -x "$COMPANION_APP/Contents/MacOS/$exe" ] || die "$COMPANION_APP has no $exe (make-app.sh without --no-helper)"
 done
 AOT=${M27AOT:-$WORK/aot-target/release/m27aot}
@@ -37,7 +37,7 @@ AOT=${M27AOT:-$WORK/aot-target/release/m27aot}
 O=$WORK/companion-aot; rm -rf "$O"; mkdir -p "$O"
 cp -R "$COMPANION_APP" "$O/Anathema.app"
 rm -rf "$O/Anathema.app/Contents/_CodeSignature"
-for exe in Anathema anathema-update-helper anathema-driver; do
+for exe in Anathema anathema-update-helper anathema-driver anathema-flash; do
 	src=$COMPANION_APP/Contents/MacOS/$exe
 	[ "$("$AOT" --arch "$src")" = arm64 ] || die "$src is not thin arm64"
 	"$AOT" --dump-ents "$src" > "$O/$exe.ents" 2>/dev/null || true
@@ -49,11 +49,11 @@ for exe in Anathema anathema-update-helper anathema-driver; do
 	rm -rf "$O/$exe.work"
 done
 # weaken what the x86 dyld cache lacks, like 40 does for Apple's binaries
-mkdir -p "$O/ic"; cp "$O/Anathema.x86" "$O/anathema-update-helper.x86" "$O/anathema-driver.x86" "$O/ic/"
-printf 'Applications/Anathema.app/Contents/MacOS/Anathema\tAnathema.x86\nApplications/Anathema.app/Contents/MacOS/anathema-update-helper\tanathema-update-helper.x86\nApplications/Anathema.app/Contents/MacOS/anathema-driver\tanathema-driver.x86\n' > "$O/ic/list.tsv"
+mkdir -p "$O/ic"; cp "$O/Anathema.x86" "$O/anathema-update-helper.x86" "$O/anathema-driver.x86" "$O/anathema-flash.x86" "$O/ic/"
+printf 'Applications/Anathema.app/Contents/MacOS/Anathema\tAnathema.x86\nApplications/Anathema.app/Contents/MacOS/anathema-update-helper\tanathema-update-helper.x86\nApplications/Anathema.app/Contents/MacOS/anathema-driver\tanathema-driver.x86\nApplications/Anathema.app/Contents/MacOS/anathema-flash\tanathema-flash.x86\n' > "$O/ic/list.tsv"
 SRC_ROOT=$SRC_ROOT M27AOT=$AOT PATH="$P/portable/bin:$PATH" python3 "$M27T/importcheck.py" aot "$O/ic" > "$O/importcheck.log" 2> "$O/importcheck.err" \
 	|| { cat "$O/importcheck.err" >&2; die "importcheck failed"; }
-for exe in Anathema anathema-update-helper anathema-driver; do cp "$O/ic/$exe.x86" "$O/Anathema.app/Contents/MacOS/$exe"; done
+for exe in Anathema anathema-update-helper anathema-driver anathema-flash; do cp "$O/ic/$exe.x86" "$O/Anathema.app/Contents/MacOS/$exe"; done
 # sealed last: the seal names the translated programs. SEAL_APP: a built seal_app, for hosts without cargo
 if [ -z "${SEAL_APP:-}" ]; then
 	command -v cargo > /dev/null || die "set SEAL_APP to a built seal_app (crates/anathema-translate/examples), or install cargo"
