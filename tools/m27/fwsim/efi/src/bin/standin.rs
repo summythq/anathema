@@ -35,6 +35,10 @@ fn main() -> Status {
     } else {
         say!("RUN {name}");
         delete(PENDING, &SIM);
+        // a system that stays up until somebody restarts the PC (nextstart.py)
+        while name == "stays" {
+            boot::stall(core::time::Duration::from_secs(1));
+        }
         if name != "ours" && get(SELF_FIRST, &SIM).is_some() {
             self_first();
         }

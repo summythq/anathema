@@ -12,6 +12,8 @@ path = "src/lib.rs"
 # files change by one sector, so that no power cut loses one
 anathema-fat = { path = "../anathema-fat" }
 crc32fast = { version = "1", default-features = false }
+# start.cfg and the boot entries, shared with the start menu and the update helper
+anathema-startcfg = { path = "../anathema-startcfg" }
 
 [dev-dependencies]
 anathema-media = { path = "../anathema-media" }

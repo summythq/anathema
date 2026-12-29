@@ -48,6 +48,12 @@ struct PCFacts {
     var otherSystems: [String] = []
     /// Nil when it isn't known which system starts.
     var startWith: String?
+    /// A sentence about the start that holds from the next restart on, or that didn't work.
+    var startNote: String?
+    /// The next restart goes to this system, once.
+    var startOnce: String?
+    /// Why a choice or "Restart into" didn't happen.
+    var startProblem: String?
     var hardware: [Part] = []
     var unfinished: [NewDriver] = []
     var components: [Component] = []
@@ -112,6 +118,8 @@ enum PCAction {
     case retryGraphics
     /// Get what the cards need from their makers.
     case setUpCards, stopCards, restartForCards
+    /// A system's name, or `PCModel.ask`; and one restart into another system.
+    case chooseStart(String), restartInto(String)
     case tryDriver(DriverFile), keepDriver(AddedDriver), removeDriver(AddedDriver), restartForDrivers, readDriverNotice(Int)
 }
 
@@ -474,6 +482,8 @@ final class PCModel {
     var installerTarget: USBDrive?
     var installerVersion = ""
 
+    func choose(start: String) { source.perform(.chooseStart(start), on: self) }
+    func restart(into system: String) { source.perform(.restartInto(system), on: self) }
     func startUpdate(_ chosen: [Component]) { source.perform(.update(chosen), on: self) }
     func finishUpdate() { source.perform(.finishUpdate, on: self) }
     func undoUpdate() { source.perform(.undoUpdate, on: self) }

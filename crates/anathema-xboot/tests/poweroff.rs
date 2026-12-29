@@ -94,3 +94,9 @@ fn halt_all_cpus_takes_its_reboot_flag_in_edi() {
     // in the prologue, before anything could change edi (the hook's jmp replaces the first 5 bytes)
     assert!(at <= 8, "test edi at +{at}: {:02x?}", &code[..at]);
 }
+
+#[test]
+fn the_start_menu_looks_for_the_shutdown_mark_where_it_is_left() {
+    use anathema_xboot::patches::{LOG_AREA_MAGIC, LOG_AREA_PA};
+    assert_eq!((anathema_startcfg::LOG_AREA_PA, anathema_startcfg::LOG_AREA_MAGIC, anathema_startcfg::HDR_HALT), (LOG_AREA_PA, LOG_AREA_MAGIC, HDR_HALT));
+}

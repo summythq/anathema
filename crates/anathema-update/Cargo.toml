@@ -25,6 +25,8 @@ anathema-rootapply = { path = "../anathema-rootapply" }
 anathema-xboot = { path = "../anathema-xboot" }
 # files change by one sector, so that no power cut loses one
 anathema-fat = { path = "../anathema-fat" }
+# start.cfg, shared with the start menu and the loader
+anathema-startcfg = { path = "../anathema-startcfg" }
 base64 = "0.22"
 ed25519-dalek = "2"
 # the rules of the app's cleaner need look ahead and look behind

@@ -24,6 +24,9 @@ mod model {
         OnceOnly { number: u16, why: String },
         None { why: String },
     }
+    pub fn is_macos_of_ours(other: &str) -> bool {
+        other.starts_with("Earlier macOS") || other.starts_with("Other macOS")
+    }
 }
 use std::fs;
 use std::path::Path;
@@ -50,7 +53,7 @@ fn main() {
         "other" | "macos" => {
             let p = place(3);
             let found: Vec<efi::Loader> = (7..a.len()).step_by(6).map(|i| (i, place(i + 2))).map(|(i, o)| efi::Loader { label: a[i].clone(), partition: o.0, first_lba: o.1, sectors: o.2, unique: o.3, path: a[i + 1].clone(), mbr: false }).collect();
-            let esp = bootmove::Esp { number: p.0, first_lba: p.1, sectors: p.2, unique: p.3 };
+            let esp = bootmove::Esp { number: p.0, first_lba: p.1, sectors: p.2, unique: p.3, label: efi::LABEL };
             let behind: Vec<bcd::Behind> = std::env::var("FWSIM_BEHIND").unwrap_or_default().split(',').map(|w| match w { "there" => bcd::Behind::There, "gone" => bcd::Behind::Gone, _ => bcd::Behind::Unknown }).chain(std::iter::repeat(bcd::Behind::Unknown)).take(found.len()).collect();
             let (seen, first) = efi::seen(vars, &found, &vec![efi::WINDOWS; found.len()], &behind);
             let pick: Option<usize> = std::env::var("FWSIM_PICK").ok().and_then(|p| p.parse().ok());

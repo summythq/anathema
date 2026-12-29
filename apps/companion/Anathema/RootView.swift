@@ -126,10 +126,15 @@ struct RootView: View {
             Text("\(model.notAdded?.why ?? "") Nothing was changed.")
         }
         .alert("Restart into \(model.restartInto ?? "")?", isPresented: Binding { model.restartInto != nil } set: { if !$0 { model.restartInto = nil } }) {
-            Button("Restart") {}
+            Button("Restart") { if let system = model.restartInto { model.restart(into: system) } }
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("Save your work first. Next time, this PC starts the way it usually does.")
+        }
+        .alert("That didn't work", isPresented: Binding { model.facts.startProblem != nil } set: { if !$0 { model.facts.startProblem = nil } }) {
+            Button("OK") {}
+        } message: {
+            Text(model.facts.startProblem ?? "")
         }
     }
 

@@ -4,6 +4,8 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 use anathema_start_menu::*;
+use anathema_startcfg as startcfg;
+use anathema_startcfg::{Cfg, Choice};
 use core::fmt::Write;
 use core::time::Duration;
 use uefi::boot::{self, LoadImageSource, OpenProtocolAttributes, OpenProtocolParams, SearchType};
@@ -314,6 +316,125 @@ fn macos_once() -> bool {
     variable(name, &OURS).is_some() && runtime::delete_variable(name, &OURS).is_ok() && variable(name, &OURS).is_none()
 }
 
+// ---- what the app asked for, and what the PC does by itself ----------------------------------------------------------
+
+/// Sets these lines in start.cfg, only where the file is one sector already: then it is written over in place, and a
+/// power cut leaves the old file or the new one. False: nothing is to be taken as changed.
+fn save(device: Handle, text: &mut String, lines: &[(&str, Option<&str>)]) -> bool {
+    if text.len() != startcfg::LEN {
+        return false;
+    }
+    let Some(new) = startcfg::changed(text, lines) else { return false };
+    if new == *text {
+        return true;
+    }
+    let write = || {
+        let mut fs = boot::open_protocol_exclusive::<SimpleFileSystem>(device).ok()?;
+        let mut root = fs.open_volume().ok()?;
+        let name = CString16::try_from(SETTINGS).ok()?;
+        let mut file = root.open(&name, FileMode::ReadWrite, FileAttribute::empty()).ok()?.into_regular_file()?;
+        file.write(new.as_bytes()).ok()?;
+        file.flush().ok()
+    };
+    let done = write().is_some() && read(device, SETTINGS, 2048).as_deref() == Some(new.as_bytes());
+    if done {
+        *text = new;
+    }
+    done
+}
+
+fn global_words(name: &uefi::CStr16) -> Vec<u16> {
+    words(&variable(name, &VariableVendor::GLOBAL_VARIABLE).unwrap_or_default())
+}
+
+/// Whether a boot entry starts this menu from the partition we are on.
+fn starts_us(n: u16, own: [u8; 16]) -> bool {
+    variable(&boot_name(n), &VariableVendor::GLOBAL_VARIABLE).is_some_and(|v| entry_starts(&v, &own, startcfg::MENU_PATH))
+}
+
+/// The loader asks for one start of this menu after macOS. A PC that still has that request when the menu runs did not
+/// take it away: it goes now, and where it can't, false, and it is never asked for again.
+fn clear_our_next(own: [u8; 16]) -> bool {
+    let global = &VariableVendor::GLOBAL_VARIABLE;
+    let ours = || global_words(cstr16!("BootNext")).first().is_some_and(|n| starts_us(*n, own));
+    if !ours() {
+        return true;
+    }
+    let _ = runtime::delete_variable(cstr16!("BootNext"), global);
+    !ours()
+}
+
+/// The order for what was wanted, read back; where the PC did not keep exactly that, the old one again.
+fn set_order(wanted: Choice, own: [u8; 16], other: u16) -> bool {
+    let order = global_words(cstr16!("BootOrder"));
+    let Some(ours) = find_entry(&order, &entry_numbers(), |n| starts_us(n, own)) else { return false };
+    if order.is_empty() {
+        return false;
+    }
+    let new = startcfg::order_for(&order, ours, other, wanted);
+    let write = |o: &[u16]| {
+        let bytes: Vec<u8> = o.iter().flat_map(|n| n.to_le_bytes()).collect();
+        let _ = runtime::set_variable(cstr16!("BootOrder"), &VariableVendor::GLOBAL_VARIABLE, KEPT, &bytes);
+    };
+    if new != order {
+        write(&new);
+    }
+    let kept = global_words(cstr16!("BootOrder")) == new;
+    if !kept {
+        write(&order);
+    }
+    kept
+}
+
+/// Applies a wanted choice. The request goes first, so that it is never tried twice.
+fn apply_want(device: Handle, text: &mut String, cfg: &Cfg, wanted: Choice, own: Option<[u8; 16]>, other: Option<u16>) {
+    let was = if cfg.macos_first { "macos" } else { "other" };
+    let default = match wanted {
+        Choice::Ask => was,
+        c => c.word(),
+    };
+    let ask = if wanted == Choice::Ask { "1" } else { "0" };
+    if !save(device, text, &[("want", None), ("refused", None), ("default", Some(default)), ("ask", Some(ask))]) {
+        return;
+    }
+    if !own.zip(other).is_some_and(|(own, other)| set_order(wanted, own, other)) {
+        let ask = if cfg.ask { "1" } else { "0" };
+        save(device, text, &[("default", Some(was)), ("ask", Some(ask)), ("refused", Some("1"))]);
+    }
+}
+
+/// Writes down what the PC does by itself now, for the app to show.
+fn note_starts(device: Handle, text: &mut String, cfg: &Cfg, own: [u8; 16]) {
+    let first = global_words(cstr16!("BootOrder")).into_iter().find_map(|n| variable(&boot_name(n), &VariableVendor::GLOBAL_VARIABLE).filter(|v| entry_active(v)));
+    let ours = first.as_ref().is_some_and(|v| entry_starts(v, &own, startcfg::MENU_PATH));
+    let other = first.as_ref().is_some_and(|v| entry_starts(v, &cfg.partition, &cfg.path));
+    let starts = startcfg::starts(ours, other, cfg);
+    if starts != cfg.starts {
+        save(device, text, &[("starts", starts.map(Choice::word))]);
+    }
+}
+
+/// Whether macOS was shut down just now: it ends in a reset, and the loader then turns the PC off.
+fn shut_down() -> bool {
+    // SAFETY: plain RAM on every PC the loader runs on, which reads it at each start
+    unsafe {
+        let at = startcfg::LOG_AREA_PA as *const u8;
+        core::ptr::read_volatile(at.cast::<[u8; 8]>()) == *startcfg::LOG_AREA_MAGIC && core::ptr::read_volatile(at.add(startcfg::HDR_HALT as usize)) == 1
+    }
+}
+
+/// A moment in which any key means "show me the menu" instead of what was asked for in the app.
+fn key_pressed_within(screen: &mut Screen, what: &str) -> bool {
+    screen.show(&[(what.into(), false), ("Press any key for the menu.".into(), false)]);
+    for _ in 0..30 {
+        if key().is_some() {
+            return true;
+        }
+        boot::stall(Duration::from_millis(100));
+    }
+    false
+}
+
 // ---- drawing: our own letters, scaled to the screen ------------------------------------------------------------------
 
 /// The lines as the firmware's own text. A console that is not there or reports an error (no display, a serial line that
@@ -563,8 +684,10 @@ fn refused(status: Status) -> bool {
 }
 
 pub fn run() -> Status {
-    // the installer knows the program as the menu by this text, so it has to stay in it
+    // the installer knows the program as the menu by this text, so it has to stay in it; the update helper knows by
+    // the other that it follows the app's requests
     core::hint::black_box(MARKER);
+    core::hint::black_box(startcfg::MENU_KNOWS);
     // OpenCore decides what starts, and asking the firmware to restart into it only comes back here. "Not found" makes
     // it go on to its own choice or its picker; "success" would start us again for ever with the picker off
     if under_opencore() {
@@ -573,8 +696,19 @@ pub fn run() -> Status {
     // the input is not reset: a key pressed while the firmware was starting counts
     let _ = boot::set_watchdog_timer(0, 0x10000, None);
     let own = boot::open_protocol_exclusive::<LoadedImage>(boot::image_handle()).ok().and_then(|l| l.device());
-    let text = own.and_then(|d| read(d, SETTINGS, 2048)).and_then(|b| String::from_utf8(b).ok());
-    let settings = text.as_deref().and_then(parse);
+    let mut text = own.and_then(|d| read(d, SETTINGS, 2048)).and_then(|b| String::from_utf8(b).ok());
+    let own_partition = own.and_then(|d| boot::open_protocol_exclusive::<DevicePath>(d).ok()).and_then(|p| partition_signature(&p));
+    let mut settings = text.as_deref().and_then(parse);
+    let cfg = text.as_deref().and_then(startcfg::read);
+    // first of all: the request for this start must not stay for a later one
+    let stuck = own_partition.is_some_and(|p| !clear_our_next(p)) || variable(cstr16!("AnathemaNoNext"), &OURS).is_some();
+    if stuck {
+        let _ = runtime::set_variable(cstr16!("AnathemaNoNext"), &OURS, KEPT, &[1]);
+        if let (Some(d), Some(t)) = (own, text.as_mut()) {
+            save(d, t, &[("next", Some("off"))]);
+        }
+    }
+    let cfg = cfg.filter(|c| !c.off && !stuck);
     let unread = text.as_deref().and_then(parse_unread);
     let macos = |screen: &mut Screen| {
         screen.show(&[("Starting macOS".into(), false)]);
@@ -591,7 +725,8 @@ pub fn run() -> Status {
     let mut screen = Screen::open();
     // the other system, if its file is where the settings say
     let other_volume = settings.as_ref().and_then(|s| wait_for(|| volume(s.partition, &s.path)));
-    let other = settings.as_ref().filter(|_| other_volume.is_some());
+    let found = settings.clone();
+    let other = found.as_ref().filter(|_| other_volume.is_some());
     // is the other drive in this PC at all (a stick that was taken out is not), and can it be read? One that is there
     // without the file is Here
     let drive = match (&settings, &unread) {
@@ -640,7 +775,26 @@ pub fn run() -> Status {
     if own.is_some() && sizes(&screen.modes().0).len() > 1 {
         items.push(Item::Size);
     }
-    let macos_first = macos_once() | settings.as_ref().is_some_and(|s| s.macos_first) | unread.as_ref().is_some_and(|u| u.macos);
+    // what the app asked for. A request is gone from the file before it is followed, and one that can't be taken out is
+    // not followed
+    let (mut once, mut asks) = (None, false);
+    if let (Some(d), Some(t), Some(mut c)) = (own, text.as_mut(), cfg) {
+        if c.once.is_some() && save(d, t, &[("once", None)]) {
+            once = c.once;
+        }
+        if let Some(wanted) = c.want {
+            apply_want(d, t, &c, wanted, own_partition, entry);
+            c = startcfg::read(t).unwrap_or(c);
+        }
+        if let Some(p) = own_partition {
+            note_starts(d, t, &c, p);
+        }
+        asks = c.ask;
+        settings = parse(t);
+    }
+    let shut_down = text.as_deref().and_then(startcfg::read).is_some_and(|c| !c.off) && !stuck && shut_down();
+    let once_macos = macos_once();
+    let macos_first = once_macos | settings.as_ref().is_some_and(|s| s.macos_first) | unread.as_ref().is_some_and(|u| u.macos);
     let place = |items: &[Item], i: Item| items.iter().position(|x| *x == i);
     // did we come straight back from asking for the other system?
     let previous = last_attempt();
@@ -695,12 +849,29 @@ pub fn run() -> Status {
     }
     // a countdown only to what was chosen
     let other_ready = note.is_empty() && items[at] == Item::Other;
-    let mut left = counts_down(settings.is_some() || unread.is_some(), macos_first, other_ready, alone, stop).then_some(SECONDS * 10);
+    let waits = asks && !once_macos && !alone;
+    let mut left = (!waits && counts_down(settings.is_some() || unread.is_some(), macos_first, other_ready, alone, stop)).then_some(SECONDS * 10);
     // where it asks and macOS is the only thing to start, restarting is the way to the PC's boot menu
     if !note.is_empty() || unread.as_ref().is_some_and(|u| !u.macos) {
         items.push(Item::Restart);
     }
     let name = settings.as_ref().map(|s| s.name.clone()).unwrap_or_default();
+    // after a shutdown nothing is chosen: on to the loader, which turns the PC off
+    if shut_down {
+        remember(None);
+        if let Some(status) = macos(&mut screen) {
+            note = not_started("macOS", true, refused(status));
+        }
+    }
+    // asked for in the app a moment ago: no countdown, but a key still brings the menu
+    let mut asked_for = match once.filter(|_| !shut_down && !stop) {
+        Some(Choice::MacOs) => Some((Item::MacOs, String::from("Starting macOS"))),
+        Some(Choice::Other) if other.is_some() && entry.is_some() => Some((Item::Other, format!("Restarting into {}", short(&name)))),
+        _ => None,
+    };
+    if asked_for.as_ref().is_some_and(|(_, what)| key_pressed_within(&mut screen, what)) {
+        (asked_for, left) = (None, None);
+    }
     loop {
         let mut lines: Vec<(String, bool)> = vec![];
         match left {
@@ -727,8 +898,10 @@ pub fn run() -> Status {
             let windows = settings.as_ref().is_some_and(|s| is_windows(&s.path));
             lines.extend(help(items.get(at).copied().unwrap_or(Item::MacOs), windows).map(|l| (l.into(), false)));
         }
-        screen.show(&lines);
-        let mut chosen = None;
+        let mut chosen = asked_for.take().map(|(item, _)| item);
+        if chosen.is_none() {
+            screen.show(&lines);
+        }
         let mut redraw = false;
         // by a key, and not by the countdown running out
         let mut by_hand = false;

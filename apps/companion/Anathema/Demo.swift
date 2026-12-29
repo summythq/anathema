@@ -170,6 +170,8 @@ final class DemoSource: PCSource {
             model.updating = []
             model.updateStep = .waiting
             model.restarted()
+        case .chooseStart(let system): model.startWith = system
+        case .restartInto: break
         case .saveNow: model.saves.insert(Save(.byYou, version: model.version, .now, bytes: 400_000_000, versions: versions(model)), at: 0)
         case .makeInstaller(let drive, let version): write(drive, version, model)
         case .stopInstaller: flashing?.cancel()

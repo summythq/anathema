@@ -94,6 +94,10 @@ impl Paths {
     pub fn graphics_records(&self) -> [PathBuf; 2] {
         ["nvclean", "anathema-hsw"].map(|d| self.abs(&format!("/private/var/db/{d}.accel")))
     }
+    /// Which system starts, for the app to read (`start`).
+    pub fn start(&self) -> PathBuf {
+        self.abs("/Library/Anathema/Updates/start.json")
+    }
     /// There while the start menu starts macOS first for an update's sake, though another system is first there (`menu`).
     pub fn other_first(&self) -> PathBuf {
         self.abs("/Library/Anathema/Updates/other-first")

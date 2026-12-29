@@ -10,6 +10,7 @@ final class RealSource: PCSource {
     var abilities: Abilities {
         var all: Abilities = [.checkForUpdates, .send]
         if installing.ready() { all.insert(.update) }
+        if startSystem != nil, !installing.needsAdministrator() { all.formUnion([.chooseStart, .restartInto]) }
         if driversOffered { all.formUnion(drivers.isThere ? [.driversPage, .addDrivers, .tryListed] : .driversPage) }
         return all
     }
@@ -18,6 +19,10 @@ final class RealSource: PCSource {
     var driversOffered = true
 
     let installing: Installing
+
+    /// Which system starts, where the helper says it can be changed.
+    var starting = PCStart()
+    private var startSystem: StartSystem?
 
     let drivers: DriverService
     /// The signed release of drivers, asked for with "Check Now", and when the page is opened at most once an hour.
@@ -177,7 +182,57 @@ final class RealSource: PCSource {
         let reading = await Task.detached(priority: .userInitiated) { PCEngine.read(appVersion: version) }.value
         var facts = Self.facts(from: reading, appVersion: version, battery: Self.hasBattery)
         facts.usbDrives = await usbDrives()
+        startSystem = starting.read()
+        Self.apply(startSystem, to: &facts)
         return facts
+    }
+
+    func readStart(_ model: PCModel) async {
+        let found = starting.read()
+        guard found != startSystem else { return }
+        startSystem = found
+        Self.apply(found, to: &model.facts)
+    }
+
+    /// Without it the page keeps the other systems that were seen, and says how to start them.
+    static func apply(_ start: StartSystem?, to facts: inout PCFacts) {
+        guard let start else {
+            (facts.startWith, facts.startNote, facts.startOnce) = (nil, nil, nil)
+            return
+        }
+        let name = start.name
+        func shown(_ c: StartSystem.Choice) -> String { c == .macos ? "macOS" : c == .ask ? PCModel.ask : name }
+        facts.otherSystems = [name]
+        facts.startWith = (start.want ?? start.starts).map(shown)
+        facts.startOnce = start.once ? name : nil
+        facts.startNote = if let want = start.want {
+            want == .ask ? "This PC asks which system to start from the next restart on." : "This PC starts with \(shown(want)) from the next restart on."
+        } else if start.refused {
+            "Your PC didn't keep that choice. Change the order in the PC's setup screen (often called BIOS), or pick a system in its boot menu while it starts."
+        } else {
+            nil
+        }
+    }
+
+    func chooseStart(_ system: String, on model: PCModel) {
+        let choice: StartSystem.Choice = system == PCModel.ask ? .ask : system == "macOS" ? .macos : .other
+        let starting = starting
+        Task {
+            model.facts.startProblem = await starting.choose(choice)
+            await readStart(model)
+        }
+    }
+
+    func restartOnce(on model: PCModel) {
+        let starting = starting
+        Task {
+            if let problem = await starting.once() {
+                model.facts.startProblem = problem
+                return
+            }
+            await readStart(model)
+            if !installing.restart() { model.facts.startProblem = "This PC didn't accept the restart. Choose Restart from the Apple menu." }
+        }
     }
 
     nonisolated static func facts(from r: PCReading, appVersion: String, battery: Bool = false) -> PCFacts {
@@ -284,6 +339,8 @@ final class RealSource: PCSource {
         case .stopMaking: stopMaking(on: model)
         case .placeUpdate: placeUpdate(on: model)
         case .retryGraphics: retryGraphics(on: model)
+        case .chooseStart(let system): chooseStart(system, on: model)
+        case .restartInto: restartOnce(on: model)
         case .sawUpdates: notes.tell(answer?.names ?? [])
         case .automaticChanged: lookDaily()
         case .setUpCards, .stopCards, .restartForCards: performCards(action, on: model)

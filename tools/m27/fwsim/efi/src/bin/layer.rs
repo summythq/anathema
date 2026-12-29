@@ -130,11 +130,21 @@ mod writes {
 
     const WATCHED: &uefi::CStr16 = uefi::cstr16!("AnathemaCameBack");
     static REAL: AtomicUsize = AtomicUsize::new(0);
+    /// a board that says yes to a new boot order and keeps the old one
+    pub static KEEPS_ORDER: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+    /// and one that says yes to taking BootNext away and keeps it
+    pub static HOLDS_NEXT: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
     type SetVariable = unsafe extern "efiapi" fn(*const u16, *const Guid, VariableAttributes, usize, *const u8) -> Status;
 
     unsafe extern "efiapi" fn set_variable(name: *const u16, vendor: *const Guid, a: VariableAttributes, size: usize, data: *const u8) -> Status {
         if size > 0 && uefi::CStr16::from_ptr(name.cast()) == WATCHED {
             say!("WRITE {WATCHED}");
+        }
+        if KEEPS_ORDER.load(Relaxed) && uefi::CStr16::from_ptr(name.cast()) == uefi::cstr16!("BootOrder") {
+            return Status::SUCCESS;
+        }
+        if size == 0 && HOLDS_NEXT.load(Relaxed) && uefi::CStr16::from_ptr(name.cast()) == uefi::cstr16!("BootNext") {
+            return Status::SUCCESS;
         }
         let real: SetVariable = core::mem::transmute(REAL.load(Relaxed));
         real(name, vendor, a, size, data)
@@ -166,6 +176,8 @@ fn main() -> Status {
     let cold = args.next() == Some("cold");
     let mut pc = Pc { quirks, d: Drives::new() };
     writes::install();
+    writes::KEEPS_ORDER.store(pc.has("keep-order"), core::sync::atomic::Ordering::Relaxed);
+    writes::HOLDS_NEXT.store(pc.has("holds-next"), core::sync::atomic::Ordering::Relaxed);
 
     // OVMF's own setup program is not something a board lists between the systems
     for n in entries() {

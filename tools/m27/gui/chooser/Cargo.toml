@@ -9,6 +9,10 @@ description = "The start menu on Anathema's boot partition, where another system
 # built on its own for x86_64-unknown-uefi; `cargo test` runs the rules on the host
 [workspace]
 
+[dependencies]
+# start.cfg and the boot entries, shared with the loader and the update helper
+anathema-startcfg = { path = "../../../../crates/anathema-startcfg" }
+
 [target.'cfg(target_os = "uefi")'.dependencies]
 uefi = { version = "0.42", features = ["alloc", "global_allocator", "panic_handler"] }
 

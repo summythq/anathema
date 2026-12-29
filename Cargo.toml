@@ -12,6 +12,7 @@ members = [
     "crates/anathema-migrate",
     "crates/anathema-mediapack",
     "crates/anathema-rootapply",
+    "crates/anathema-startcfg",
     "crates/anathema-setup",
     "crates/anathema-test",
     "crates/anathema-translate",

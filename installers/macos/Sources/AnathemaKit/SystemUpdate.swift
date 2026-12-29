@@ -553,7 +553,7 @@ public struct UpdateStager: Sendable {
 public enum HelperAction: String, Codable, Sendable { case apply, rollback, confirm, applyApp = "apply-app", stageDrivers = "stage-drivers",
     unstageDrivers = "unstage-drivers", wantBuild = "want-build", cancelBuild = "cancel-build",
     exportLogs = "export-logs", retryGraphics = "retry-graphics",
-    prepare, stopPrepare = "stop-prepare" }
+    prepare, stopPrepare = "stop-prepare", startChoose = "start-choose", startOnce = "start-once" }
 
 public enum HelperState: String, Sendable {
     case idle, working, done, failed, rolledBack = "rolled-back", confirmed, relaunch, unknown
@@ -562,7 +562,11 @@ public enum HelperState: String, Sendable {
 public struct HelperRequest: Codable, Equatable, Sendable {
     public var action: HelperAction
     public var staged: String?
-    public init(action: HelperAction, staged: String? = nil) { self.action = action; self.staged = staged }
+    /// For `startChoose`: macos, other or ask.
+    public var choice: String?
+    public init(action: HelperAction, staged: String? = nil, choice: String? = nil) {
+        self.action = action; self.staged = staged; self.choice = choice
+    }
 }
 
 public enum RFC3339 {

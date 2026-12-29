@@ -1,4 +1,5 @@
 import AnathemaEngine
+import AnathemaKit
 import AppKit
 import Foundation
 import Testing
@@ -132,5 +133,49 @@ import Testing
         #expect(pc.part("Graphics")?.model == "Graphics card" && pc.part("Graphics")?.problem != nil)
         #expect(pc.part("Ethernet")?.problem == nil && pc.part("Ethernet")?.canTurnOff == false)
         #expect(pc.driversToTry(for: pc.part("Graphics")!).isEmpty)
+    }
+}
+
+/// Which system starts, as the helper publishes it.
+@Suite struct StartTests {
+    private func facts(_ start: StartSystem?) -> PCFacts {
+        var facts = PCFacts()
+        facts.otherSystems = ["Windows"]
+        RealSource.apply(start, to: &facts)
+        return facts
+    }
+
+    @Test func withoutTheHelpersWordNothingIsChosen() {
+        let none = facts(nil)
+        #expect(none.startWith == nil && none.startNote == nil && none.otherSystems == ["Windows"])
+    }
+
+    @Test func whatThePCDoesIsShownAndAWishIsSaidToComeLater() {
+        let name = "Windows on 500 GB Samsung drive"
+        #expect(facts(StartSystem(other: name, starts: .other)).startWith == "Windows")
+        #expect(facts(StartSystem(other: name)).startWith == nil)
+        let wished = facts(StartSystem(other: name, starts: .other, want: .macos))
+        #expect(wished.startWith == "macOS" && wished.startNote == "This PC starts with macOS from the next restart on.")
+        let refused = facts(StartSystem(other: name, starts: .other, refused: true))
+        #expect(refused.startWith == "Windows" && refused.startNote?.hasPrefix("Your PC didn't keep that choice.") == true)
+        #expect(facts(StartSystem(other: name, starts: .macos, once: true)).startOnce == "Windows")
+    }
+
+    /// Search and the menu bar follow the abilities.
+    @Test func theChoiceAppearsWithTheHelpersWord() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("start-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let paths = HelperPaths(requests: root.appendingPathComponent("requests"), status: root.appendingPathComponent("status.json"),
+                                installJSON: root.appendingPathComponent("install.json"), preinstalledDaemon: root.appendingPathComponent("daemon"))
+        let source = RealSource(installing: Installing(ready: { false }, install: { _, _, _ in .paused }, undo: { _ in .paused },
+                                                       lastResult: { nil }, earlier: { nil }))
+        source.starting = PCStart(channel: HelperChannel(paths: paths))
+        let model = PCModel(source: source)
+        model.facts.otherSystems = ["Windows"]
+        #expect(!model.can(.restartInto) && model.found("Restart into").isEmpty)
+        try Data(#"{"available":true,"other":"Windows on a drive","starts":"other"}"#.utf8).write(to: root.appendingPathComponent("start.json"))
+        await source.readStart(model)
+        #expect(model.can(.chooseStart) && model.can(.restartInto) && model.startWith == "Windows")
+        #expect(!model.found("Restart into").isEmpty && !model.found("Which system starts").isEmpty)
     }
 }

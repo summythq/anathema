@@ -6,10 +6,12 @@ use crate::blockdev::Dev;
 use crate::esp::EspOpener;
 use crate::manifest::{self, Manifest};
 use crate::revoked::Channel;
+use crate::start::Ask;
 use crate::trial::Trial;
 use crate::state::*;
 use crate::system::{Parts, BOOT_FILES};
 use crate::trustlist;
+use anathema_startcfg::Choice;
 use anathema_xboot::update::{is_ours, knows_two_places, spare_stays, started_from, LOADER, NEW_DRIVERS, OWN_LOADER};
 use ed25519_dalek::VerifyingKey;
 use serde_json::{json, Value};
@@ -199,7 +201,7 @@ pub(crate) fn copy_checked(root: &Root, from: &str, to: &str) -> Result<(), Stri
 }
 
 /// The same with these bytes.
-fn write_checked(root: &Root, data: &[u8], to: &str) -> Result<(), String> {
+pub(crate) fn write_checked(root: &Root, data: &[u8], to: &str) -> Result<(), String> {
     remove_if(root, to)?;
     let mut f = root.create_file(to).map_err(|e| format!("create {to}: {e}"))?;
     f.write_all(data).map_err(|e| format!("write {to}: {e}"))?;
@@ -1273,6 +1275,7 @@ impl<'a> Updater<'a> {
         let begun = std::cell::Cell::new(false);
         // a request that comes during the trial of a new system goes first, then the trial goes on
         while self.process_once(&mut out, &begun) {}
+        self.publish_start(None);
         #[cfg(unix)]
         if let Err(e) = self.system().meet_apps() {
             self.log(&format!("new apps: {e}"));
@@ -1326,13 +1329,24 @@ impl<'a> Updater<'a> {
             }
         }
         reqs.sort();
-        // Handing over logs is not an update job: it must not stand in the way of confirming one.
+        // Handing over logs is not an update job, and neither is which system starts: they must not stand in the way of
+        // confirming one.
         reqs.retain(|(_, p, body)| {
             let v: Option<Value> = serde_json::from_slice(body).ok();
-            if v.as_ref().and_then(|v| v["action"].as_str()) != Some("export-logs") {
+            let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let action = v.as_ref().and_then(|v| v["action"].as_str());
+            if let Some(action @ ("start-choose" | "start-once")) = action {
+                let ask = match action {
+                    "start-once" => Some(Ask::Once),
+                    _ => v.as_ref().and_then(|v| v["choice"].as_str()).and_then(Choice::of).map(Ask::Always),
+                };
+                let _ = fs::remove_file(p);
+                out.push(self.ask_start(&name, ask));
+                return false;
+            }
+            if action != Some("export-logs") {
                 return true;
             }
-            let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             let owner = owner_of(p);
             let _ = fs::remove_file(p);
             out.push(match owner {

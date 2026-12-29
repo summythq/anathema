@@ -7,6 +7,8 @@ extern crate alloc;
 
 #[cfg(target_os = "uefi")]
 mod apple_set_os;
+#[cfg(target_os = "uefi")]
+mod boot_next;
 
 #[cfg(target_os = "uefi")]
 #[uefi::prelude::entry]
@@ -2401,6 +2403,8 @@ mod uefi_app {
         let prev_log = prev.as_ref().map(|p| p.raw_log()).unwrap_or_default();
         println!("previous kernel log: {} bytes", prev_log.len());
 
+        // before anything here can restart or turn off the PC: the start after this one goes through the start menu
+        let next = crate::boot_next::ask_for_the_menu();
         let mut update_note = String::new();
         if with_volume(|v| anathema_xboot::update::mend(v, &mut update_note)) {
             print!("{}", update_note);
@@ -2437,6 +2441,9 @@ mod uefi_app {
             };
         }
         checkpoint!("ESP open; previous trail: {}; previous kernel log: {} bytes", prev_trail, prev_log.len());
+        if fs.read(cstr16!("\\anathema\\next.txt")).ok().as_deref() != Some(next.as_bytes()) {
+            let _ = fs.write(cstr16!("\\anathema\\next.txt"), next.as_bytes());
+        }
         let note: &[u8] = b"no kernel log from a previous run found in RAM\n";
         let _ = fs.write(
             cstr16!("\\anathema\\kernel-prev.log"),

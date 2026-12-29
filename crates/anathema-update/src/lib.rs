@@ -45,6 +45,7 @@ pub mod share;
 pub mod sleep_switch;
 #[cfg(unix)]
 pub mod staging;
+mod start;
 pub mod state;
 #[cfg(unix)]
 pub mod system;

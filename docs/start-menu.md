@@ -47,9 +47,23 @@ flowchart TD
 
 ## Changing your mind
 
-Make a USB drive with the newest app and start your PC from it. Go on until "Choose a drive". At the drive with macOS, click "Change which system starts first…". This erases nothing.
+In the Anathema app, open Startup Disk. You can pick macOS, your other system, or "Ask every time", and restart into the other system once. It takes an administrator's account.
+
+The page offers this only when the start menu on the PC is new enough. A system update does not replace the start menu, the installer does. Otherwise, make a USB drive with the newest app and start your PC from it. Go on until "Choose a drive". At the drive with macOS, click "Change which system starts first…". This erases nothing.
 
 For what to do when the wrong system starts, see [troubleshooting](troubleshooting.md#which-system-starts).
+
+## After macOS, the menu shows once
+
+macOS cannot reach the firmware's settings. So each time the loader starts macOS beside another system, it asks the firmware for one start of the start menu. That means:
+
+- **The first restart or power-on after macOS shows the menu**, also where your other system is first. It counts down as usual, then the other system starts.
+- **Your choice from the app is applied there.** The menu changes the boot order itself and reads it back. If the PC did not keep it, the old order is put back and the app says so.
+- **"Restart into Windows"** starts it without a countdown, one time. Any key brings the menu instead.
+- **Shutting down macOS still turns the PC off.** The menu passes a shutdown straight on.
+- **While an update is going in**, the menu starts macOS, and the app cannot change the choice.
+
+To turn all of this off on one PC, add the line `next=off` to `\anathema\start.cfg`. Running the installer's "Change which system starts first" writes the file anew.
 
 ## Where it lives
 
@@ -58,6 +72,7 @@ For what to do when the wrong system starts, see [troubleshooting](troubleshooti
 | `\EFI\Anathema\menu.efi` | the start menu, started by Anathema's boot entry |
 | `\EFI\BOOT\BOOTX64.EFI` | the standard start-up file, a copy of the menu |
 | `\EFI\Anathema\BOOTX64.EFI` | the loader that starts macOS |
-| `\anathema\start.cfg` | your choice and where the other system is |
+| `\anathema\start.cfg` | your choice, where the other system is, and what the app asked for |
+| `\anathema\next.txt` | written by the loader: whether the next start goes through the menu |
 
-The source is in `tools/m27/gui/chooser` (the menu) and `tools/m27/gui/installer/src/efi.rs` (the boot entries).
+The source is in `tools/m27/gui/chooser` (the menu), `crates/anathema-startcfg` (the settings file) and `tools/m27/gui/installer/src/efi.rs` (the boot entries).
