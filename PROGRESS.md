@@ -76,6 +76,10 @@ These were in the status table before. They have been tried in QEMU and on the m
 
 Newest first. One line per milestone, finding or fix, with the date. Link commits or pull requests where you can.
 
+### 2026-12-29
+
+- **SECURITY: this relaxes a check.** Screenshots work: Cmd-Shift-3, 4 and 5 all ended in "Unable to capture desktop image". `screencapture` may take a picture if the program that started it (SystemUIServer) holds `kTCCServiceScreenCapture`. Apple's Quarantine.kext tells tccd what that program holds, but it reads the entitlements object of the signature, which AMFI sets on a Mac and AnathemaAMFI never did, so tccd saw none. AnathemaAMFI now sets it (anathema-drivers#2), and tccd can allow a request by the entitlements of the responsible program, as on a Mac. 26C62 in QEMU, new installation from main: a file on the desktop for each of the three. `screencapture` over ssh, from a launchd job and from an ad-hoc program is still refused, an ad-hoc program claiming the entitlement does not start.
+
 ### 2026-12-27
 
 - usb stick for developers: `install-to-disk.sh diskNsM` now refuses a drive that holds any partition besides the target, its EFI partition and the stick's own, before it erases anything: erasing one partition with diskutil can drop a Windows recovery partition's entry from the partition table (found by Knaphixis on an HP laptop, reproduced in macOS 27.3 VMs). Seen in 27.3 in two VMs with simulated drives: 19 of 19 such drives refused, tables and samples of the other partitions unchanged; a drive with only an EFI partition and the target still installs (copy step shortened). Known and older than this: whole-drive mode erases first and then stops when the stick's EFI partition is larger than the 200 MiB one diskutil makes. The graphical installer doesn't use this script.
