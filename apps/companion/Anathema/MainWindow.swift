@@ -52,6 +52,8 @@ final class MainWindow {
     /// Opens it, or brings it to the front. False before there is anything to open it with.
     @discardableResult func show() -> Bool {
         guard open != nil || window != nil else { return false }
+        // at the login macOS may make no window at all, so this can be the first one: it stays
+        closeWhenThere = false
         opened()
         open?(id: "main")
         window?.deminiaturize(nil)
