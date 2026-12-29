@@ -15,7 +15,7 @@ A macOS 27 app: Swift 6, arm64. On a PC it is translated to x86_64 by m27aot whe
     swift test --package-path Engine
     xcodebuild test -project Anathema.xcodeproj -scheme Tests -destination 'platform=macOS,arch=arm64'
 
-The version in the Xcode project is `SYSTEM_VERSION` of `anathema-rootapply`; change both together.
+The version in the Xcode project is the app's. It is `SYSTEM_VERSION` of `anathema-rootapply`, or one patch ahead for an update of the app alone. `make-app.sh` builds with `SYSTEM_VERSION` unless `VERSION` is set, so an app update is built with its version there.
 
 ## Updates
 

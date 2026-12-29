@@ -424,12 +424,16 @@ mod tests {
             ("the floor of system updates", include_str!("../../../tools/release/system-update.sh"), "\nBOOT_FROM=$(sed -n 's/^pub const FIRST_WITH_LIST: &str = ".into()),
             ("the image from a bundle", include_str!("../../../tools/m27/gui/image/pack-from-bundle.sh"), "[ \"${release%%-*}\" = \"$want\" ] || ".into()),
             ("the release workflow", include_str!("../../../.github/workflows/installer-release.yml"), "== \"$system\" || -n ${BASH_REMATCH[2]} ]] || ".into()),
-            // the Xcode project has the number written in: change it together with SYSTEM_VERSION
-            ("the companion app", include_str!("../../../apps/companion/Anathema.xcodeproj/project.pbxproj"), format!("MARKETING_VERSION = {system};")),
             ("image", include_str!("../../../tools/m27/gui/installer/Cargo.toml"), format!("version = \"{v}\"")),
             ("image loader", include_str!("../../../tools/m27/gui/stub/Cargo.toml"), format!("version = \"{v}\"")),
         ] {
             assert!(text.contains(&line), "{file} is not {v}");
+        }
+        // the Xcode project has the companion app's number written in. The app updates itself, so it can be one patch
+        // ahead of the system; never behind it
+        for app in include_str!("../../../apps/companion/Anathema.xcodeproj/project.pbxproj").split("MARKETING_VERSION = ").skip(1) {
+            let app = app.split(';').next().unwrap();
+            assert!(app == system || number(app) == [&number(system)[..2], &[number(system)[2] + 1][..]].concat(), "the companion app ({app}) does not go with the system ({system})");
         }
     }
 
