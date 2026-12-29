@@ -25,6 +25,7 @@ or git.
 - [ ] A system update's version is higher than that of the newest installer: an installed system is named after the
       installer that made it
 - [ ] Build and sign with `tools/release/system-update.sh` or `app-update.sh`
+- [ ] App update 0.1.6: `app-update.sh --min-from 0.1.3` (older installs are untested)
 - [ ] The `revoked` release is published
 
 ## The drivers
