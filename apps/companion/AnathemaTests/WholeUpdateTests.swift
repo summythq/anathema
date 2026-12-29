@@ -256,6 +256,11 @@ import Testing
         #expect(state.covered)
     }
 
+    /// The app that opens at login is there, and has looked, before the daily check does anything.
+    @Test @MainActor func theDailyCheckComesAfterTheAppAtLogin() {
+        #expect(Duration.seconds(CheckJob.settle) > RealSource.afterLogin)
+    }
+
     /// The daily check is no second Anathema in the Dock.
     @Test @MainActor func theDailyCheckStaysOutOfTheDock() {
         let info = NSMutableDictionary(dictionary: ["CFBundleIdentifier": "net.summyt.anathema"])

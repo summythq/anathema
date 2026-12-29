@@ -90,6 +90,8 @@ public extension UpdateAnswer {
 /// the older calls of the same framework.
 public struct CheckJob: Sendable {
     static let label = "net.summyt.anathema.update-check"
+    /// How long the check waits before it does anything: longer than the app waits for its first look after a login.
+    public static let settle: TimeInterval = 3 * 60
 
     /// `~/Library/LaunchAgents`, written by the app.
     var folder = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/LaunchAgents", isDirectory: true)

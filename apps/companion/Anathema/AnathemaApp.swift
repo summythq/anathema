@@ -14,6 +14,9 @@ enum Start {
         // launchd runs this at login and every two hours. Mostly there is nothing to do, and then it ends before the screen knows of it.
         // A card's missing files are looked for every time, without the network and whatever is set for updates
         if CommandLine.arguments.contains(DailyCheck.argument) {
+            // launchd starts this at the login too. Once it touched the screen, macOS would take it for the running app and
+            // not start the one that opens at login. So it waits, without touching it, until that one is there
+            Thread.sleep(forTimeInterval: CheckJob.settle)
             guard DriverService().isThere || UpdateNotes(.standard).wantsLook(at: .now) else { exit(0) }
             CheckProgram.run()
         }
