@@ -131,6 +131,7 @@ final class DemoSource: PCSource {
 
     func read() async -> PCFacts { first.facts }
     func usbDrives() async -> [USBDrive] { first.facts.usbDrives }
+    let usbListFailed = false
 
     func now(_ part: Part, in situation: PCModel.Situation) -> Part {
         situation == .problem && part.name == "Sound" ? part.now(.broken, "Stopped working after your last restart.") : part
@@ -173,6 +174,7 @@ final class DemoSource: PCSource {
         case .chooseStart(let system): model.startWith = system
         case .restartInto: break
         case .saveNow: model.saves.insert(Save(.byYou, version: model.version, .now, bytes: 400_000_000, versions: versions(model)), at: 0)
+        case .openInstaller: break
         case .makeInstaller(let drive, let version): write(drive, version, model)
         case .stopInstaller: flashing?.cancel()
         case .newInstaller: model.flashStep = .choosing

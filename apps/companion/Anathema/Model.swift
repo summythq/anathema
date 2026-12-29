@@ -110,7 +110,7 @@ struct PCFacts {
 
 /// What a person can ask for.
 enum PCAction {
-    case update([Component]), finishUpdate, goBack(Save), saveNow, makeInstaller(USBDrive, version: String), stopInstaller, newInstaller, checkAgain, undoUpdate
+    case update([Component]), finishUpdate, goBack(Save), saveNow, openInstaller, makeInstaller(USBDrive, version: String), stopInstaller, newInstaller, checkAgain, undoUpdate
     /// Stop making the files of a whole update, and put them in place once they are made.
     case stopMaking, placeUpdate
     /// The offers were on the screen, and the automatic look was switched on or off.
@@ -134,6 +134,8 @@ protocol PCSource: AnyObject {
     func loaded(_ model: PCModel)
     func read() async -> PCFacts
     func usbDrives() async -> [USBDrive]
+    /// The last look for USB drives didn't work.
+    var usbListFailed: Bool { get }
     /// Looks at a driver file and changes nothing.
     func inspect(_ url: URL) async -> DriverFile
     /// The same for one of the signed release, which is downloaded first.
@@ -210,7 +212,7 @@ final class PCModel {
         set {
             facts.usbDrives = newValue
             // a drive that is pulled out is not written any further
-            if let target = installerTarget, !newValue.contains(target) { stopInstaller() }
+            if let target = installerTarget, !newValue.contains(where: { $0.id == target.id }) { stopInstaller() }
         }
     }
     var questions: [Question] { source.questions(for: facts) }
@@ -481,6 +483,9 @@ final class PCModel {
     /// What is being written, or was written last. The page forgets its choices when a person looks elsewhere.
     var installerTarget: USBDrive?
     var installerVersion = ""
+    /// Why there is no installer to offer, or why making the drive stopped.
+    var installerProblem: String?
+    var usbListFailed = false
 
     func choose(start: String) { source.perform(.chooseStart(start), on: self) }
     func restart(into system: String) { source.perform(.restartInto(system), on: self) }
@@ -495,6 +500,7 @@ final class PCModel {
     func retryGraphics() { source.perform(.retryGraphics, on: self) }
     func goBack(to save: Save) { source.perform(.goBack(save), on: self) }
     func saveNow() { source.perform(.saveNow, on: self) }
+    func openInstaller() { source.perform(.openInstaller, on: self) }
     func makeInstaller(onto drive: USBDrive, version: String) { source.perform(.makeInstaller(drive, version: version), on: self) }
     func stopInstaller() { source.perform(.stopInstaller, on: self) }
     func newInstaller() { source.perform(.newInstaller, on: self) }
@@ -507,6 +513,7 @@ final class PCModel {
         while !Task.isCancelled {
             let found = await source.usbDrives()
             if found != usbDrives { usbDrives = found }
+            usbListFailed = source.usbListFailed
             try? await Task.sleep(for: .seconds(2))
         }
     }
@@ -591,6 +598,8 @@ struct USBDrive: Identifiable, Hashable {
     let bytes: Int64
     /// What's on it now, so nobody erases the wrong one.
     let holds: String
+    /// Why this drive can't be used, when it can't.
+    var problem: String?
     /// Names of volumes are shown as they are written.
     private let keepCase: Bool
     init(_ name: String, bytes: Int64, holds: String, id: String = UUID().uuidString, keepCase: Bool = false) {
@@ -600,7 +609,7 @@ struct USBDrive: Identifiable, Hashable {
     var size: String { bytes.formatted(.byteCount(style: .file)) }
     static let neededForMacOS: Int64 = 24_000_000_000
     static let needed: Int64 = 1_900_000_000            // a "2 GB" drive
-    func fits(withMacOS: Bool) -> Bool { bytes >= (withMacOS ? Self.neededForMacOS : Self.needed) }
+    func fits(withMacOS: Bool) -> Bool { problem == nil && bytes >= (withMacOS ? Self.neededForMacOS : Self.needed) }
 }
 
 /// A setting macOS already has: say what's there, and go to the exact place.

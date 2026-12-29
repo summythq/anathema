@@ -1,4 +1,5 @@
 import AnathemaEngine
+import AnathemaKit
 import AppKit
 import UserNotifications
 import IOKit.ps
@@ -10,6 +11,7 @@ final class RealSource: PCSource {
     var abilities: Abilities {
         var all: Abilities = [.checkForUpdates, .send]
         if installing.ready() { all.insert(.update) }
+        if usb != nil { all.insert(.makeInstaller) }
         if startSystem != nil, !installing.needsAdministrator() { all.formUnion([.chooseStart, .restartInto]) }
         if driversOffered { all.formUnion(drivers.isThere ? [.driversPage, .addDrivers, .tryListed] : .driversPage) }
         return all
@@ -19,6 +21,12 @@ final class RealSource: PCSource {
     var driversOffered = true
 
     let installing: Installing
+
+    /// Makes USB installers, when the program for it is in the app.
+    var usb = PCUSBInstaller()
+    var usbOffer: PCUSBInstaller.Offer?
+    var usbSeen: [Drive] = []
+    var usbListFailed = false
 
     /// Which system starts, where the helper says it can be changed.
     var starting = PCStart()
@@ -181,7 +189,6 @@ final class RealSource: PCSource {
         let version = Self.appVersion
         let reading = await Task.detached(priority: .userInitiated) { PCEngine.read(appVersion: version) }.value
         var facts = Self.facts(from: reading, appVersion: version, battery: Self.hasBattery)
-        facts.usbDrives = await usbDrives()
         startSystem = starting.read()
         Self.apply(startSystem, to: &facts)
         return facts
@@ -287,12 +294,6 @@ final class RealSource: PCSource {
         return part
     }
 
-    func usbDrives() async -> [USBDrive] {
-        await Task.detached { PCEngine.usbDrives() }.value.map {
-            USBDrive($0.name, bytes: $0.bytes, holds: $0.volumes.isEmpty ? "not known" : $0.volumes.formatted(.list(type: .and)), id: $0.id, keepCase: true)
-        }
-    }
-
     func name(of facts: PCFacts) -> String { facts.name }
     func version(of facts: PCFacts) -> String { facts.anathema ?? "" }
     func now(_ part: Part, in situation: PCModel.Situation) -> Part { part }
@@ -343,6 +344,7 @@ final class RealSource: PCSource {
         case .restartInto: restartOnce(on: model)
         case .sawUpdates: notes.tell(answer?.names ?? [])
         case .automaticChanged: lookDaily()
+        case .openInstaller, .makeInstaller, .stopInstaller, .newInstaller: performInstaller(action, on: model)
         case .setUpCards, .stopCards, .restartForCards: performCards(action, on: model)
         // what changes drivers goes to the driver service, which asks for the password
         default: performDrivers(action, on: model)
