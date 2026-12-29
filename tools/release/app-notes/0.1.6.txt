@@ -1,0 +1,2 @@
+Anathema now tells you when a newer version is out, also when it can't install it itself.
+The menu bar icon stays when you close the window, and it's back after a restart. You can turn both off under General, Menu Bar.
