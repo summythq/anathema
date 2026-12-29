@@ -112,6 +112,62 @@ import Testing
         #expect(model.updatesTop == .failed && model.lastCheck == nil && model.headline != "You're offline")
     }
 
+    /// Answers in turn, the last one from then on. `waits` holds what was waited for; after `rounds` of them the app
+    /// waits for good.
+    private final class Clock {
+        var waits: [Duration] = [], asked = 0
+    }
+
+    private func clocked(_ answers: [UpdateAnswer], rounds: Int, byLogin: Bool = false) -> (PCModel, RealSource, Clock) {
+        let (model, _, _) = watched(automatic: nil)
+        let defaults = UserDefaults(suiteName: "clock-\(UUID().uuidString)")!
+        defaults.set(false, forKey: "tellAboutUpdates")
+        let clock = Clock()
+        let next = Answers(answers)
+        let source = RealSource(defaults: defaults) { _, _ in await next.ask() }
+        source.byLogin = { byLogin }
+        source.pause = { wait in
+            clock.waits.append(wait)
+            clock.asked = await next.asked
+            if clock.waits.count > rounds { try? await Task.sleep(for: .seconds(3600)) }
+        }
+        let other = PCModel(source: source)
+        other.facts = model.facts
+        other.situation = .fine
+        return (other, source, clock)
+    }
+
+    private actor Answers {
+        private var answers: [UpdateAnswer]
+        private(set) var asked = 0
+        init(_ answers: [UpdateAnswer]) { self.answers = answers }
+        func ask() -> UpdateAnswer { asked += 1; return answers.count > 1 ? answers.removeFirst() : answers[0] }
+    }
+
+    @Test func aFailedLookNobodyAskedForSaysNothingAndIsTriedAgain() async {
+        let (model, source, clock) = clocked([UpdateAnswer(failed: true)], rounds: 3)
+        source.loaded(model)
+        await until("four waits") { clock.waits.count == 4 }
+        #expect(clock.waits == [.seconds(600), .seconds(3600), .seconds(86400), .seconds(86400)])
+        #expect(!model.facts.checkFailed && !model.facts.checking && model.updatesTop == .never && model.lastCheck == nil)
+    }
+
+    @Test func aLaterLookComesRightWithoutAClick() async {
+        let (model, source, clock) = clocked([UpdateAnswer(failed: true), UpdateAnswer(systemChecked: true)], rounds: 1)
+        source.loaded(model)
+        await until("came right") { clock.waits.count == 2 }
+        #expect(clock.waits == [.seconds(600), .seconds(86400)])
+        #expect(model.updatesTop == .upToDate && model.lastCheck != nil)
+    }
+
+    @Test func afterALoginTheFirstLookWaits() async {
+        let (model, source, clock) = clocked([UpdateAnswer(systemChecked: true)], rounds: 0, byLogin: true)
+        source.loaded(model)
+        source.loaded(model)
+        await until("waiting") { clock.waits.count == 1 }
+        #expect(clock.waits == [.seconds(120)] && clock.asked == 0 && model.lastCheck == nil)
+    }
+
     @Test func sendOpensAPageAndCopiesOnlyWhatDoesNotFit() {
         let source = RealSource(defaults: UserDefaults(suiteName: "send-\(UUID().uuidString)")!)
         var opened: [URL] = []

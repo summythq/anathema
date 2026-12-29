@@ -12,7 +12,8 @@ final class MainWindow {
 
     /// False while it is closed. Its pages are then taken down, so that nothing of them goes on reading the PC.
     private(set) var shown = true
-    /// Started by the login: only the icon, no window.
+    @ObservationIgnored var startedByLogin = false
+    /// Started by the login with the icon on: only the icon, no window.
     private(set) var startedQuietly = false
     @ObservationIgnored private var closeWhenThere = false
     @ObservationIgnored var open: OpenWindowAction?
