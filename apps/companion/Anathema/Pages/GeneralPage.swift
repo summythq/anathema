@@ -44,7 +44,7 @@ struct MenuBarPage: View {
                     Text("The performance log only runs while Anathema is open.")
                 }
             }
-            Section {} footer: { Text("If you don't see the icon, the menu bar is full. An app with fewer menus leaves more room.") }
+            Section {} footer: { Text("If you don't see the icon, the menu bar may be full, or Anathema is turned off in System Settings, under Menu Bar.") }
             Section("In the Menu") {
                 Toggle("How busy your PC is", isOn: $load)
                 if model.can(.restartInto) { Toggle("Restart into another system", isOn: $restart) }

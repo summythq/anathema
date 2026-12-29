@@ -15,6 +15,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         Installing.busy ? .terminateCancel : .terminateNow
     }
+
+    /// With the menu bar icon on, the app stays for it.
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { !MainWindow.iconOn }
+
+    /// The app was opened while it was running: from the Dock, Finder or Spotlight.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool { !MainWindow.shared.show() }
 }
 
 struct AnathemaApp: App {
@@ -44,7 +50,7 @@ struct AnathemaApp: App {
 
     var body: some Scene {
         Window("Anathema", id: "main") {
-            RootView().environment(model).environment(log)
+            MainContent().environment(model).environment(log)
                 .task(id: ObjectIdentifier(model)) { await model.load() }
                 .onOpenURL { if $0.isFileURL { model.look(at: $0) } }
             #if DEBUG
@@ -107,9 +113,24 @@ struct AnathemaApp: App {
             #endif
         }
 
-        MenuBarExtra(isInserted: $showInMenuBar) {
+        MenuBarExtra(isInserted: Binding { showInMenuBar } set: { showInMenuBar = $0; MainWindow.shared.iconSwitched($0) }) {
             MenuBarView().environment(model).environment(log)
         } label: { MenuBarLabel() }
         .menuBarExtraStyle(.window)
+    }
+}
+
+/// The pages, only while the window is open.
+private struct MainContent: View {
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        ZStack {
+            if MainWindow.shared.shown { RootView() }
+        }
+        .frame(width: Look.window)
+        .frame(minHeight: Look.shortest, maxHeight: .infinity)
+        .background(InWindow { MainWindow.shared.attach($0) })
+        .onAppear { MainWindow.shared.open = openWindow }
     }
 }
