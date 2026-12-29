@@ -5,6 +5,9 @@ import SwiftUI
 struct MenuBarLabel: View {
     /// The mark, and a narrow symbol: every point counts on a small screen.
     static let symbol = "slash.circle"
+    /// What the window does as it opens, for a start that has none: the update check, and telling the update helper
+    /// that the app started.
+    var load: () async -> Void = {}
     @AppStorage("menuBarNumber") private var shows = MenuBarNumber.Shows.nothing
     @State private var number = MenuBarNumber()
     @Environment(\.openWindow) private var openWindow
@@ -16,6 +19,7 @@ struct MenuBarLabel: View {
         }
         .accessibilityLabel("Anathema \(number.text)")
         .task(id: shows) { await number.run(shows) }
+        .task(id: MainWindow.shared.startedQuietly) { if MainWindow.shared.startedQuietly { await load() } }
         // there while the window isn't, so that opening the app again can open one
         .onAppear { MainWindow.shared.open = openWindow }
     }

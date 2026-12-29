@@ -16,6 +16,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Installing.busy ? .terminateCancel : .terminateNow
     }
 
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        if MainWindow.iconOn && LoginItem.startedByLogin(CommandLine.arguments, NSAppleEventManager.shared().currentAppleEvent) {
+            MainWindow.shared.startQuietly()
+        }
+        if LoginItem.installed {
+            LoginItem().refreshAgent()
+            LoginChoice().follow(icon: MainWindow.iconOn)
+        }
+    }
+
     /// With the menu bar icon on, the app stays for it.
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { !MainWindow.iconOn }
 
@@ -115,7 +125,7 @@ struct AnathemaApp: App {
 
         MenuBarExtra(isInserted: Binding { showInMenuBar } set: { showInMenuBar = $0; MainWindow.shared.iconSwitched($0) }) {
             MenuBarView().environment(model).environment(log)
-        } label: { MenuBarLabel() }
+        } label: { MenuBarLabel(load: { [model] in await model.load() }) }
         .menuBarExtraStyle(.window)
     }
 }
