@@ -16,7 +16,7 @@ extension RealSource {
         let volumes = Safety.volumeNames(drive)
         // the identity is another one each time a drive is plugged in, so a swapped drive is not the one that was picked
         var shown = USBDrive(Safety.name(for: drive), bytes: Int64(drive.size),
-                             holds: volumes.isEmpty ? "not known" : volumes.formatted(.list(type: .and)),
+                             holds: !volumes.isEmpty ? volumes.formatted(.list(type: .and)) : drive.partitionCount == 0 ? "nothing we can read" : "files we can't name",
                              id: "\(drive.id) \(drive.identity)", keepCase: true)
         if !drive.ok { shown.problem = drive.why }
         return shown
