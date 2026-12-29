@@ -37,7 +37,7 @@ struct MenuBarPage: View {
                 }
                 .disabled(!showInMenuBar)
                 Toggle(isOn: Binding { atLogin } set: { on in
-                    do { try LoginItem().set(on) } catch { refused = true }
+                    do { try LoginChoice().choose(on) } catch { refused = true }
                     atLogin = LoginItem().on
                 }) {
                     Text("Open Anathema when you log in")
@@ -52,6 +52,11 @@ struct MenuBarPage: View {
             }
             .disabled(!showInMenuBar)
             HelpCorner()
+        }
+        .onAppear { atLogin = LoginItem().on }
+        .onChange(of: showInMenuBar) {
+            MainWindow.shared.iconSwitched(showInMenuBar)
+            atLogin = LoginItem().on
         }
         .alert("macOS didn't allow that", isPresented: $refused) { Button("OK") {} } message: {
             Text("Look in System Settings, under General, Login Items & Extensions.")

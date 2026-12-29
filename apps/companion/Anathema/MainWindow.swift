@@ -12,6 +12,9 @@ final class MainWindow {
 
     /// False while it is closed. Its pages are then taken down, so that nothing of them goes on reading the PC.
     private(set) var shown = true
+    /// Started by the login: only the icon, no window.
+    private(set) var startedQuietly = false
+    @ObservationIgnored private var closeWhenThere = false
     @ObservationIgnored var open: OpenWindowAction?
     @ObservationIgnored private weak var window: NSWindow?
 
@@ -25,6 +28,24 @@ final class MainWindow {
         }
         center.addObserver(forName: NSWindow.didBecomeKeyNotification, object: window, queue: .main) { _ in
             MainActor.assumeIsolated { MainWindow.shared.opened() }
+        }
+        if closeWhenThere { close(window) }
+    }
+
+    func startQuietly() {
+        startedQuietly = true
+        shown = false
+        NSApp.setActivationPolicy(.accessory)
+        if let window { close(window) } else { closeWhenThere = true }
+    }
+
+    private func close(_ window: NSWindow) {
+        closeWhenThere = false
+        window.alphaValue = 0
+        // not while SwiftUI is still putting it on the screen
+        DispatchQueue.main.async {
+            window.close()
+            window.alphaValue = 1
         }
     }
 
@@ -51,8 +72,10 @@ final class MainWindow {
         NSApp.setActivationPolicy(.accessory)
     }
 
-    /// The icon went away while there was no window: nothing of the app would be left to see or to quit.
+    /// Open at login goes with the icon. If it went away while there was no window, nothing of the app would be left
+    /// to see or to quit.
     func iconSwitched(_ on: Bool) {
+        if LoginItem.installed { LoginChoice().follow(icon: on) }
         if !on && !shown { NSApp.terminate(nil) }
     }
 }

@@ -33,7 +33,7 @@ import Testing
         #expect(login.on)
         let plist = try #require(NSDictionary(contentsOf: login.agent))
         #expect(plist["RunAtLoad"] as? Bool == true)
-        #expect(plist["ProgramArguments"] as? [String] == ["/usr/bin/open", "-g", "/Applications/Anathema.app"])
+        #expect(plist["ProgramArguments"] as? [String] == ["/usr/bin/open", "-g", "/Applications/Anathema.app", "--args", "--at-login"])
         try login.set(false)
         #expect(!login.on && !FileManager.default.fileExists(atPath: login.agent.path))
     }
