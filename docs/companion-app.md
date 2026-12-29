@@ -169,6 +169,10 @@ When there is a version the user has not seen yet, a small window comes up at th
 
 New installations have the job in `/Library/LaunchAgents` (step 45). On older ones the app writes it to the user's `~/Library/LaunchAgents` at its first start, and removes it when the switch is turned off. With the switch off, the preinstalled job ends before any request.
 
+## USB installer
+
+The USB Installer page runs `anathema-flash`, the program the installer apps use, from `Contents/MacOS`, translated like the app's other programs. It runs as the person: it downloads the newest published installer, checks its signature and hash, gets the drive opened through macOS's `authopen` (which asks for an administrator's password), writes it and reads it back. It decides which drive may be written and looks again right before it opens it. An installer is not offered when the list of withdrawn updates names a system of its number. The app can't put a copy of macOS on the drive.
+
 ## Privacy
 
 - Zero telemetry. No analytics SDK, no crash reporter, no identifiers, no machine id, no cookies.
