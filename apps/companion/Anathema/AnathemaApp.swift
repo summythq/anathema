@@ -28,9 +28,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        if MainWindow.iconOn && LoginItem.startedByLogin(CommandLine.arguments, NSAppleEventManager.shared().currentAppleEvent) {
-            MainWindow.shared.startQuietly()
-        }
+        MainWindow.shared.startedByLogin = LoginItem.startedByLogin(CommandLine.arguments, NSAppleEventManager.shared().currentAppleEvent)
+        if MainWindow.iconOn && MainWindow.shared.startedByLogin { MainWindow.shared.startQuietly() }
         if LoginItem.installed {
             LoginItem().refreshAgent()
             LoginChoice().follow(icon: MainWindow.iconOn)

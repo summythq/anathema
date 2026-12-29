@@ -56,6 +56,12 @@ final class RealSource: PCSource {
     /// What the last look found, so that reading the PC again doesn't forget it.
     private var answer: UpdateAnswer?
     private var again: Task<Void, Never>?
+    /// The first of the checks nobody asked for is on its way.
+    private var firstDue = false
+    /// After a start by the login the first check waits until the PC has calmed down.
+    var byLogin: () -> Bool = { MainWindow.shared.startedByLogin }
+    var pause: (Duration) async -> Void = { try? await Task.sleep(for: $0) }
+    static let afterLogin = Duration.seconds(2 * 60), afterAFailure = [Duration.seconds(10 * 60), .seconds(3600)], daily = Duration.seconds(24 * 3600)
 
     /// The tests give their own `ask` and settings.
     init(defaults: UserDefaults = .standard, drivers: DriverService = DriverService(), installing: Installing? = nil,
@@ -79,7 +85,8 @@ final class RealSource: PCSource {
     /// "Automatic Updates". On until somebody turns it off.
     var automatic: Bool { notes.automatic }
 
-    /// Looks once when the app opens, then once a day while it stays open. Turned off, nothing is asked by itself.
+    /// Looks once when the app opens (after a login, a little later), then once a day while it stays open. Turned off,
+    /// nothing is asked by itself.
     func loaded(_ model: PCModel) {
         readDrivers(model)
         lookForCardFiles(model)
@@ -90,32 +97,59 @@ final class RealSource: PCSource {
         if let app = model.components.first(where: { $0.name == "Anathema App" }) { installing.confirm(app.installed) }
         model.facts.graphics = graphics
         if let answer { show(answer, on: model) }
-        if automatic, !looked { Task { await look(model, byItself: true) } }
         if !automatic { lookDaily() }
-        guard again == nil else { return }
-        again = Task { [weak self, weak model] in
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(24 * 3600))
-                guard let self, let model, self.automatic else { continue }
-                await self.look(model, byItself: true)
+        if again == nil {
+            firstDue = automatic
+            keepLooking(model, first: automatic && byLogin() ? Self.afterLogin : .zero)
+        } else if automatic, !looked, !firstDue {
+            // switched on since the app started
+            again?.cancel()
+            firstDue = true
+            keepLooking(model, first: .zero)
+        }
+    }
+
+    /// The checks nobody asked for. One that fails is tried again after ten minutes, then after an hour, then daily.
+    private func keepLooking(_ model: PCModel, first: Duration) {
+        again = Task { [weak self, weak model, pause] in
+            var wait = first
+            var failures = 0
+            while true {
+                if wait > .zero { await pause(wait) }
+                guard !Task.isCancelled, let self, let model else { return }
+                if self.automatic {
+                    failures = await self.look(model, byItself: true) ? 0 : failures + 1
+                }
+                wait = (1...Self.afterAFailure.count).contains(failures) ? Self.afterAFailure[failures - 1] : Self.daily
             }
         }
     }
 
-    func look(_ model: PCModel, byItself: Bool) async {
-        guard !model.facts.checking else { return }
+    /// False when the look failed. A failed one that nobody asked for says nothing.
+    @discardableResult func look(_ model: PCModel, byItself: Bool) async -> Bool {
+        guard !model.facts.checking else { return true }
         looked = true
         model.facts.checking = true
-        let answer = await ask(Self.appVersion, system)
+        var answer = await ask(Self.appVersion, system)
+        let failed = answer.failed
+        // the daily look counts this one
+        notes.looked(at: .now, failed: failed)
+        if failed && byItself {
+            guard answer.app != nil || answer.system != nil else {
+                model.facts.checking = false
+                lookDaily()
+                return false
+            }
+            answer.failed = false       // what was found all the same is offered
+        }
         self.answer = answer
         show(answer, on: model)
-        // the daily look counts this one
-        notes.looked(at: .now, failed: answer.failed)
-        if !answer.failed { model.lastCheck = .now }
+        if !failed { model.lastCheck = .now }
         if byItself { tell(model) }
         if driversOffered, drivers.isThere { await askForDrivers(model) }
         lookDaily()
         await resumeWhole(model)
+        return !failed
     }
 
     private func show(_ answer: UpdateAnswer, on model: PCModel) {
