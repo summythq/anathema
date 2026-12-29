@@ -131,6 +131,10 @@ fn report(out: &mut dyn Sink, r: Result<(), Failure>) -> i32 {
 
 fn main() {
     let argv: Vec<String> = std::env::args().skip(1).collect();
+    // the updater starts each program of a new app once before it takes it
+    if argv.first().is_some_and(|a| a == "--self-check") {
+        return;
+    }
     if argv.is_empty() && opened::by_itself() {
         return;
     }
