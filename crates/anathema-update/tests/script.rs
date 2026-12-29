@@ -129,6 +129,7 @@ fn app_release_script_output_verifies_and_unpacks() {
     let bin = fat(false, &[ARM64, X86_64]);
     std::fs::write(app.join("Contents/MacOS/Anathema"), &bin).unwrap();
     std::fs::write(app.join("Contents/MacOS/anathema-update-helper"), thin(X86_64)).unwrap();
+    std::fs::write(app.join("Contents/MacOS/anathema-flash"), thin(X86_64)).unwrap();
     std::fs::set_permissions(app.join("Contents/MacOS/Anathema"), std::fs::Permissions::from_mode(0o755)).unwrap();
     std::fs::write(app.join("Contents/._Info.plist"), b"appledouble").unwrap();
     if cfg!(target_os = "macos") {
@@ -167,10 +168,10 @@ fn app_release_script_output_verifies_and_unpacks() {
     assert!(!run("1.2", "o3", &app).status.success());
     assert!(!run("0.1.3", "o4", &p("src")).status.success());
 
-    // PCs run x86_64: both executables need that slice
+    // PCs run x86_64: every executable needs that slice
     let mut truncated = fat(false, &[ARM64, X86_64]);
     truncated.truncate(12);
-    for exe in ["Anathema", "anathema-update-helper"] {
+    for exe in ["Anathema", "anathema-update-helper", "anathema-flash"] {
         let path = app.join("Contents/MacOS").join(exe);
         let good = std::fs::read(&path).unwrap();
         for (i, bad) in [thin(ARM64), fat(false, &[ARM64]), fat(true, &[ARM64]), b"#!/bin/sh\n".to_vec(), Vec::new(), truncated.clone()].iter().enumerate() {
