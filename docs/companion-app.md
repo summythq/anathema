@@ -10,7 +10,7 @@ The interface uses SwiftUI and AppKit. It queries hardware through IOKit and `sy
 
 - Not a telemetry client. It sends nothing about the machine unless the user presses a button that opens a page they can read and edit first. Reports and logs are only copied or saved on the PC.
 - Not a launcher or a store. No ads, no recommendations.
-- Not a daemon. It runs when the user opens it. While "Show Anathema in the menu bar" is on, closing the window leaves it running with only that icon; with the switch off, closing the window quits.
+- Not a daemon. It runs when the user opens it. While "Show Anathema in the menu bar" is on, closing the window leaves it running with only that icon; with the switch off, closing the window quits. While the switch is on it also opens at login, showing only the icon. It turns that on once; a person's own choice for it stays.
 
 ## Screens
 
