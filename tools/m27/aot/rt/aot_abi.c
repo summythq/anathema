@@ -2385,6 +2385,70 @@ void aot_midi(cpu_t *c, u64 target, u32 how) {
     }
 }
 
+/* The program calls a value witness of libswiftCore's Optional, through the metadata of a type that the runtime made. The
+ * program's values follow arm64's rule, the witness x86_64's: empty case k of a reference (extra inhabitant k) is the word k
+ * on arm64 and k << 1 on x86_64. In an Optional in an Optional the 1 of a `lazy var x: (any P)?` nobody read was a type to
+ * the witness: SIGSEGV when it destroyed or copied one.
+ *
+ * Only an odd k is acted on. x86_64 code never writes one, so a value that native code made is left alone.
+ * shortcut: arm64's k = 2 (three Optionals deep) stays ambiguous, and payloads other than a class or an existential go to the
+ * witness as they are; a converter driven by the whole type's metadata would tell them apart. */
+enum { OPT_DESTROY = 1, OPT_INIT_COPY, OPT_ASSIGN_COPY, OPT_INIT_TAKE, OPT_ASSIGN_TAKE, OPT_GET_SINGLE, OPT_GET_TAG };
+/* The word of v that says which empty case it is, if it is one in arm64's form; more: empty cases asked for beyond the type's */
+static u64 *opt_arm_empty(u64 v, const u64 *md, u64 more) {
+    u64 cases = more;
+    for (; md[0] == 0x202 /* Optional */; md = (const u64 *)md[2]) cases++;
+    u32 flags = md[0] == 0x303 /* existential */ ? (u32)md[1] : 0;
+    if (md[0] != 0 && md[0] != 0x203 && md[0] != 0x303 && md[0] != 0x305 && md[0] < 0x800) return NULL; /* not a class */
+    u64 *w = (u64 *)v + (flags >> 31 && !(flags & 0x3f000000) ? 3 : 0); /* any P: its type; a class or Error: the reference */
+    return *w & 1 && *w < cases ? w : NULL;
+}
+/* Which of these witnesses target is, or 0. They have no exported names, and the linker gave some to equal
+ * functions of other types, so ask a type that has them: `Any??`. The two that store a case are left out: the value may go to
+ * native code next. */
+u32 aot_optional_op(u64 target) {
+    static const u8 slot[] = { 0, 1, 2, 3, 4, 5, 6, 11 };
+    static const u64 *vwt;
+    const u64 *w = __atomic_load_n(&vwt, __ATOMIC_ACQUIRE);
+    if (!w) {
+        const u64 *(*type)(const char *, size_t, const void *, const void *);
+        *(void **)&type = dlsym(RTLD_DEFAULT, "swift_getTypeByMangledNameInContext");
+        const u64 *md = type ? type("ypSgSg", 6, NULL, NULL) : NULL;
+        if (!md) return 0;
+        w = (const u64 *)md[-1];
+        __atomic_store_n(&vwt, w, __ATOMIC_RELEASE);
+    }
+    for (u32 op = OPT_DESTROY; op <= OPT_GET_TAG; op++)
+        if (w[slot[op]] == target) return op;
+    return 0;
+}
+static void aot_optional(cpu_t *c, u64 target, u32 op) {
+    u64 dst = c->x[0], src = op >= OPT_INIT_COPY && op <= OPT_ASSIGN_TAKE ? c->x[1] : dst;
+    const u64 *md = (const u64 *)c->x[op == OPT_DESTROY || op == OPT_GET_TAG ? 1 : 2];
+    const u64 *vwt = (const u64 *)md[-1];
+    u64 *from = opt_arm_empty(src, md, op == OPT_GET_SINGLE ? (u32)c->x[1] : 0);
+    u64 *to = op == OPT_ASSIGN_COPY || op == OPT_ASSIGN_TAKE ? opt_arm_empty(dst, md, 0) : NULL;
+    if (!from) {
+        if (to) *to <<= 1; /* the witness destroys the old value */
+        aot_call_generic(c, target);
+        return;
+    }
+    if (op == OPT_DESTROY) return; /* it holds nothing */
+    if (op >= OPT_GET_SINGLE) {
+        u64 v[4] = { 0 };
+        v[from - (u64 *)src] = *from << 1;
+        c->x[0] = (u64)v;
+        aot_call_generic(c, target);
+        return;
+    }
+    if ((op == OPT_ASSIGN_COPY || op == OPT_ASSIGN_TAKE) && !to) {
+        c->x[1] = (u64)md;
+        aot_call_generic(c, vwt[1]); /* destroy */
+    }
+    memmove((void *)dst, (const void *)src, vwt[8] /* size */);
+    c->x[0] = dst;
+}
+
 /* A C function called through a pointer that a register-by-register call would get wrong: what its bridge does for a
  * direct call. The encoding is bridge.rs pointer_enc's. */
 void aot_longjmp(cpu_t *c, u32 how) __attribute__((noreturn));
@@ -2437,6 +2501,7 @@ static void aot_call_special(cpu_t *c, u64 target, csig_cache *cc) {
     case 'g': aot_gss(c, target, n[0]); break;
     case 'G': aot_gss_set(c, target, n[0]); break;
     case 'e': aot_fenv(c, n[0]); break;
+    case 'o': aot_optional(c, target, (u32)n[0]); break;
     default: aot_call_generic(c, s->fn); break; /* '@': the function arm64 has under this name */
     }
 }

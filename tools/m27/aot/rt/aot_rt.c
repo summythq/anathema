@@ -1586,6 +1586,10 @@ void aot_call_csig(cpu_t *c, u64 target, csig_cache *cc);
 extern const char *const aot_icsig_names[];
 extern csig_cache aot_icsig_cc[];
 extern const unsigned aot_nicsig;
+u32 aot_optional_op(u64 target); /* aot_abi.c: 1..7 for the value witnesses of Swift's Optional, by address */
+static csig_cache aot_opt_cc[] = { { 0 }, { "!o1" }, { "!o2" }, { "!o3" }, { "!o4" }, { "!o5" }, { "!o6" }, { "!o7" } };
+enum { OPT_CC = 0x7ff0 }; /* where these start among the table indices + 1 that icsig_for remembers */
+static csig_cache *csig_at(u64 k) { return k >= OPT_CC ? &aot_opt_cc[k - OPT_CC] : k ? &aot_icsig_cc[k - 1] : NULL; }
 
 /* The csig_cache for the C function at target (NULL if none), and in *swift whether its symbol is a
  * Swift one. One dladdr per target, remembered in a direct-mapped cache of single words (target in
@@ -1599,8 +1603,7 @@ static csig_cache *icsig_for(u64 target, int *swift) {
     u64 e = __atomic_load_n(&slot[h], __ATOMIC_ACQUIRE);
     if (e && (e & mask) == target) {
         *swift = (int)((e >> 48) & 1);
-        u64 k = e >> 49;
-        return k ? &aot_icsig_cc[k - 1] : NULL;
+        return csig_at(e >> 49);
     }
     Dl_info di = { 0 };
     const char *n = dladdr((void *)target, &di) && di.dli_sname ? di.dli_sname : "";
@@ -1621,10 +1624,12 @@ static csig_cache *icsig_for(u64 target, int *swift) {
                 hi = mid;
         }
     }
+    u32 op = di.dli_fname && strstr(di.dli_fname, "/libswiftCore.dylib") ? aot_optional_op(target) : 0;
+    if (op) k = OPT_CC + op;
     *swift = sw;
     if (!(target >> 48) && k < (1u << 15))
         __atomic_store_n(&slot[h], target | ((u64)sw << 48) | (k << 49), __ATOMIC_RELEASE);
-    return k ? &aot_icsig_cc[k - 1] : NULL;
+    return csig_at(k);
 }
 
 /* {offset from the image base, end} of this image's thread-local variable descriptors (__thread_vars) */
