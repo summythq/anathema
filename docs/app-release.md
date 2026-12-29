@@ -18,7 +18,7 @@ Nothing installs before the release `revoked` is public. Its draft is ready: sig
 
 **1. Build on the Mac.**
 
-    cargo build --release --locked --target aarch64-apple-darwin -p anathema-update
+    cargo build --release --locked --target aarch64-apple-darwin -p anathema-update -p anathema-driver -p anathema-flash
     VERSION=0.1.3 apps/companion/make-app.sh
 
 **2. Translate for PCs.** Use `m27aot` and `rt` from the assets folder of the released installer image (`opt/anathema/assets`), not a fresh build. With those, this step gives exactly the files that lie on an installed 0.1.2 when it is fed the app of 0.1.2.

@@ -7,7 +7,8 @@
 #   STAGE=DIR       optional folder with core.version, assets.version, loader.version (one line each) for bundle.json
 #   HELPER_BIN=FILE the root update helper (default: ../../target/aarch64-apple-darwin/release/anathema-update-helper)
 #   DRIVER_BIN=FILE the driver manager (default: anathema-driver beside the helper)
-#   --no-helper     skip the helper, for working on the UI only: installing updates then cannot work
+#   FLASH_BIN=FILE  what makes USB installers (default: anathema-flash beside the helper)
+#   --no-helper     skip the programs, for working on the UI only: installing updates and making USB installers then cannot work
 # On a PC the app arrives translated to x86_64 by m27aot (see docs/companion-app.md), so only arm64 is built here.
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -21,8 +22,13 @@ for arg in "$@"; do
 done
 HELPER_BIN="${HELPER_BIN:-../../target/aarch64-apple-darwin/release/anathema-update-helper}"
 DRIVER_BIN="${DRIVER_BIN:-$(dirname "$HELPER_BIN")/anathema-driver}"
+FLASH_BIN="${FLASH_BIN:-$(dirname "$HELPER_BIN")/anathema-flash}"
 if [ "$WITH_HELPER" = 1 ] && [ ! -f "$DRIVER_BIN" ]; then
   echo "the driver manager is missing: $DRIVER_BIN (cargo build --release --target aarch64-apple-darwin -p anathema-driver)" >&2
+  exit 1
+fi
+if [ "$WITH_HELPER" = 1 ] && [ ! -f "$FLASH_BIN" ]; then
+  echo "the USB installer's program is missing: $FLASH_BIN (cargo build --release --target aarch64-apple-darwin -p anathema-flash)" >&2
   exit 1
 fi
 if [ "$WITH_HELPER" = 1 ] && [ ! -f "$HELPER_BIN" ]; then
@@ -57,6 +63,8 @@ if [ "$WITH_HELPER" = 1 ]; then
   chmod 755 "$APP/Contents/MacOS/anathema-update-helper"
   cp "$DRIVER_BIN" "$APP/Contents/MacOS/anathema-driver"
   chmod 755 "$APP/Contents/MacOS/anathema-driver"
+  cp "$FLASH_BIN" "$APP/Contents/MacOS/anathema-flash"
+  chmod 755 "$APP/Contents/MacOS/anathema-flash"
   mkdir -p "$APP/Contents/Library/LaunchDaemons"
   cp LaunchDaemons/net.summyt.anathema.updater.plist "$APP/Contents/Library/LaunchDaemons/"
 fi
@@ -67,12 +75,12 @@ printf '{"installer":"%s","core":"%s","assets":"%s","loader":"%s"}\n' \
   "$VERSION" "$(read_version core.version)" "$(read_version assets.version)" "$(read_version loader.version)" \
   > "$APP/Contents/Resources/bundle.json"
 
-# The licences: ours, and those of what is built into the helper and the driver manager.
+# The licences: ours, and those of what is built into the programs in it.
 cp ../../LICENSE "$APP/Contents/Resources/LICENSE.txt"
 cp ../../THIRD_PARTY_CRATES.txt "$APP/Contents/Resources/THIRD_PARTY.txt"
 
 # Ad hoc signature: enough to run locally. Release signing comes later.
-if [ "$WITH_HELPER" = 1 ]; then codesign --force --sign - "$APP/Contents/MacOS/anathema-update-helper" "$APP/Contents/MacOS/anathema-driver"; fi
+if [ "$WITH_HELPER" = 1 ]; then codesign --force --sign - "$APP/Contents/MacOS/anathema-update-helper" "$APP/Contents/MacOS/anathema-driver" "$APP/Contents/MacOS/anathema-flash"; fi
 codesign --force --sign - "$APP"
 codesign --verify --verbose=1 "$APP"
 

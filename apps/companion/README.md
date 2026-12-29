@@ -10,7 +10,7 @@ The Drivers page offers what fits this PC from the signed drivers release, on a 
 
 A macOS 27 app: Swift 6, arm64. On a PC it is translated to x86_64 by m27aot when Anathema is installed.
 
-    VERSION=1.2.3 ./make-app.sh        # build/Anathema.app with the update helper and the driver manager
+    VERSION=1.2.3 ./make-app.sh        # build/Anathema.app with the update helper, the driver manager and anathema-flash
     ./make-app.sh --no-helper          # the app alone, for working on the UI
     swift test --package-path Engine
     xcodebuild test -project Anathema.xcodeproj -scheme Tests -destination 'platform=macOS,arch=arm64'
