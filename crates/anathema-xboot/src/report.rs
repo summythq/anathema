@@ -371,6 +371,19 @@ pub fn sanitize(text: &str) -> String {
     out
 }
 
+/// What reset hook `n` (1-based) says about the end of the run. macOS restarts and shuts down through
+/// `_halt_all_cpus` too, so that hook is only a crash when the kernel left a panic text.
+pub fn reset_hook_note(n: usize, name: &str, panic: &[u8]) -> String {
+    let why = if name.starts_with("xstop") {
+        "a reset placed with xstop"
+    } else if name == "_halt_all_cpus" && !panic.windows(6).any(|w| w == b"panic(") {
+        "a normal restart or shutdown, no panic"
+    } else {
+        "the kernel panicked or halted; see the panic text"
+    };
+    alloc::format!("Reset hook {n} ran: {name} ({why}).")
+}
+
 /// The last `n` lines of `text`.
 pub fn tail_lines(text: &str, n: usize) -> &str {
     let mut cut = text.len();
@@ -399,6 +412,11 @@ pub fn reset_tramp(tramp_pa: u64, id: u8, area_pa: u64) -> Vec<u8> {
     let mut c: Vec<u8> = alloc::vec![0xc6, 0x05]; // mov byte [rip+marker], id
     c.extend(rel32(tramp_pa + 7, area_pa + 16));
     c.push(id);
+    // clflush [rip+marker]: the running cpus count checkpoints in the same cache line (HDR_SEQ), so one of them may own
+    // it by now, and wbinvd need not write back another core's cache. clflush does, for this line with HDR_HALT in it
+    c.extend([0x0f, 0xae, 0x3d]);
+    let r = rel32(tramp_pa + c.len() as u64 + 4, area_pa + 16);
+    c.extend(r);
     // cli; wbinvd: a warm reset drops dirty cache lines, so without this the marker, the panic text and the last
     // log lines and checkpoints never reach RAM (reports then end at the last wbinvd the kernel itself ran)
     c.extend([0xfa, 0x0f, 0x09]);

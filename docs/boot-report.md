@@ -148,7 +148,8 @@ creates no folder. If writing fails, keep any files already saved and retry in a
 
 - CPU model, family and x2APIC state, firmware vendor and revision, and RAM size observed when writing the report.
 - **Previous boot settings** come from the saved RAM header. They include the framebuffer address, resolution and stride passed to the kernel, whether the loader selected trial arguments or a trial kext collection, and decimal `cpus`, `anfb` and `serial` options when present. An older header shows these settings as unavailable. The loader never substitutes the next boot's settings.
-- How the run ended: which reset hook ran (a panic exit) or none (the machine reset itself, often a triple fault).
+- How the run ended: which reset hook ran (a panic exit, or `_halt_all_cpus` without a panic text: a normal restart
+  or shutdown) or none (the machine reset itself, often a triple fault).
 - About 110 checkpoints: the kernel's boot path from `i386_init` into IOKit (the direct callees of the early boot
   functions, listed with `tools/callgraph.py`) plus the trap, interrupt and machine-check entries. For each: reached
   or not and how often, then the last one entered and the order of the last 256 entries.
