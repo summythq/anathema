@@ -32,8 +32,10 @@ public struct SemVer: Comparable, Equatable, Hashable, Sendable {
 public struct ReleaseAsset: Codable, Equatable, Sendable {
     public var name: String
     public var url: String
-    enum CodingKeys: String, CodingKey { case name; case url = "browser_download_url" }
-    public init(name: String, url: String) { self.name = name; self.url = url }
+    /// In bytes, when the server says.
+    public var size: Int64?
+    enum CodingKeys: String, CodingKey { case name, size; case url = "browser_download_url" }
+    public init(name: String, url: String, size: Int64? = nil) { self.name = name; self.url = url; self.size = size }
 }
 
 /// The parts of a GitHub release that matter here.
