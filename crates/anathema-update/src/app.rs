@@ -535,8 +535,10 @@ impl Updater<'_> {
         }
         self.set("working", "apply-app", version, "check", 0.6, "Trying the new app.");
         let driver = unpacked.join("Contents/MacOS/anathema-driver");
-        let has_driver = fs::symlink_metadata(&driver).is_ok_and(|m| m.is_file());
-        for exe in ["Anathema", "anathema-update-helper", "anathema-driver"].into_iter().take(if has_driver { 3 } else { 2 }) {
+        let is_there = |exe: &str| fs::symlink_metadata(unpacked.join("Contents/MacOS").join(exe)).is_ok_and(|m| m.is_file());
+        let has_driver = is_there("anathema-driver");
+        // older apps have neither of the last two
+        for exe in ["Anathema", "anathema-update-helper", "anathema-driver", "anathema-flash"].into_iter().enumerate().filter(|(i, exe)| *i < 2 || is_there(exe)).map(|(_, exe)| exe) {
             self.runner
                 .self_check(&unpacked.join("Contents/MacOS").join(exe), CHECK_TIMEOUT)
                 .map_err(|e| format!("The new app failed its self check ({exe}: {e})."))?;
