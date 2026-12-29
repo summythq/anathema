@@ -7,6 +7,7 @@ struct MenuBarLabel: View {
     static let symbol = "slash.circle"
     @AppStorage("menuBarNumber") private var shows = MenuBarNumber.Shows.nothing
     @State private var number = MenuBarNumber()
+    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         HStack {
@@ -15,6 +16,8 @@ struct MenuBarLabel: View {
         }
         .accessibilityLabel("Anathema \(number.text)")
         .task(id: shows) { await number.run(shows) }
+        // there while the window isn't, so that opening the app again can open one
+        .onAppear { MainWindow.shared.open = openWindow }
     }
 }
 
@@ -111,8 +114,8 @@ struct MenuBarView: View {
 
     private func open(_ page: Page) {
         model.go(page)
-        openWindow(id: "main")
-        NSApp.activate()
+        MainWindow.shared.open = openWindow
+        MainWindow.shared.show()
         dismiss()
     }
 }
