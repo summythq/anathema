@@ -18,7 +18,7 @@ import Testing
         #expect(demo.parts.map(\.inSentence) == ["processor", "graphics", "Wi-Fi", "Ethernet", "sound", "USB"])
     }
     @Test func aDriveUnderTwoGigabytesIsTooSmall() {
-        #expect(!USBDrive("Old", bytes: 1_000_000_000, holds: "Nothing").fits(withMacOS: false))
-        #expect(USBDrive("Two", bytes: 2_000_000_000, holds: "Nothing").fits(withMacOS: false))
+        #expect(!USBDrive("Old", bytes: 1_000_000_000, holds: "Nothing").fits)
+        #expect(USBDrive("Two", bytes: 2_000_000_000, holds: "Nothing").fits)
     }
 }

@@ -607,9 +607,8 @@ struct USBDrive: Identifiable, Hashable {
     }
     var holdsInSentence: String { keepCase ? holds : holds.lowercased() }
     var size: String { bytes.formatted(.byteCount(style: .file)) }
-    static let neededForMacOS: Int64 = 24_000_000_000
     static let needed: Int64 = 1_900_000_000            // a "2 GB" drive
-    func fits(withMacOS: Bool) -> Bool { problem == nil && bytes >= (withMacOS ? Self.neededForMacOS : Self.needed) }
+    var fits: Bool { problem == nil && bytes >= Self.needed }
 }
 
 /// A setting macOS already has: say what's there, and go to the exact place.

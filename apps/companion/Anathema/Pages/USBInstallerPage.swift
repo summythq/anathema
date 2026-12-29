@@ -1,3 +1,4 @@
+import AnathemaEngine
 import SwiftUI
 
 /// Writes an Anathema installer onto a USB drive. It names the drive and asks before it erases anything.
@@ -6,11 +7,9 @@ struct USBInstallerPage: View {
     @Environment(\.openURL) private var openURL
     @State private var chosen: USBDrive.ID?
     @State private var version = ""
-    @State private var withMacOS = false
     @State private var asking = false
 
-    private var drive: USBDrive? { model.usbDrives.first { $0.id == chosen && fits($0) } }
-    private func fits(_ drive: USBDrive) -> Bool { drive.fits(withMacOS: withMacOS) }
+    private var drive: USBDrive? { model.usbDrives.first { $0.id == chosen && $0.fits } }
 
     var body: some View {
         Form {
@@ -28,8 +27,12 @@ struct USBInstallerPage: View {
             }
             HelpCorner()
         }
-        .onAppear { if version.isEmpty { version = model.installerVersions.first ?? "" } }
-        .task { if model.can(.makeInstaller) { await model.watchUSBDrives() } }
+        .onChange(of: model.installerVersions, initial: true) { version = model.installerVersions.first ?? "" }
+        .task(id: model.situation == .loading) {
+            guard model.can(.makeInstaller), model.situation != .loading else { return }
+            model.openInstaller()
+            await model.watchUSBDrives()
+        }
         .onChange(of: model.usbDrives) { if drive == nil { asking = false } }
         .alert("Erase “\(drive?.name ?? "")”?", isPresented: $asking) {
             Button("Erase and Continue", role: .destructive) { if let drive { model.makeInstaller(onto: drive, version: version) } }
@@ -51,7 +54,10 @@ struct USBInstallerPage: View {
 
     @ViewBuilder private var choices: some View {
         Section {
-            if model.usbDrives.isEmpty {
+            if model.usbListFailed {
+                Row(title: "The USB drives can't be listed", about: "Unplug the drive and plug it in again. If that doesn't help, restart this PC.",
+                    symbol: "externaldrive.badge.exclamationmark") { EmptyView() }
+            } else if model.usbDrives.isEmpty {
                 Row(title: "Plug in a USB drive", about: "It shows up here by itself. 8 GB or more is best.", symbol: "externaldrive") { ProgressView().controlSize(.small) }
             }
             ForEach(model.usbDrives) { drive in
@@ -60,7 +66,7 @@ struct USBInstallerPage: View {
                         DriveIcon(outside: true).frame(width: 32, height: 32)
                         VStack(alignment: .leading, spacing: 1) {
                             Text(drive.name)
-                            Text(fits(drive) ? "\(drive.size). On it now: \(drive.holdsInSentence)" : "\(drive.size). Too small\(drive.fits(withMacOS: false) ? " to include macOS" : ", use one with 2 GB or more")")
+                            Text(drive.fits ? "\(drive.size). On it now: \(drive.holdsInSentence)" : "\(drive.size). \(drive.problem ?? "Too small, use one with 2 GB or more")")
                                 .font(.subheadline).foregroundStyle(.secondary)
                         }
                         Spacer()
@@ -69,7 +75,7 @@ struct USBInstallerPage: View {
                     .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
-                .disabled(!fits(drive))
+                .disabled(!drive.fits)
                 .accessibilityAddTraits(self.drive == drive ? .isSelected : [])
             }
         } header: { Text("USB Drive") } footer: {
@@ -81,34 +87,46 @@ struct USBInstallerPage: View {
 
     @ViewBuilder private var make: some View {
         Section {
-            Picker("Version", selection: $version) {
-                ForEach(model.installerVersions, id: \.self) { Text($0 == model.installerVersions[0] ? "Anathema \($0), the newest" : "Anathema \($0)").tag($0) }
-            }
-            Toggle(isOn: $withMacOS) {
-                Text("Include macOS")
-                Text("Installs without internet. Needs a \(Int64(32_000_000_000).formatted(.byteCount(style: .file))) drive.")
+            if model.installerVersions.count > 1 {
+                Picker("Version", selection: $version) {
+                    ForEach(model.installerVersions, id: \.self) { Text($0 == model.installerVersions[0] ? "Anathema \($0), the newest" : "Anathema \($0)").tag($0) }
+                }
+            } else {
+                LabeledContent("Version", value: version.isEmpty ? "Not known yet" : "Anathema \(version), the newest")
             }
         } footer: {
             HStack {
-                if model.situation == .offline { Text("Connect to the internet first.") }
+                if let why = notYet { Text(why).fixedSize(horizontal: false, vertical: true) }
                 Spacer()
+                if model.installerVersions.isEmpty && model.installerProblem != nil {
+                    Button("Try Again") { model.openInstaller() }.controlSize(.large)
+                }
                 Button("Make Installer…") { asking = true }
                     .buttonStyle(.borderedProminent).controlSize(.large)
-                    .disabled(drive == nil || model.situation == .offline)
+                    .disabled(drive == nil || version.isEmpty || model.situation == .offline || !model.facts.administrator)
             }
             .padding(.top, 8)
         }
     }
 
+    private var notYet: String? {
+        if model.situation == .offline { return "Connect to the internet first." }
+        if !model.facts.administrator { return "Only an administrator can make the drive. Log in as one and open Anathema." }
+        if let problem = model.installerProblem { return problem }
+        return version.isEmpty ? "Looking for the newest installer…" : nil
+    }
+
     private func working(_ part: Double) -> some View {
-        Section {
+        let writing = part >= PCUSBInstaller.writingFrom
+        return Section {
             VStack(alignment: .leading, spacing: 8) {
-                Text(part < 0.4 ? "Downloading Anathema \(model.installerVersion)…" : part < 0.85 ? "Writing to \(model.installerTarget?.name ?? "the drive")…" : "Checking the drive…").font(.headline)
+                Text(!writing ? "Downloading Anathema \(model.installerVersion)…" : part < 0.85 ? "Writing to \(model.installerTarget?.name ?? "the drive")…" : "Checking the drive…").font(.headline)
                 ProgressView(value: part)
                 HStack {
-                    Text("Keep the drive plugged in.").font(.subheadline).foregroundStyle(.secondary)
+                    Text(writing ? "Enter your password if asked, and keep the drive plugged in. It can't be stopped while it's being written." : "Keep the drive plugged in.")
+                        .font(.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     Spacer()
-                    Button("Stop") { model.stopInstaller() }
+                    Button("Stop") { model.stopInstaller() }.disabled(writing)
                 }
             }
             .padding(.vertical, 4)

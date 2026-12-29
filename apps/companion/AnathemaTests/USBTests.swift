@@ -11,12 +11,12 @@ import Testing
         #expect(demo.flashStep == .choosing, "writes to a drive that is not there")
     }
 
-    @Test func aDriveTooSmallForMacOSIsNotWritten() {
+    @Test func aDriveTooSmallIsNotOffered() {
         let demo = Demo()
         let small = drive("Small", 8)
         demo.usbDrives = [small]
-        #expect(!small.fits(withMacOS: true) && small.fits(withMacOS: false))
-        #expect(drive("Big", 32).fits(withMacOS: true))
+        #expect(small.fits)
+        #expect(!drive("Tiny", 1).fits)
     }
 
     @Test func twoDrivesOfTheSameNameStayTwo() {
