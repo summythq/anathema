@@ -1,9 +1,9 @@
 #!/bin/bash
 # The parts of the core bundle that used to come from a Mac, built on Linux from this tree:
-#   parts.sh build OUTDIR      rt/ (m27aot's runtime, pinned), BOOTX64.EFI, anathema-driver, anathema-update-helper, each with a
+#   parts.sh build OUTDIR      rt/ (m27aot's runtime, pinned), BOOTX64.EFI, anathema-driver, anathema-update-helper, anathema-flash, each with a
 #                              PART.sources: the sha256 of every file cargo read for it
 #   parts.sh check DIR         stop unless the parts in DIR were made from the files as they are in this tree
-#   parts.sh app APP DIR       put DIR's two programs into the companion app APP (in place) and make its signature anew
+#   parts.sh app APP DIR       put DIR's programs into the companion app APP (in place) and make its signature anew
 # The app itself needs Xcode: there is no way to build it here. Needs clang, ld64.lld, llvm-nm, the Rust target aarch64-apple-darwin,
 # M27AOT_LIBCXX_INC (tools/m27/aot/rt/sdkfree/fetch-libcxx.sh). JOBS=6 programs at once.
 set -euo pipefail
@@ -11,7 +11,7 @@ root=$(cd "$(dirname "$0")/../../../.." && pwd)
 die() { echo "parts.sh: $*" >&2; exit 1; }
 sub=${1:-}; [ $# -ge 2 ] || die "usage: parts.sh build OUTDIR | check DIR | app APP DIR"
 export CARGO_BUILD_JOBS=${JOBS:-6} CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$root/target}
-PARTS="BOOTX64.EFI anathema-driver anathema-update-helper"
+PARTS="BOOTX64.EFI anathema-driver anathema-update-helper anathema-flash"
 
 # cargo's PROGRAM.d names every file of ours that went into PROGRAM, those read by include_bytes! too
 sources() { # PROGRAM.d OUT
@@ -40,7 +40,7 @@ build)
 	bash "$root/tools/m27/rt-manifest.sh" "$out/rt"
 	export M27AOT=$CARGO_TARGET_DIR/release/m27aot
 	bash "$root/tools/m27/aot/cross/arm64-programs.sh" "$out"
-	for p in anathema-driver anathema-update-helper; do sources "$CARGO_TARGET_DIR/aarch64-apple-darwin/release/$p.d" "$out/$p.sources"; done
+	for p in anathema-driver anathema-update-helper anathema-flash; do sources "$CARGO_TARGET_DIR/aarch64-apple-darwin/release/$p.d" "$out/$p.sources"; done
 	(cd "$root" && RUSTFLAGS="--remap-path-prefix=$root=/anathema --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo --remap-path-prefix=${RUSTUP_HOME:-$HOME/.rustup}=/rustup --remap-path-prefix=$HOME=/build" \
 		cargo build --locked --release -p anathema-xboot --target x86_64-unknown-uefi)
 	cp "$CARGO_TARGET_DIR/x86_64-unknown-uefi/release/anathema-xboot.efi" "$out/BOOTX64.EFI"
@@ -53,7 +53,7 @@ app)
 	[ -f "$app/Contents/MacOS/$(basename "$app" .app)" ] || die "$app is no app"
 	main=$app/Contents/MacOS/$(basename "$app" .app); tool=$CARGO_TARGET_DIR/release/m27aot
 	id=$("$tool" --dump-ident "$main"); "$tool" --dump-ents "$main" >"$dir/app.ents"
-	for p in anathema-driver anathema-update-helper; do cp "$dir/$p" "$app/Contents/MacOS/$p"; chmod 755 "$app/Contents/MacOS/$p"; done
+	for p in anathema-driver anathema-update-helper anathema-flash; do cp "$dir/$p" "$app/Contents/MacOS/$p"; chmod 755 "$app/Contents/MacOS/$p"; done
 	if [ -s "$dir/app.ents" ]; then "$tool" --sign "$main" --ident "$id" --entitlements "$dir/app.ents"; else "$tool" --sign "$main" --ident "$id"; fi
 	(cd "$root" && cargo run --locked --release -q -p anathema-translate --example seal_app -- "$app")
 	python3 -I "$root/tools/m27/gui/image/check-seal.py" "$app" ;;
