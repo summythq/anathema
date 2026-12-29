@@ -155,12 +155,14 @@ enum ShowUpdates {
     static let argument = "--updates"
     static let name = Notification.Name("net.summyt.anathema.show-updates")
 
-    /// The check is the same program as the app. The app is the one with a Dock icon.
+    /// The check is the same program as the app, and one check runs at a time, so any other one of its name is the app:
+    /// with a Dock icon, or without one while only its menu bar icon is there.
     static func open(updates: Bool) async {
         let others = NSRunningApplication.runningApplications(withBundleIdentifier: Bundle.main.bundleIdentifier ?? "net.summyt.anathema")
-        if let running = others.first(where: { $0.processIdentifier != getpid() && $0.activationPolicy == .regular }) {
+        if let running = others.first(where: { $0.processIdentifier != getpid() }) {
             running.activate(options: [.activateAllWindows])
-            if updates { DistributedNotificationCenter.default().postNotificationName(name, object: nil, userInfo: nil, deliverImmediately: true) }
+            // also without a page to show: an app without its window opens it for this
+            DistributedNotificationCenter.default().postNotificationName(name, object: updates ? argument : nil, userInfo: nil, deliverImmediately: true)
             return
         }
         let how = NSWorkspace.OpenConfiguration()
@@ -177,11 +179,11 @@ struct ShowsUpdates: ViewModifier {
     @Environment(\.openWindow) private var openWindow
 
     func body(content: Content) -> some View {
-        content.onReceive(DistributedNotificationCenter.default().publisher(for: ShowUpdates.name)) { _ in
-            openWindow(id: "main")
-            NSApp.activate()
+        content.onReceive(DistributedNotificationCenter.default().publisher(for: ShowUpdates.name)) { message in
+            MainWindow.shared.open = openWindow
+            MainWindow.shared.show()
             // the window and the icon both hear it
-            guard model.page != .updates || !model.facts.checking else { return }
+            guard message.object as? String == ShowUpdates.argument, model.page != .updates || !model.facts.checking else { return }
             model.go(.updates)
             if model.can(.checkForUpdates), model.updateStep == .waiting { model.checkAgain() }
         }
