@@ -52,7 +52,10 @@ import Foundation
     }
 
     public func offer() async -> Result<Offer, Trouble> {
-        guard case .available(let release) = await checker.outcome(useCache: false),
+        var found = await checker.outcome(useCache: false)
+        // the first request after a start can take longer than it is given
+        if found == .failed { found = await checker.outcome(useCache: false) }
+        guard case .available(let release) = found,
               let image = release.assets?.first(where: { $0.name == Self.imageName(release.version) }) else {
             return .failure(Trouble("Anathema couldn't look for the installer. Check your internet connection."))
         }
