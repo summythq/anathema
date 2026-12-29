@@ -253,7 +253,7 @@ def check_tar(data, new, key):
     check(info.get("CFBundleExecutable") == "Anathema", "it starts Contents/MacOS/Anathema")
     least = tuple(int(p) for p in re.findall(r"\d+", str(info.get("LSMinimumSystemVersion", "0")))[:2])
     check(least <= MACOS, f"macOS {MACOS[0]}.{MACOS[1]} may open it", f"it asks for {least}")
-    for name in ("Anathema", "anathema-update-helper"):
+    for name in ("Anathema", "anathema-update-helper", "anathema-flash"):
         rel = f"Contents/MacOS/{name}"
         if check(rel in files, f"{name} is there"):
             check(files[rel].mode & 0o111 == 0o111, f"{name} may be started")

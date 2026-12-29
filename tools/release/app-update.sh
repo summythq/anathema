@@ -56,7 +56,7 @@ def has_x86_64(path):
         return False
     return any(struct.unpack_from(">I", head, 8 + i * size)[0] == X86_64 for i in range(count))
 
-for name in ("Anathema", "anathema-update-helper"):
+for name in ("Anathema", "anathema-update-helper", "anathema-flash"):
     if not has_x86_64(os.path.join(sys.argv[1], name)):
         sys.exit(f"app-update.sh: Contents/MacOS/{name} has no x86_64 slice")
 PY

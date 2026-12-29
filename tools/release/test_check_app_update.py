@@ -44,7 +44,7 @@ def release(new="0.1.3", drop=(), extra=(), info={}, exe=None, **manifest):
     exe = program() if exe is None else exe
     plist = {"CFBundleIdentifier": "net.summyt.anathema", "CFBundleShortVersionString": new, "CFBundleExecutable": "Anathema",
              "LSMinimumSystemVersion": "27.0", **info}
-    files = {"Info.plist": plistlib.dumps(plist), "MacOS/Anathema": exe, "MacOS/anathema-update-helper": exe}
+    files = {"Info.plist": plistlib.dumps(plist), "MacOS/Anathema": exe, "MacOS/anathema-update-helper": exe, "MacOS/anathema-flash": exe}
     files.update({f"Resources/{n}": b"x" for n in ("compat.json", "EBGaramond.ttf", "EBGaramond-Greek.ttf", "MartianMono.ttf", "Piazzolla-Regular.ttf", "Piazzolla-SemiBold.ttf", "PixelifySans-600.ttf")})
     out = io.BytesIO()
     with tarfile.open(fileobj=out, mode="w", format=tarfile.USTAR_FORMAT) as t:
