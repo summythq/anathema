@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
-"""Make a dylib extracted from the arm64e dyld shared cache loadable on its own, so m27aot can recompile it.
+"""Make a dylib of the arm64e dyld shared cache loadable on its own, so m27aot can recompile it. For frameworks that a
+recompiled program needs and that no x86_64 cache has (pipeline/40-aot-portable.sh).
 
-    dsc_normalize.py <in> <out>
+    dsc_normalize.py <install name> <out> [<dyld_shared_cache_arm64e>]      (default: this Mac's own cache)
 
-In the cache an image's segments sit at packed, unaligned addresses and the extractor keeps them, with empty
-sections at file offset 0. dyld (x86) maps each segment with mmap, which needs page-aligned addresses and offsets.
-Every segment keeps its addresses: its start is rounded down to a page and the file gets the same padding, so code
-and pointers stay valid. Load commands that point into __LINKEDIT are moved with it.
+In the cache an image's segments sit at packed, unaligned addresses, with empty sections at file offset 0. dyld (x86)
+maps each segment with mmap, which needs page-aligned addresses and offsets. Every segment keeps its addresses: its
+start is rounded down to a page and the file gets the same padding, so code and pointers stay valid. Load commands that
+point into __LINKEDIT are moved with it.
 """
 import struct, sys
+
+import dsc_uncache
 
 PAGE = 0x1000
 LC_SEGMENT_64, LC_SYMTAB, LC_DYSYMTAB = 0x19, 0x2, 0xb
@@ -17,18 +20,20 @@ LINKEDIT_DATA = {0x1d, 0x1e, 0x26, 0x29, 0x2b, 0x2e, 0x80000033, 0x80000034, 0x3
 S_ZEROFILL = {0x1, 0xc, 0x12}
 
 
-def main(src, dst, root=None):
-    d = bytearray(open(src, 'rb').read())
-    assert struct.unpack_from('<I', d, 0)[0] == 0xfeedfacf, 'not a 64-bit Mach-O'
-    unc = None
-    if root:  # undo the cache's stub/GOT/pointer optimizations first, on the original layout
-        import dsc_uncache
-        unc = dsc_uncache.analyze(d, root, log=lambda m: print(m, file=sys.stderr))
-        for p in unc['problems']:
-            print('uncache:', p, file=sys.stderr)
-        for fo, w in unc['words'].items():
-            struct.pack_into('<I', d, fo, w)
-        add_xcache(d, unc)
+def main(name, dst, prefix=dsc_uncache.CACHE):
+    log = lambda m: print(m, file=sys.stderr)
+    cache = dsc_uncache.Cache(prefix)
+    idx = dsc_uncache.Index(cache)
+    if name not in idx.headers:
+        sys.exit(f'{prefix} has no {name}')
+    d = dsc_uncache.cut(cache, idx, name)
+    # undo the cache's stub/GOT/pointer optimizations first, on the original layout
+    unc = dsc_uncache.analyze(d, cache, idx, log)
+    if unc['problems']:  # each is a reference that would lead nowhere
+        sys.exit('\n'.join(f'uncache: {p}' for p in unc['problems']))
+    for fo, w in unc['words'].items():
+        struct.pack_into('<I', d, fo, w)
+    add_xcache(d, unc)
     ncmds = struct.unpack_from('<I', d, 16)[0]
     cmds, off = [], 32
     for _ in range(ncmds):
@@ -79,8 +84,7 @@ def main(src, dst, root=None):
             struct.pack_into('<I', d, o + 68, struct.unpack_from('<I', d, o + 68)[0] | 0x10)
     sort_segments(d, cmds, out)
     rebuild_exports(d, cmds, out)
-    if unc:
-        write_chained(d, out, unc)
+    write_chained(d, out, unc)
     hdr_end = 32 + struct.unpack_from('<I', d, 20)[0]
     out[:hdr_end] = d[:hdr_end]
     open(dst, 'wb').write(out)
@@ -396,4 +400,4 @@ def write_chained(d, out, unc):
 
 
 if __name__ == '__main__':
-    main(sys.argv[1], sys.argv[2], sys.argv[3] if len(sys.argv) > 3 else None)
+    main(*sys.argv[1:])

@@ -20,13 +20,17 @@ bootlog_targets /
 : > "$O/list.tsv.tmp"
 for rel in "${TARGETS[@]}"; do
 	n=$(printf %s "$rel" | tr -c 'A-Za-z0-9._-' _); src=/$rel
-	[ -f "$src" ] || die "missing on this Mac: $src"
+	E=()
+	if [ ! -f "$src" ]; then  # a framework that is only in this Mac's arm64e cache
+		src=$O/$n.arm64e; E=(--name "${rel##*/}" --ident "${rel##*/}")
+		python3 "$AOT_DIR/dsc_normalize.py" "/$rel" "$src" >&2 || die "neither this Mac nor its arm64e cache has $rel"
+	fi
 	if [ -f "$O/$n.x86" ] && [ "$O/$n.x86" -nt "$AOT" ] && [ "$O/$n.x86" -nt "$src" ]; then
 		log "aot $n: up to date"
 	else
 		log "aot $n"
 		codesign -d --entitlements - --xml "$src" > "$O/$n.ents" 2>/dev/null || true
-		E=(); [ -s "$O/$n.ents" ] && E=(--entitlements "$O/$n.ents")
+		[ -s "$O/$n.ents" ] && E+=(--entitlements "$O/$n.ents")
 		rm -rf "$O/$n.work"
 		"$AOT" "$src" -o "$O/$n.x86.tmp" --work "$O/$n.work" --jobs "$JOBS" ${E[@]+"${E[@]}"} > "$O/$n.log" 2>&1 \
 			|| { tail -20 "$O/$n.log"; die "m27aot failed for $n (log $O/$n.log)"; }
