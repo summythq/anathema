@@ -39,7 +39,7 @@ You make a USB drive, start your PC from it, and click through an installer. mac
 
 1. Check your PC: a UEFI BIOS, USB 3, at least 4 GB of memory, and a spare drive of 120 GB or about 114 GB of free space. Intel's 4th to 10th generation works best. AMD Ryzen is experimental.
 2. Get the app for Windows, Mac or Linux from the [download page](https://anathema.summyt.net/download/). It makes the USB drive (2 GB or more, it gets erased).
-3. Turn Secure Boot off, start the PC from the USB drive and follow the installer.
+3. If Windows is on the PC, save its [BitLocker recovery key](https://aka.ms/myrecoverykey) somewhere else first: Windows can ask for it afterwards, and without it your files are gone. Then turn Secure Boot off, start the PC from the USB drive and follow the installer.
 
 **Already have Anathema?** The [release notes](https://github.com/summythq/anathema/releases/latest) say for each older version whether you have to install again.
 
