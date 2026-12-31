@@ -1,8 +1,8 @@
 # arm64 app translation: running arm64-only apps on Anathema
 
-Working name. The feature has no product name yet.
+Name: Tombolo. What has been measured is in [../tombolo.md](../tombolo.md).
 
-Status: design, phase 1 (no code). Post-beta1 work.
+Status: design. Parts of phase 1 exist (`crates/anathema-translate`), nothing of it is in a release. The section "The target: Rosetta in reverse" is from December 25 and 26, 2026, and wins where an older section says otherwise. Its parts that touch the kernel, AnathemaAMFI or m27aot are proposals until destinal has agreed; nobody writes them before that.
 Owner of m27aot internals: destinal / netshadow. This design builds on m27aot and its planned Cranelift backend. It does not fork either. destinal has this on their own list too and wants to build it together (hub #872), and their sketch (an oahd-like service, whole-bundle translation, a cache keyed by the binary's hash, retranslation after updates, universal apps untouched) matches this design.
 
 ## The goal
@@ -10,6 +10,345 @@ Owner of m27aot internals: destinal / netshadow. This design builds on m27aot an
 A user installs a Mac app on Anathema the normal way (a dmg or zip from the web, later the App Store) and it opens. Today only the ~1008 Apple programs that the installer translates up front run. Any arm64-only app the user adds later fails with "bad CPU type".
 
 Translation happens on the user's own machine, of the user's own copy. Translated output never leaves the machine. This is the same rule destinal set for the system image in hub #780, and it applies here too.
+
+## The target: Rosetta in reverse
+
+aiyan's words: "tombolo should literally be rosetta but just literally in reverse". A person opens an app and it runs. There is no button and no step they have to know about.
+
+It comes in two stages. Stage 1 translates what is a file on the disk, at the latest when it is started. Stage 2 translates what a program makes while it runs.
+
+What stays as it was:
+
+- Gatekeeper judges the original app before anything is translated.
+- A translated app never has more rights than the original.
+- Translation happens on the person's own PC, of their own copy, and never leaves it.
+
+### Stage 1: every program on the disk
+
+**Which part catches which case**
+
+| Case | Example | Caught by |
+|---|---|---|
+| App copied to a watched folder | dragged to Applications | the watcher, before the first click |
+| App opened before that is done, or from anywhere else | opened straight from the disk image | the catch at start |
+| App changed by its own updater | Sparkle | the watcher; the catch at start if the app restarts itself at once |
+| Program that arrives later | Vicinae's downloaded Node | the catch at start |
+| Command line tool | Homebrew, `~/bin` | the catch at start |
+| Library or plug-in a translated app loads later | Python packages, Node's `.node` files | the catch at load |
+| Code made while running | V8, Java, .NET | nothing in stage 1, see stage 2 |
+
+The watcher only saves waiting. The catch at start is what makes the feature complete, so it is the part to build first.
+
+**The catch at start.** Today the kernel refuses an arm64-only program with `EBADARCH` ("Bad CPU type in executable"). Instead:
+
+1. The kernel sees that the file has arm64 code and no Intel code, and holds the start.
+2. It asks `anathema-translated` for the translation of exactly this file, named by its code hash, not by its path.
+3. The daemon answers with one from the cache or makes it. Two starts of the same file wait for the same work.
+4. The start begins again from the top, with every check a normal start has.
+5. If the daemon says no, doesn't run or doesn't answer, the start fails with `EBADARCH`, as it does today.
+
+The kernel only waits and starts over. It never translates, and it takes no path or file from the program that asked.
+
+There is a way without the kernel: the `execve` and `posix_spawn` functions in our copy of the system libraries could ask the daemon after an `EBADARCH` and try again. It is less work, but a sandboxed program can't reach the daemon, and in a child after `fork` very little is allowed. Recommendation: the kernel. **destinal decides.**
+
+To be measured before either: whether LaunchServices turns an arm64-only app away before anything is started. If it does, opening from Finder needs a change there too, because the kernel never sees the start.
+
+**The catch at load.** A library isn't started, it is loaded with `dlopen`, so the catch at start never sees it. m27aot's runtime can ask the daemon when a translated program's `dlopen` meets an arm64-only file, then load the translation. An app that runs its own Intel half doesn't get this: Rosetta doesn't mix the two either, and such an app looks for Intel plug-ins.
+
+**Where the translation goes.** Phase 1 writes it in place of the original. Rosetta leaves the original alone and keeps the translation in a cache of its own. The second is better for a target like this:
+
+| | In place (built today) | Beside it, in a cache |
+|---|---|---|
+| Developer's signature | replaced by a local one | stays, and is checked at every start |
+| App's own updater, or a program that checks its own files | can refuse, the files have changed | sees what it expects |
+| Undo | put the original back | delete the translation |
+| Who can change the translation | whoever can change the app | root only |
+| Work | done | the kernel and dyld must load the translation for the original, and paths must still name the original |
+
+Recommendation: beside it, with in place as the fallback if dyld can't be made to do it. Whether it can is not proven. **destinal decides**, together with the catch at start, since both sit at the same spot.
+
+**What a person sees**
+
+- *Ready already:* nothing. The app opens.
+- *App, not ready:* its icon appears in the Dock as usual. If it takes longer than two seconds, a small window says "Getting <App> ready for this PC", with a bar and "Cancel". It says once "This happens only the first time." Then the app opens by itself.
+- *Command line tool or a program started by an app:* it just takes longer. Nothing is printed, because another program may read the output. If it takes longer than ten seconds, a notification says "Getting <name> ready for this PC".
+- *The other program gives up waiting:* the translation goes on, so the next try works.
+- *Can't be translated, app:* "<App> can't be opened. It is made for Macs with Apple silicon and couldn't be made ready for this PC." Buttons "OK" and "Details"; Details offers the report. If the maker has an Intel version, the message says so and nothing else.
+- *Can't be translated, tool:* the same error as today.
+- *Failed once:* remembered for this file and this translator version, so the next click answers at once. A new translator tries again.
+
+How long is it? On an M1 with other work running, 10 of the 30 test apps took up to 15 seconds, 18 up to a minute, 26 up to about two minutes. Zed, VSCodium, FreeTube and Blender took 7 to 21 minutes. For those a window with a bar isn't enough: the programs the app needs to start must come first and the rest after it is open. For VSCodium and FreeTube most of the time is one file, so m27aot must get faster on it too.
+
+**Downloaded apps.** Opening one asks what macOS asks today, about the original and before any translation. A refused app isn't translated at all. This replaces the separate question under "Code signing, AMFI and Gatekeeper". With the translation beside the original, the quarantine mark can stay on the original and nothing has to be cleared, which would remove the one place where this design weakens a protection.
+
+**Rights.** AnathemaAMFI no longer allows everything, as the older text below says. It checks Developer ID and App Store signatures, and refuses restricted rights on code that isn't Apple's. A translation signed locally therefore has less than the original: no team, and no rights that need a provisioning profile. That is safe, but some apps lose features. If the original stays and is checked, its verdict could count for its translation, limited to what the original got, and only for a translation the daemon made from exactly that file. That is a change to a security rule, so it needs its own design with destinal, after 0.1.3.
+
+**Size.** Apps came out up to six times as large. That can't ship. The kept original inside the file is the smaller part, and there is next to no padding. It is the translated code:
+
+| File | arm64 code | Translated code | Whole file | Translated file | The same, LZFSE | The same, LZ4 |
+|---|---|---|---|---|---|---|
+| Account (NetNewsWire, Swift) | 2.1 MB | 11.5 MB | 3.1 MB | 15.6 MB | 4.9 MB | 7.5 MB |
+| SpeedCrunch (C++, Qt) | 3.4 MB | 20.6 MB | 7.2 MB | 28.7 MB | 9.9 MB | 14.0 MB |
+| QtCore (C++) | 3.8 MB | 21.1 MB | 6.2 MB | 28.1 MB | 9.3 MB | 14.1 MB |
+
+One arm64 instruction becomes about five Intel ones, and about a third of those move values between registers and memory. In order of what they bring:
+
+1. **Compress on disk.** Translated files shrink to about a third with LZFSE. macOS can store files compressed and unpack them as they are read. To be tried: that a compressed program starts, that its signature still checks, and what it costs at start.
+2. **Better code** (destinal's): values that stay in registers save space and time at once.
+3. **One copy.** In place keeps the whole original app as well, unchanged pictures and all. Beside keeps only translated programs.
+4. **Clean up.** A translation goes when its original is gone or has changed. One that wasn't used for 90 days goes too, and is made again when needed.
+
+Proposed limit for the first alpha: the original and its translation together take at most three times the original's programs. The numbers above would just pass with LZFSE (2.4 to 2.6 times) and fail without.
+
+**Done means:** all apps of the table that don't need stage 2 open by a double click on a fresh installation, straight after copying and straight from the disk image. Vicinae's Node is caught and translated. A Homebrew tool runs in Terminal. An app that Gatekeeper refuses leaves nothing in the cache. The size stays under the limit.
+
+### Stage 2: code made while running
+
+aiyan, December 26, 2026: "it should have live and pre translation." Both belong to the product. Tombolo isn't tied to 0.2.0: it ships there only if it is ready, otherwise later. The first alpha has stage 1, once the hang and the size are fixed. Stage 2 follows as soon as it runs something real, with no date promised. The design below is a proposal. Its parts in m27aot and AnathemaAMFI wait for destinal's yes.
+
+**Who needs it.** All programs of the 30 apps were searched for the JIT permission, the system calls for JIT memory and the engines' names. An engine that asks for memory another way would be missed.
+
+| Need | Apps | Without JIT memory |
+|---|---|---|
+| Can't start | FeedFlow (Java), Stability Matrix (.NET) | Java stops, also with `-Xint`; .NET says "Failed to create CoreCLR" |
+| Start only when told | VSCodium, FreeTube, VibeTunnel's server, and the Node that Vicinae downloads (all V8) | V8 stops, unless started with `--jitless` |
+| Only a part of the app | Zed (extensions, wasmtime), Blender (one kind of shading), KeePassXC, Clementine and Tauon (text search with PCRE2, which has a slow path) | not tried |
+| No sign of it | the other 20, Vicinae's own programs among them | - |
+
+"Without JIT memory" was tried on an M1 with the original programs of FeedFlow, Stability Matrix, VSCodium and VibeTunnel, signed again without the permission. `--jitless` was tried with VSCodium's engine only, without its window. FreeTube and Vicinae's Node use the same engine and weren't tried. m27aot's runtime refuses JIT memory in the same way (`aot_jit_ok` in `rt/aot_abi.c`).
+
+**What it opens up, by kind of app**
+
+| Kind | Needs stage 2 | Why |
+|---|---|---|
+| Web pages inside an app (`WKWebView`), JavaScriptCore from the system | no | they run in the system's own Intel code. That covers the three Tauri apps and Zen |
+| The large browsers | no, where the maker ships an Intel half | the Intel half runs as it is. Of the browsers only Firefox is in the table; others weren't checked |
+| Electron apps for arm64 only | yes, for normal speed and WebAssembly | `--jitless` is the way in stage 1 |
+| Java and .NET apps for arm64 only | yes, to start at all | no other way was found |
+| LuaJIT, PCRE2, wasmtime, a JavaScriptCore of the app's own (Bun) | yes, for that part | LuaJIT and PCRE2 have a slow path without it; the other two weren't tried |
+| Emulators | yes | none is in the table except gopher64, where no sign of the usual calls was found |
+
+**What interpreters cost instead.** VSCodium's V8 on the M1, one run, with JIT and with `--jitless`: a counting loop 272 and 950 ms, sorting and text search 49 and 168 ms, JSON 60 and 54 ms. So up to 3.5 times slower, and WebAssembly is gone. Translated code is about three times slower than native by itself, and both add up: a script could take ten times as long as on a Mac. That is an estimate, not a measurement. For stage 1, `--jitless` is still right for V8, because an app that opens slowly is better than one that doesn't. Java and .NET have no such option, so until stage 2 the app should say at once that it can't be used yet.
+
+#### What engines do
+
+Counted on an M3 Pro with the original arm64 engines and a small library that counts their calls. One run each.
+
+| Program | JIT memory | Announcements of new code | Bytes announced | Of those, over older code | Handles signals |
+|---|---|---|---|---|---|
+| Node 26, prints one line | one block, 256 MB | 29 | 17 KB | 0 | BUS, SEGV |
+| Node 26, 3 s of sorting and text | one block, 256 MB | 49 | 28 KB | 2 KB | BUS, SEGV |
+| Java, prints one line | one block, 240 MB | 1,139 | 2.4 MB | 2.1 MB | ILL, FPE, BUS, SEGV and more |
+| Java, 3 s of lists and maps | one block, 240 MB | 2,409 | 2.6 MB | 2.2 MB | the same |
+| .NET (PowerShell), adds two numbers | three blocks, 2.6 GB of addresses | 9,921 | 3.3 MB | 40 KB | ILL, ABRT, FPE, BUS, SEGV and more |
+| PCRE2's test program, one pattern | one block, 64 KB | 3 | 2 KB | 0 | none |
+
+What follows from it:
+
+- All four engines announce their new code with `sys_icache_invalidate`. It has to: arm64 may run old code otherwise. x86 needs no such call, so an Intel program's changes would have to be guessed. Here the program tells us.
+- Java changes single instructions all the time (1,141 of its 2,409 announcements were 16 bytes or less). Throwing away must be cheap and exact.
+- Java and .NET also make memory executable with `mprotect` (3 and 231 times). Watching `MAP_JIT` alone isn't enough.
+- Java and .NET use memory faults on purpose, for null checks and to stop their threads. So a fault must show the exact arm64 registers and place.
+
+#### How it works
+
+**1. The app's own code memory is never executable.** When a translated program asks for executable memory, it gets ordinary memory that can be read and written, and the runtime remembers the range as "live". The processor never runs what the app writes there. It is only the input of the translator. All ways to ask end in the same place today and are refused there: `mmap` with `MAP_JIT` or `PROT_EXEC`, `mprotect`, `vm_protect` and the raw system calls. To add: `mach_vm_map` and `mach_vm_remap` with execute permission, and files mapped executable that aren't Mach-O. `pthread_jit_write_protect_np` needs to do nothing.
+
+**2. A loop runs live code piece by piece.** A piece is a run of arm64 instructions up to the next jump. The runtime looks up the piece for the current arm64 address, has it translated if it is new, runs it, and gets the next address back. Pieces that follow each other are linked, so that hot code doesn't go through the loop.
+
+This is a different shape from stage 1, on purpose. Code translated ahead uses one x86 call per arm64 call, so every arm64 frame also has an x86 frame. Engines break that pairing all the time: they throw exceptions by setting `sp` and jumping, replace return addresses, and swap one version of a function for another in the middle. In the loop an arm64 call only sets `x30`, and a return is a jump like any other. There is no x86 frame that could be wrong. One case stays open: an engine that jumps out over a function that was translated ahead. That one has an x86 frame, which must be dropped too, as `longjmp` does today.
+
+**3. Some code from files needs the same shape.** V8 carries 2 MB of ready-made code in its program file (`embedded_blob_code`), called by address and part of the same exceptions. Stage 1 translates it as normal functions. Java's and .NET's own code for this is made at start instead, so it is live anyway. Ranges like V8's should be translated ahead, but in the shape of the loop. The same loop then takes a jump to an address that stage 1 doesn't know, which ends the program today (jump tables in 15 of the 30 apps, and Node, see "What stops V8 before that"). That is the miss handler planned below, and it comes first.
+
+**4. Who translates: the program itself.** The lifter and Cranelift are in a library that the runtime loads at the first request for code memory. Programs without a JIT never load it.
+
+| | In the program | In a helper beside it |
+|---|---|---|
+| Sandbox | nothing to open: the library is ours, and loaded like any other | needs a new way out of every sandbox |
+| Rights | the program already may make code for itself | the helper would write code into other programs |
+| Cost per piece | a call | a message there and back |
+| Memory | the library's code is shared, its working memory isn't | shared |
+| A fault in the translator | ends the app | ends the helper, all apps wait |
+
+Recommendation: in the program.
+
+**5. Calls between the three kinds of code**
+
+| From | To | How |
+|---|---|---|
+| translated ahead | live | `aot_icall` sees that the target is in a live range and starts the loop. It ends when the code returns to `x30` with the same `sp` |
+| live | translated ahead | the loop calls the function, then goes on at `x30` |
+| live | system (Intel) | through the same bridges as today. They are chosen by import name when a file is translated; live code has only an address, so the runtime must find name and rule at run time. It does so already for some calls through pointers (`icsig_for`) |
+| system (Intel) | live | the system calls an address in memory that isn't executable, and the processor faults there. The runtime's fault handler continues it in the loop. Exact, but far too slow, see below |
+
+The last row was tried in the VM: sorting 1,000 numbers with a live compare function took 53 seconds, about 6 ms a call. The kernel writes "Data/Stack execution not permitted" to its log each time. The test system also sends that to a serial port, so a real PC may be faster, but not fast enough. There is a second trap: programs with their own crash reporter (Electron has one) see faults before our handler does. So functions handed to the system must get a small x86 entry of their own when they are handed over, and the fault stays as the way out for those we didn't see.
+
+**6. Throwing pieces away.** The bridge of `sys_icache_invalidate` drops every piece that overlaps the range, before it returns. The same goes for `ic ivau` in translated code, and for unmapping or remapping the memory. Links into a dropped piece are cut, and its memory is reused only once every thread has been through the loop since. A piece keeps a copy of the arm64 bytes it was made from: a test mode compares them each time and finds an engine that forgot to announce something.
+
+**7. Threads.** One store for all threads, a small table of recent addresses per thread, one lock for making pieces. arm64's memory order needs no extra work, with the fault below as the exception.
+
+**8. Signals.**
+
+- *A signal from outside* (a timer, .NET stopping a thread): our handler notes it, and the loop delivers it at the end of the piece, when all arm64 registers are in place. A linked chain has to notice, so taking a signal cuts the current links.
+- *A fault in live code* (null check, stop page): must be delivered at once, with the registers as arm64 would have them at that instruction. Each piece carries a table from its x86 addresses to its arm64 ones, and registers are written back before an instruction that may fault. That costs speed. Doing better needs knowledge from Cranelift about where values are.
+- *The handler changes the place to go on:* works, since the loop can start anywhere. Stage 1 can't do this inside a function.
+
+**9. The first seconds.** m27aot translates 0.07 MB (PCRE2) to 0.2 MB (Writer) of arm64 code per second on one core of an M1. PowerShell makes 3 MB while it starts. If all of that ran, it would be 15 to 45 seconds of work at every start, where the original needs half a second on an M3 Pro. So live code needs a translator of its own that is fast first and good second. See "Speed" below; a prototype of it exists.
+
+#### Speed
+
+aiyan: "make the fastest translator on planet earth". So the speed of translating and the speed of the result are both goals. Against Rosetta 2, the only other one we measured, the first is ahead and the second far behind (see "Against Rosetta 2").
+
+**What there is to translate.** The code that PowerShell, Java and Node announce was recorded and sorted by kind of instruction. It stays on aiyan's Mac.
+
+| | Size | What it is |
+|---|---|---|
+| PowerShell, start | 3.0 MB | 80 % is loading an address, reading a value and jumping: mostly tiny call stubs |
+| Java, start | 2.5 MB | 44 % is vector and crypto code, made at every start whether used or not |
+| Node, 3 s | 26 KB | reads, writes, constants, jumps |
+
+How much of it really runs isn't known yet.
+
+**Two tiers.**
+
+1. *Fast tier.* One pass, a fixed x86 sequence for each arm64 instruction, no optimizer. Eleven arm64 registers and the vector registers v0 to v7 always sit in the same x86 registers, the others in memory. Each instruction is complete before the next one starts, so the registers are exact at a fault, which also makes the hard part of 8 easier. Only flags and some constants look at the neighbours. It covers whole numbers, floating point and the common vector instructions.
+2. *Better tier.* Code that runs often goes to Cranelift in the background, on another core, in larger pieces. The fast version runs until the better one is ready. Not built.
+
+**Translating, the translator alone.** Its first version made 91 to 115 MB/s out of the recorded code in macOS 27.3 (26C62), in a VM on a Core i5-4570 from 2013, one thread. Two things made it dearer since: it now drops flags nobody reads, which makes loops up to twice as fast, and it keeps the state exact at faults. On the M1 that is about 1.3 times the work of the first version. The share of slow instructions, left to Cranelift one by one, fell from 43.9 % to 1.8 % in Java's code with the vector part.
+
+- Baseline, Cranelift on the same input, on the M1 under Rosetta: 0.02 to 0.05 MB/s piece by piece, 0.16 to 0.34 MB/s for whole functions.
+- Target: at least 30 MB/s, so that PowerShell's 3 MB take 0.1 s. The translator alone reaches it. In a running program it's 18 to 32 MB/s today, see below. A slow laptop and a whole start of PowerShell weren't measured.
+
+**Is it right?** The judge is a real Apple processor. Test pieces run on the M1 as they are, and translated; all registers, flags and memory must match. The last version: 1,111,480 cases under Rosetta and 255,740 on the Intel PC in macOS, no difference. With faults in the middle: 100,000 and 30,000 cases, different only in registers whose content the processor manual leaves open. The own tests, among them signals, faults, several threads and crash reports, and PCRE2's JIT pass with the fast tier. Not compared: the processor's notes about inexact results and the like (FPSR), except saturation, and a few rare modes (FPCR's DN, AH, FZ16).
+
+#### Against Rosetta 2
+
+Rosetta turns x86 into arm64 on a Mac, Tombolo arm64 into x86 on a PC. They can't be given the same machine code, so the same C, built by the same clang with the same flags for each, is the input. Rosetta ran on an M1, Tombolo in macOS 27.3 in a VM on the Core i5-4570. 27 December 2026.
+
+| Translating while the program runs | Rosetta 2, M1 | Tombolo, i5-4570 |
+|---|---|---|
+| 3,000 mixed functions, best run | 210 ms | 70 ms |
+| the same, median | 218 ms | 119 ms |
+| 3,000 functions, whole numbers only, best / median | 167 / 187 ms | 56 / 62 ms |
+| 5,000 tiny functions, best / median | 26 / 27 ms | 7.3 / 8.1 ms |
+| A new tiny function until its first result, best | 6.7 us | 3.1 us |
+
+| Translating ahead, median | Rosetta 2, M1 | m27aot, 4 cores of the i5-4570 |
+|---|---|---|
+| 5 MB program | 2.0 s | 19.6 s |
+| 20 MB program | 16.7 s | 71.6 s |
+
+| Speed of the result, % of native code on the same machine | Rosetta 2 | Tombolo |
+|---|---|---|
+| Translated ahead | 79 to 84 % | 50 to 51 % |
+| Translated while running | 79 to 81 % | 36 to 37 % |
+
+The last table is the geometric mean of 13 small loops, best runs, with and without vector instructions. A 14th, copying bytes, is left out: clang makes something else of it for each processor.
+
+What isn't even about it:
+
+- Different processors, ours from 2013 and in a VM, Rosetta's from 2020.
+- The M1 had other work the whole time (load above 20). That slows Rosetta's half. It was measured twice, hours apart, and the best runs differ by up to 10 %.
+- Rosetta spends its time on better code. A program that runs for long gains more from that than from a quick start.
+- Small loops, no whole app.
+
+So Tombolo translates running code about 2 to 3.5 times faster, and its result is less than half as good. "Fastest" isn't true as a whole.
+
+**Where the time goes, and what to do next**
+
+1. *Too much x86 code:* about 13 bytes for each arm64 instruction. It costs time to write, and in a running program every new page of it costs a fault: 5,618 in a run of 60 ms. That is the likely reason why it reaches 18 to 32 MB/s there and about 100 alone.
+2. *The result of the fast tier* is worst where bytes are copied (3 % of native in the plain version), at sorting (16 %), SHA-256 (19 %) and calls (24 %).
+3. *m27aot's calls and floating point:* code that mostly calls reaches 17 to 18 % of native, multiplying matrices 20 to 22 %, sorting floating point numbers 28 to 30 %. The fast tier is ahead of it in most of these. For destinal, as something to look at after 0.1.3.
+4. *The better tier,* not built.
+
+**Others.** No published translation speed was found for FEX, Box64 or QEMU, and we haven't measured them. Close relatives, on other input and other PCs: copy-and-patch turns WebAssembly into x86 at about 58 to 78 MB/s, V8's Liftoff at 9 to 16 and Cranelift at about 1 (i7-7700HQ, read off Fig. 17 of [the paper](https://arxiv.org/pdf/2011.13127)). For code quality, published in 2022: 7-Zip under Rosetta 2 reaches 71 % of native, under Box64 57 % on the same Mac ([box86.org](https://box86.org/2022/03/box86-box64-vs-qemu-vs-fex-vs-rosetta2/)). Both translate the other way round and have more registers to work with than the program needs; we have fewer. All code of ours is written from the processor manuals, none from other translators.
+
+**What the prototype can't do:** it never frees its memory and stops when it is full, functions handed to the system still go through a fault (5), and dropping code looks at every piece. It is an experiment on a local branch and isn't meant to be merged.
+
+#### What it needs from the system
+
+| Part | Needs | State |
+|---|---|---|
+| Kernel | one range that is writable, and the same range executable at another address, or `MAP_JIT` | Chrome's Intel half runs V8 with its JIT on 27.3 (hub #673), so `MAP_JIT` works. Two views work too, tried in the VM. One range that is both is refused without `MAP_JIT` |
+| AnathemaAMFI | nothing new expected | to be confirmed in the VM, with a sandboxed and a hardened program |
+| Sandbox | nothing: no helper, no new file or service. The library must be readable from inside | to be confirmed |
+| m27aot | 16 KB pages, the ranges in `aot_jit_ok`, one test in `aot_icall`, a bridge for the announcement, the signal part, and the lifter as a library | destinal's |
+
+**What touches a protection, and who decides**
+
+| | What changes | Proposed limit | Decision |
+|---|---|---|---|
+| 1 | Translated programs get code memory, refused to all today | only if the original would get it: its own permissions, read from the original and recorded in the translation. The runtime answers the app; that the kernel enforces the same is part of this decision | aiyan, destinal |
+| 2 | A program holds x86 code that nobody signed | the same as every JIT on an Intel Mac. No range is writable and executable at once: made at one address, run at another. The prototype does this in the VM | destinal |
+| 3 | On a Mac, a thread that runs JIT code can't write it. Here it can write the arm64 bytes | the bytes aren't executable, and a change counts only once announced. Weaker than Apple silicon, like an Intel Mac | aiyan, destinal |
+| 4 | Translated pieces remembered on the disk between starts, only if the two tiers aren't enough | the app hands over arm64 bytes only. The daemon translates and keeps them, per app, writable by root only. No app can put x86 code there | aiyan, destinal, before anybody writes it |
+
+Until these are decided, the strictest version counts: only apps whose original may make code get code memory, and nothing translated while running is kept on the disk.
+
+#### What stops V8 before that
+
+Node 26 was translated whole on the M1 with `main` (922644d8): 111 seconds with 6 jobs, 146 to 349 MB, no part left out. Run there under Rosetta with `--jitless`, it stops twice before its first line. Neither has to do with live code. VibeTunnel's server, also Node, stops at the first one in macOS 27.3, so VSCodium and FreeTube will probably meet it as well.
+
+1. **Pages of 16 KB.** Programs for Apple silicon are built for 16 KB pages, an Intel system has 4 KB ones. V8 asks for memory with just as much room to spare as 16 KB pages need, gets an address that is only aligned to 4 KB, computes a negative rest and gives up ("Check failed: 0 == munmap(address, size)"). With a small test library that answers 16 KB for the page size and aligns new memory to it, Node gets past this point. Proposal: the runtime does the same for translated apps, in `mmap`, `munmap`, `getpagesize`, `sysconf` and the Mach calls. Java and .NET weren't tried. Apple's own programs run as they are and should stay so.
+2. **A jump whose target was kept on the stack.** In a function at 0x1005930b4 the address from a jump table is stored and only loaded again right before `br x23` (0x10059334c). m27aot doesn't follow that, and doesn't warn about it either. The program ends with "is not a known function start". This is the case for the miss handler.
+
+Update, 27 December 2026: the experiment gets past both. Programs with live translation see 16 KB pages, system libraries keep 4 KB, and the loop takes the jump. Node then runs simple scripts with `--jitless`, with the same output as on the Mac (on the M1 under Rosetta, not yet in macOS on a PC). What stops it now:
+
+- *An exception caught several calls higher up* ends the program a little later. Probably V8 jumps straight to the handler, and the x86 frames in between stay behind. Not proven, and the next thing to solve, since code from V8's JIT will do the same.
+- *Very deep recursion* uses up the 8 MB x86 stack before V8 reaches its own limit.
+- *With its JIT* Node crashes at start. The cause isn't known.
+
+#### Order
+
+1. **Merged reads** (stage 1, below). A waiting loop that never ends is worse in programs with many threads, and every JIT engine is one. destinal has it as the first item after 0.1.3 (hub #2648).
+2. **Size** (stage 1, above). The first alpha waits for it. Stage 2 adds nothing to the disk, except for remembered pieces.
+3. **Pages of 16 KB** (above). Small, and without it Node doesn't start, not even with `--jitless`.
+4. **The loop as miss handler,** for code from files. No new permission, and it removes a cause of crashes in stage 1.
+5. **Live code, own test programs, then PCRE2:** small pieces, no signals, no exceptions. Both run as an experiment in the VM, with either tier. KeePassXC, Clementine and Tauon use it.
+6. **V8:** little code and few signals, but ready-made code in the file, and odd frames. Node first, then an Electron app. `--jitless` stays as the way back.
+7. **.NET, then Java:** faults on purpose, much code at start. The fast tier is needed here. These two gain the most, since nothing else helps them, but they are also the hardest.
+
+**Done means,** for each engine: its own tests give the same results as on a Mac, an app of the table that uses it does its main thing, and an app without the permission is still refused.
+
+**The largest risks,** in order: exact faults and signals (8), calls from live code to system functions whose rules aren't known (5), and Java's vector code. The first seconds (9) were the largest until the fast tier was measured. A whole start of .NET has yet to prove it.
+
+#### Memory order
+
+**Does memory order come for free?** Mostly. x86 is the stricter one, so what arm64 code may rely on holds without extra work. That is the opposite of Rosetta, which needs a special mode of Apple's processors for it. Checked in `clif.rs`:
+
+| arm64 | Here | |
+|---|---|---|
+| Plain reads and writes | plain | free, **with the fault below** |
+| Read-acquire, write-release (`ldar`, `stlr`) | atomic read, exchange | right; the write costs more than on arm64 |
+| Atomic operations, `cas`, `casp` | locked instructions | right, and stronger than asked |
+| `dmb`, `dsb` | full fence, for all kinds | right; those that only order reads (`ishld`) or only writes (`ishst`) need no instruction on x86, only a stop for the compiler |
+| Exclusives (`ldxr`, `stxr`) | remember the value, then compare and exchange | not the same: if the value changed and changed back, `stxr` succeeds here and fails on arm64. Code that counts on it could break; none is known |
+| System calls | - | no difference found, not studied |
+
+The compiler in between is the exception. Cranelift treats a plain read as private, and drops a second read of the same place when nothing was written in between. arm64 code that waits for another thread this way never sees the change:
+
+```
+      ldr  w1, [x2]      ; first look
+      cbnz w1, 2f
+1:    yield
+      ldr  w1, [x2]      ; dropped: the first value is used again
+      cbz  w1, 1b        ; never ends
+2:
+```
+
+Tried on the M1 with `main` (922644d8) and #552: the original ends as soon as the other thread writes, both translations hang. The same with `isb` or nothing in place of `yield`. With `dmb ish` or `ldar` it ends. This is a fault of today's translator, not of stage 2, and it can hit any translated program, Apple's too. How many wait like this isn't known. destinal fixes it, as the first item after 0.1.3. Reads of the program's own memory must not be merged; what that costs has to be measured.
+
+### For destinal, after 0.1.3
+
+1. The catch at start: in the kernel, or in the system library?
+2. Translations beside the original, or in place?
+3. If beside: may the original's verdict count for its translation, and with which limits?
+4. `dlopen` of an arm64-only file from a translated program: may the runtime ask the daemon?
+5. Stage 2: the loop as a second shape of translated code, inside the program, with the miss handler as its first step?
+6. Stage 2: the four changes under "What touches a protection".
+7. 16 KB pages for translated apps: in the runtime, and for all of them?
+
+And for aiyan and rift: the older text has the feature off until a person switches it on. The target says no separate step, so it would be on from the start. That needs a yes from both once the points above are settled.
 
 ## What exists today
 
@@ -19,9 +358,9 @@ Read on main at 139364fc. File references are to that commit.
 - **The output keeps every original segment byte-exact** at its original address, adds `__XTEXT`/`__XDATA` with the compiled x86_64 code and patches a `jmp E_<addr>` over every arm function entry (`link.rs:1-4`). So the arm64 code stays in the file as data. Nothing runs it.
 - **Imports stay normal dyld imports.** Each one gets a bridge that moves arm64 registers into SysV and calls the x86_64 library (`bridge.rs`, `rt/aot_rt.c`). At runtime a translated program links against the x86_64 shared cache built from the host's Rosetta cryptex (`tools/m27/r273/pipeline/gen_cache.py`) plus on-disk x86_64 dylibs.
 - **Unknown code aborts.** An indirect branch to an address inside the image that is not a known function start logs "not a known function start" and aborts (`rt/aot_rt.c:996`). The runtime "translates nothing" (`aot_rt.c:1-3`). There is no interpreter or fallback.
-- **No JIT support at all.** Nothing handles `MAP_JIT`, `PROT_EXEC` mappings, `pthread_jit_write_protect_np` or `sys_icache_invalidate`. Faults are report-only (`aot_install_crash`), and exceptions do not cross lifted frames (`aot_cxx.cpp:12`).
+- **No JIT support.** The runtime refuses `MAP_JIT` and executable memory, so that engines take their interpreter if they have one. Faults are report-only (`aot_install_crash`), and exceptions do not cross lifted frames (`aot_cxx.cpp:12`).
 - **Signing.** The portable path ad-hoc signs in-process (`codesign.rs`: SHA-256 code directory, entitlements, no CMS). It does not seal bundle resources, which is known issue D2 (`SMAppService` -67056).
-- **AMFI on the guest is a stand-in that allows everything.** Every slot returns 0, except the entitlement lookup that reads the program's own XML entitlements (`crates/anathema-xboot/src/boot_data.rs:178`). The csops patch marks every process `CS_SIGNED` (`patches.rs:343`). There is no library validation.
+- **AMFI on the guest was a stand-in that allowed everything** (no longer true, see "Rights" under stage 1). Every slot returns 0, except the entitlement lookup that reads the program's own XML entitlements (`crates/anathema-xboot/src/boot_data.rs:178`). The csops patch marks every process `CS_SIGNED` (`patches.rs:343`). There is no library validation.
 - **Metadata tables are per OS build.** `variadic_db.rs` and `csig_db.rs` come from SDK headers, `swiftpk_db.rs` from framework prologues. A third-party app's own ObjC methods are read from the app itself (`objc.rs`), so they need no table entry. Its calls into SDK functions are covered only as far as those tables are.
 - **No cache, no input hash, no version stamp** in the output. The only stamp is `rt.stamp` for the runtime objects (`main.rs:49-56`).
 - **m27aot only runs on the build host.** Nothing puts m27aot or clang on the guest (`guest/apply.sh`, `build_root.py`). The installer runs it once per entry of a static list (`tools/m27/r273/pipeline/aot_targets.txt`) and installs the outputs over the original files in place.
@@ -42,7 +381,7 @@ This is an assumption to prove first (phase 0). If universal apps hit missing x8
 
 | Option | Feels like | Cost | Verdict |
 |---|---|---|---|
-| At first launch, in the exec path (Rosetta) | Best: open anything, wait once | Needs a kernel hook on `EBADARCH` for arm64 images, plus a UI process the kernel can start | Later phase |
+| At first launch, in the exec path (Rosetta) | Best: open anything, wait once | Needs a kernel hook on `EBADARCH` for arm64 images, plus a UI process the kernel can start | **Stage 1, see above** |
 | At install/copy time, from a daemon | Good: apps are usually ready before the first click | FSEvents watcher, no kernel work | **v1** |
 | Background sweep only | Poor: "why won't it open?" | Cheapest | No |
 
@@ -94,7 +433,7 @@ A file needs (re)translating when any of these change:
 
 Case 2 and 3 retranslate from `originals/`, in the background, oldest-used first. App updates (case 1) are just new files. The daemon can tell an update from a fresh install by bundle id and drop the old originals.
 
-Disk cost: an output is 1.4 to 1.6 times the input with Cranelift (hub #786), plus the kept original. A 300 MB app costs roughly 750 MB to 1 GB in total. The companion app shows this per app with an "undo translation" button that puts the original back.
+Disk cost: measured on 30 apps, a translated app is up to six times the original, plus the kept original. See "Size" under stage 1. The companion app shows this per app with an "undo translation" button that puts the original back.
 
 ### Code signing, AMFI and Gatekeeper
 
@@ -112,7 +451,7 @@ AMFI will run the output: the stand-in allows everything and the entitlement loo
 | JavaScriptCore inside `WKWebView` | In the system's x86_64 WebKit | Works natively, nothing to do |
 | V8 in a universal or Intel Electron app | x86_64 slice | Works natively, nothing to do |
 | V8 in an arm64-only Electron app | Writes arm64 at runtime | Launch with `--js-flags=--jitless` (V8's no-JIT mode, used on iOS). Slower JS, no WebAssembly. Phase 2 |
-| LuaJIT, JVM, .NET, emulators in arm64-only apps | Write arm64 at runtime | Not supported in v1. Runtime translator, phase 3 |
+| LuaJIT, JVM, .NET, emulators in arm64-only apps | Write arm64 at runtime | Not supported in v1. See stage 2 above |
 
 To make JIT apps fail cleanly instead of strangely, the runtime should answer `mmap(MAP_JIT)` with `EPERM` and log one line naming the app. Most JIT engines fall back to an interpreter when they cannot get executable memory. That is a small runtime change in phase 2.
 
@@ -145,8 +484,8 @@ The UI says "getting <App> ready for this Mac", never "translating arm64 to x86_
 Recommendation: **hybrid, built in this order.**
 
 1. **AOT for everything on disk** (phases 1 and 2). This is m27aot as it is, made to run on the guest, and it covers SwiftUI and AppKit apps, frameworks and plugins in bundles.
-2. **A runtime miss handler in the same process** (phase 3). When `aot_icall` hits an arm64 address that is not a known function start, or a `MAP_JIT` region is entered, lift the code from there with the same lifter and compile it with Cranelift's JIT module (`cranelift-jit`), then patch the call site. The original arm64 bytes are already in the file (`link.rs` keeps every segment byte-exact), so the lifter has its input. This turns today's abort into a slow path. It reuses netshadow's Cranelift backend instead of a second translator, and it makes the Cranelift work pay twice.
-3. **JIT engines** (phase 3, after the miss handler). Writable plus executable regions get page protection so a write invalidates the translated blocks for that page. This is where most of the risk is. It only matters for arm64-only apps that ship their own JIT and have no interpreter fallback.
+2. **A runtime miss handler in the same process** (phase 3). When `aot_icall` hits an arm64 address that is not a known function start, or a `MAP_JIT` region is entered, lift the code from there with the same lifter and compile it with Cranelift's JIT module (`cranelift-jit`), then patch the call site. (Stage 2 above replaces the details: live code runs in a loop, not as patched calls.) The original arm64 bytes are already in the file (`link.rs` keeps every segment byte-exact), so the lifter has its input. This turns today's abort into a slow path. It reuses netshadow's Cranelift backend instead of a second translator, and it makes the Cranelift work pay twice.
+3. **JIT engines** (phase 3, after the miss handler). See stage 2 above; the program's own announcements replace the page protection planned here before. This is where most of the risk is. It only matters for arm64-only apps that ship their own JIT and have no interpreter fallback.
 
 A separate dynamic translator written from scratch (or adopting FEX or Box64, which go x86 to arm64, the wrong direction) is not recommended. It would duplicate the lifter and the bridges, and the bridges (ObjC variadics, Swift packed args, by-value structs) are where most of m27aot's hard-won correctness lives.
 
@@ -188,10 +527,10 @@ Our own companion app stays the regression test for every phase.
 | Phase | What | Ships after |
 |---|---|---|
 | 0 | Prove the cut: universal and Intel-only apps run unmodified on the 26C62 guest | beta1 |
-| 1 | Translator on the guest, `anathema-translated` daemon, in-place translation with the stand-in stub, manifest and cache, bundle seal, trust check, companion list | **v1** |
+| 1 (stage 1) | Translator on the guest, `anathema-translated` daemon, in-place translation with the stand-in stub, manifest and cache, bundle seal, trust check, companion list | **v1** |
 | 2 | Cross-image fast path, `MAP_JIT` refusal and `--jitless` for Electron, retranslation on translator and OS updates, biggest-first scheduling | v1.1 |
 | 3 | Runtime miss handler with Cranelift JIT, then JIT engines | later |
-| 4 | Exec-path hook for `EBADARCH` (CLI tools, apps run from anywhere), App Store | later |
+| 4 | Exec-path hook for `EBADARCH` (CLI tools, apps run from anywhere): **now part of stage 1**. App Store | stage 1, App Store later |
 
 ### v1 scope cut
 
