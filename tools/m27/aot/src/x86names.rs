@@ -8,7 +8,6 @@
 
 const ALIASES: &[(&str, &str)] = &[
     ("___opendir2", "___opendir2$INODE64"),
-    ("__dyld_lazy_load", "_aot_dyld_lazy_load"), // rt/aot_rt.c: a library this macOS lacks
     ("__readdir_unlocked", "__readdir_unlocked$INODE64"),
     ("__seekdir", "__seekdir$INODE64"),
     ("_alphasort", "_alphasort$INODE64"),
