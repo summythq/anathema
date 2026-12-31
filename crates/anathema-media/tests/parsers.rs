@@ -214,6 +214,15 @@ fn plist_path_walks_dicts() {
 }
 
 #[test]
+fn plist_nested_without_end_is_an_error() {
+    let nested = |n: usize| format!("<plist>{}{}</plist>", "<array>".repeat(n), "</array>".repeat(n));
+    assert!(plist::parse(&nested(200)).is_ok());
+    // it overflowed the stack, and no caller can catch that
+    assert!(plist::parse(&nested(200_000)).unwrap_err().to_string().contains("too deep"));
+    assert!(plist::parse(&"<dict><key>a</key>".repeat(200_000)).is_err());
+}
+
+#[test]
 fn plist_rejects_bad_input() {
     for bad in [
         "bplist00\x00\x01",                          // binary plist

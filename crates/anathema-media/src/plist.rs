@@ -123,6 +123,10 @@ fn place(stack: &mut [Frame], root: &mut Option<Value>, v: Value) -> Result<()> 
     Ok(())
 }
 
+/// Far more than any real file has. Whoever walks a value, or lets go of it, does so by calling itself for each level: a
+/// file made for it would run the stack out, which ends the whole program.
+const MAX_DEPTH: usize = 256;
+
 pub fn parse(text: &str) -> Result<Value> {
     if text.as_bytes().starts_with(b"bplist") {
         bail!("binary plist is not supported");
@@ -152,6 +156,9 @@ pub fn parse(text: &str) -> Result<Value> {
         };
         let tag = &text[i + 1..end];
         i = end + 1;
+        if stack.len() > MAX_DEPTH {
+            bail!("plist nesting too deep");
+        }
         let selfclose = tag.ends_with('/');
         let name = tag.trim_end_matches('/').split_whitespace().next().unwrap_or("");
         match name {

@@ -83,6 +83,14 @@ fn decode(usize_: u64, data: Vec<u8>) -> std::result::Result<Vec<u8>, String> {
     Ok(out)
 }
 
+type Decoder = fn(u64, Vec<u8>) -> std::result::Result<Vec<u8>, String>;
+
+/// A decoder that panics is an error of its chunk. Its thread gone without a word would leave the reader waiting for
+/// room and the consumer for the chunk, or end the stream as if it were whole when it was the last one.
+fn guarded(decode: Decoder, usize_: u64, data: Vec<u8>) -> std::result::Result<Vec<u8>, String> {
+    std::panic::catch_unwind(move || decode(usize_, data)).unwrap_or_else(|_| Err("pbzx chunk: the decoder crashed".into()))
+}
+
 /// Reads chunks in order and queues them for the workers. Errors are reported in sequence.
 fn read_chunks<R: Read>(mut inner: R, jobs: std::sync::mpsc::SyncSender<(u64, u64, Vec<u8>)>, results: Sender<Decoded>, consumed: Arc<AtomicU64>, window: Arc<Window>) {
     let mut seq = 0u64;
@@ -130,7 +138,11 @@ fn read_chunks<R: Read>(mut inner: R, jobs: std::sync::mpsc::SyncSender<(u64, u6
 }
 
 impl Pbzx {
-    pub fn new<R: Read + Send + 'static>(mut inner: R, threads: usize) -> Result<Pbzx> {
+    pub fn new<R: Read + Send + 'static>(inner: R, threads: usize) -> Result<Pbzx> {
+        Pbzx::with(inner, threads, decode)
+    }
+
+    fn with<R: Read + Send + 'static>(mut inner: R, threads: usize, decode: Decoder) -> Result<Pbzx> {
         let mut head = [0u8; 12];
         inner.read_exact(&mut head).map_err(|e| anyhow!("pbzx header: {e}"))?;
         if &head[..4] != b"pbzx" && &head[..4] != b"pbzm" {
@@ -147,7 +159,7 @@ impl Pbzx {
             thread::spawn(move || loop {
                 let job = job_rx.lock().map(|rx| rx.recv());
                 let Ok(Ok((seq, usize_, data))) = job else { return };
-                if res_tx.send((seq, decode(usize_, data))).is_err() {
+                if res_tx.send((seq, guarded(decode, usize_, data))).is_err() {
                     return;
                 }
             });
@@ -215,5 +227,43 @@ impl Read for Pbzx {
         out[..n].copy_from_slice(&self.buf[self.pos..self.pos + n]);
         self.pos += n;
         Ok(n)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Stored chunks of one byte each.
+    fn stream(chunks: &[u8]) -> io::Cursor<Vec<u8>> {
+        let mut f = b"pbzx".to_vec();
+        f.extend(1u64.to_be_bytes());
+        for c in chunks {
+            f.extend(1u64.to_be_bytes());
+            f.extend(1u64.to_be_bytes());
+            f.push(*c);
+        }
+        io::Cursor::new(f)
+    }
+
+    #[test]
+    fn a_decoder_that_panics_is_an_error_and_not_a_hang_or_an_end() {
+        fn picky(_: u64, data: Vec<u8>) -> std::result::Result<Vec<u8>, String> {
+            assert_ne!(data, [9], "made to fail");
+            Ok(data)
+        }
+        let mut early = vec![1; 200];
+        early[3] = 9;
+        // early in a long stream, with one worker and with several, and in the very last chunk
+        for (chunks, threads) in [(early.clone(), 1), (early, 4), (vec![1, 1, 9], 2)] {
+            let (tx, rx) = channel();
+            thread::spawn(move || {
+                let mut out = Vec::new();
+                let r = Pbzx::with(stream(&chunks), threads, picky).unwrap().read_to_end(&mut out);
+                let _ = tx.send(r.map_err(|e| e.to_string()));
+            });
+            let r = rx.recv_timeout(std::time::Duration::from_secs(20)).expect("it hangs");
+            assert!(r.unwrap_err().contains("crashed"));
+        }
     }
 }

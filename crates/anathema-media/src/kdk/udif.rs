@@ -48,7 +48,7 @@ fn parse_mish(d: &[u8], data_fork: u64) -> Result<(u64, Vec<Chunk>)> {
     let sectors = be64(d, 16)?;
     let data_offset = be64(d, 24)?;
     let n = be32(d, 200)? as usize;
-    let mut chunks = Vec::with_capacity(n);
+    let mut chunks = Vec::with_capacity(n.min(d.len() / 40)); // `n` is only what the file says
     for i in 0..n {
         let c = 204 + 40 * i;
         let kind = be32(d, c)?;
