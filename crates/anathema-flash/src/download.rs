@@ -50,11 +50,17 @@ fn local_dir(base: &str) -> PathBuf {
     PathBuf::from(base.strip_prefix("file://").unwrap_or(base))
 }
 
+/// How long an answer may stand still: for each wait, not for a whole download, so a slow line that moves is left alone.
+/// Nothing ever tells a connection that its network went away.
+const SILENCE: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 60 });
+/// Attempts in a row that bring nothing before the download gives up.
+const ATTEMPTS: u32 = 4;
+
 fn client() -> Result<reqwest::blocking::Client, String> {
     reqwest::blocking::Client::builder()
         .user_agent("anathema-flash")
         .connect_timeout(Duration::from_secs(20))
-        .timeout(None)
+        .timeout(SILENCE)
         .build()
         .map_err(|e| format!("starting the download: {e}"))
 }
@@ -280,27 +286,68 @@ fn download_part(src: &Source, part: &Path, out: &mut dyn Sink) -> Result<(), St
         let start = if have <= total { have } else { 0 };
         f.seek(SeekFrom::Start(start)).map_err(|e| e.to_string())?;
         let w = open_part(part, start)?;
-        return copy_with_progress(&mut f, w, start, total, out);
+        return copy_with_progress(&mut f, w, start, total, out).map_err(Cut::text);
     }
     let url = format!("{}{}", src.base, src.image);
     let c = client()?;
-    let mut req = c.get(&url);
+    let (mut have, mut failed) = (have, 0);
+    loop {
+        let e = match attempt(&c, &url, have, part, out) {
+            Ok(()) => return Ok(()),
+            Err(Cut::Final(e)) => return Err(e),
+            Err(Cut::Network(e)) => e,
+        };
+        let now = part.metadata().map(|m| m.len()).unwrap_or(0);
+        failed = if now > have { 1 } else { failed + 1 };
+        have = now;
+        if failed >= ATTEMPTS {
+            return Err(e);
+        }
+        out.emit(Event::Log(format!("{e}. Going on from byte {have}")));
+        std::thread::sleep(if cfg!(test) { Duration::from_millis(1) } else { Duration::from_secs(1 << failed) });
+    }
+}
+
+/// Why an attempt ended early.
+enum Cut {
+    /// asked again, the same may work
+    Network(String),
+    Final(String),
+}
+
+impl Cut {
+    fn text(self) -> String {
+        match self {
+            Cut::Network(e) | Cut::Final(e) => e,
+        }
+    }
+}
+
+/// One request for the image from byte `have` on. What arrives stays in `part`, whatever happens.
+fn attempt(c: &reqwest::blocking::Client, url: &str, have: u64, part: &Path, out: &mut dyn Sink) -> Result<(), Cut> {
+    let mut req = c.get(url);
     if have > 0 {
         req = req.header("Range", format!("bytes={have}-"));
     }
-    let mut r = req.send().map_err(|e| format!("downloading the image: {e}"))?;
+    let mut r = req.send().map_err(|e| Cut::Network(format!("downloading the image: {e}")))?;
     let (start, total) = match r.status().as_u16() {
         206 => {
             let range = r.headers().get("content-range").and_then(|v| v.to_str().ok()).unwrap_or_default().to_string();
+            if !range.starts_with(&format!("bytes {have}-")) {
+                // another part than the one asked for: put behind what is there it would spoil both
+                let _ = fs::remove_file(part);
+                return Err(Cut::Network(format!("downloading the image: the server sent {range:?} instead of the part from byte {have}")));
+            }
             let total = range.rsplit('/').next().and_then(|t| t.parse::<u64>().ok()).unwrap_or(have + r.content_length().unwrap_or(0));
             (have, total)
         }
         200 => (0, r.content_length().unwrap_or(0)),
         // everything already there: ask nothing more and let the checksum decide
         416 => return Ok(()),
-        s => return Err(format!("downloading the image: the server answered {s}")),
+        s @ (408 | 429 | 500..=599) => return Err(Cut::Network(format!("downloading the image: the server answered {s}"))),
+        s => return Err(Cut::Final(format!("downloading the image: the server answered {s}"))),
     };
-    let w = open_part(part, start)?;
+    let w = open_part(part, start).map_err(Cut::Final)?;
     copy_with_progress(&mut r, w, start, total, out)
 }
 
@@ -311,24 +358,24 @@ fn open_part(part: &Path, start: u64) -> Result<File, String> {
     Ok(f)
 }
 
-fn copy_with_progress(from: &mut dyn Read, mut to: File, start: u64, total: u64, out: &mut dyn Sink) -> Result<(), String> {
+fn copy_with_progress(from: &mut dyn Read, mut to: File, start: u64, total: u64, out: &mut dyn Sink) -> Result<(), Cut> {
     let mut buf = vec![0u8; 1 << 20];
     let mut done = start;
     let mut last = std::time::Instant::now();
     out.emit(Event::Progress { done, total, unit: "bytes" });
     loop {
-        let n = from.read(&mut buf).map_err(|e| format!("downloading the image: {e}"))?;
+        let n = from.read(&mut buf).map_err(|e| Cut::Network(format!("downloading the image: {e}")))?;
         if n == 0 {
             break;
         }
-        to.write_all(&buf[..n]).map_err(|e| format!("saving the image: {e}"))?;
+        to.write_all(&buf[..n]).map_err(|e| Cut::Final(format!("saving the image: {e}")))?;
         done += n as u64;
         if last.elapsed() >= Duration::from_millis(200) {
             out.emit(Event::Progress { done, total, unit: "bytes" });
             last = std::time::Instant::now();
         }
     }
-    to.sync_all().map_err(|e| format!("saving the image: {e}"))?;
+    to.sync_all().map_err(|e| Cut::Final(format!("saving the image: {e}")))?;
     out.emit(Event::Progress { done, total: total.max(done), unit: "bytes" });
     Ok(())
 }
@@ -452,5 +499,82 @@ mod tests {
         let mut sink = Collect::default();
         download_part(&src, &part, &mut sink).unwrap();
         assert_eq!(fs::read(&part).unwrap(), data);
+    }
+
+    /// A server that gives each connection the next of these answers: the head without its first line's version, the bytes
+    /// it sends, and whether it then says nothing more without closing. Gives the Range of every request.
+    fn server(answers: Vec<(String, Vec<u8>, bool)>) -> (String, std::sync::mpsc::Receiver<String>) {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}/", l.local_addr().unwrap());
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut open = vec![];
+            for (head, body, silent) in answers {
+                let (mut s, _) = l.accept().unwrap();
+                let (mut req, mut b) = (vec![], [0u8; 1]);
+                while !req.ends_with(b"\r\n\r\n") && s.read(&mut b).unwrap_or(0) == 1 {
+                    req.push(b[0]);
+                }
+                let req = String::from_utf8_lossy(&req).to_lowercase();
+                let _ = tx.send(req.lines().find_map(|l| l.strip_prefix("range: ")).unwrap_or("").to_string());
+                let _ = s.write_all(format!("HTTP/1.1 {head}\r\nconnection: close\r\n\r\n").as_bytes()).and_then(|_| s.write_all(&body));
+                if silent {
+                    open.push(s);
+                }
+            }
+            std::thread::sleep(SILENCE * 10);
+        });
+        (base, rx)
+    }
+
+    fn get(base: String, start: &[u8]) -> (Result<(), String>, Vec<u8>) {
+        let dir = tempfile::tempdir().unwrap();
+        let part = dir.path().join("a.img.part");
+        if !start.is_empty() {
+            fs::write(&part, start).unwrap();
+        }
+        let src = Source { base, version: "0.1.0".into(), image: "a.img".into() };
+        let r = download_part(&src, &part, &mut Collect::default());
+        (r, fs::read(&part).unwrap_or_default())
+    }
+
+    /// The network goes away without a word: it was waited for without an end.
+    #[test]
+    fn a_silent_or_broken_connection_goes_on_where_it_stopped() {
+        let (base, asked) = server(vec![
+            ("200 OK\r\ncontent-length: 10".into(), b"abcd".to_vec(), true),
+            ("503 Busy\r\ncontent-length: 0".into(), vec![], false),
+            ("206 Partial Content\r\ncontent-range: bytes 4-9/10\r\ncontent-length: 6".into(), b"ef".to_vec(), false),
+            ("206 Partial Content\r\ncontent-range: bytes 6-9/10\r\ncontent-length: 4".into(), b"ghij".to_vec(), false),
+        ]);
+        let t = std::time::Instant::now();
+        let (r, got) = get(base, b"");
+        r.unwrap();
+        assert_eq!(got, b"abcdefghij");
+        assert_eq!(asked.try_iter().collect::<Vec<_>>(), ["", "bytes=4-", "bytes=4-", "bytes=6-"]);
+        assert!(t.elapsed() < SILENCE * 5, "{:?}", t.elapsed());
+    }
+
+    #[test]
+    fn it_gives_up_in_the_end_and_at_once_when_the_file_is_not_there() {
+        let (base, asked) = server((0..9).map(|_| ("503 Busy\r\ncontent-length: 0".into(), vec![], false)).collect());
+        let (r, got) = get(base, b"abc");
+        assert!(r.unwrap_err().contains("503"));
+        assert_eq!((got.as_slice(), asked.try_iter().count()), (&b"abc"[..], ATTEMPTS as usize), "what was there is kept");
+        let (base, asked) = server((0..9).map(|_| ("404 Not Found\r\ncontent-length: 0".into(), vec![], false)).collect());
+        assert!(get(base, b"").0.unwrap_err().contains("404"));
+        assert_eq!(asked.try_iter().count(), 1);
+    }
+
+    #[test]
+    fn another_part_than_the_one_asked_for_is_not_taken() {
+        let (base, asked) = server(vec![
+            ("206 Partial Content\r\ncontent-range: bytes 0-9/10\r\ncontent-length: 10".into(), b"abcdefghij".to_vec(), false),
+            ("200 OK\r\ncontent-length: 10".into(), b"abcdefghij".to_vec(), false),
+        ]);
+        let (r, got) = get(base, b"abc");
+        r.unwrap();
+        assert_eq!(got, b"abcdefghij");
+        assert_eq!(asked.try_iter().collect::<Vec<_>>(), ["bytes=3-", ""]);
     }
 }
