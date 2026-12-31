@@ -9,6 +9,7 @@ use anyhow::{bail, ensure, Context, Result};
 
 pub const NX_MAGIC: &[u8; 4] = b"NXSB";
 const CPM_LAST: u32 = 1;
+const SECTOR: usize = 512;
 const MAP_SIZE: usize = 40;
 const CPM_HDR: usize = 0x28;
 
@@ -43,6 +44,18 @@ pub struct Ckpt {
 fn same_sb(a: &[u8], b: &[u8]) -> bool {
     let skip = |i: usize| i < 8 || (0x3D8..0x4D8).contains(&i) || (0x4F0..0x4F8).contains(&i);
     a.len() == b.len() && a.iter().zip(b).enumerate().all(|(i, (x, y))| skip(i) || x == y)
+}
+
+/// The block 0 to write for the new superblock: everything that changes is in its first 512 bytes, so a disk that
+/// writes sectors whole cannot leave it half old. macOS refuses to mount a container whose block 0 fails its
+/// checksum, even with a complete new checkpoint behind it. The bytes after the first sector stay as they were; they
+/// may differ from the superblock only where Apple's containers let block 0 differ.
+pub fn block_zero(old: &[u8], sb: &[u8]) -> Result<Vec<u8>> {
+    let mut b = sb.to_vec();
+    b[SECTOR..].copy_from_slice(&old[SECTOR..]);
+    ensure!(same_sb(&b, sb), "internal: the new superblock changes block 0 beyond its first sector");
+    reseal(&mut b);
+    Ok(b)
 }
 
 fn is_nxsb(b: &[u8]) -> bool {

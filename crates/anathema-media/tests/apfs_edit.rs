@@ -7,55 +7,15 @@
 use anathema_media::apfs::Container;
 use anathema_media::apfs_edit::dev::Fault;
 use anathema_media::apfs_edit::fs::Attrs;
-use anathema_media::apfs_edit::Editor;
-use anathema_media::apfs_write::{mkfs, Kind, MemTree, Params};
+use anathema_media::apfs_edit::{transaction, Editor};
+use anathema_media::apfs_write::{Kind, MemTree};
 use anathema_media::readat::FileAt;
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
-const T0: u64 = 1_700_000_000_000_000_000;
-
-struct Tmp(PathBuf);
-impl Drop for Tmp {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-fn tmpdir(tag: &str) -> Tmp {
-    let base = std::env::var_os("APFS_EDIT_TMP").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
-    let d = base.join(format!("apfs-edit-{tag}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).unwrap();
-    Tmp(d)
-}
-
-/// Build an image from a MemTree into `path` (sparse).
-fn build(path: &Path, blocks: u64, tree: &mut MemTree) {
-    let f = std::fs::File::create(path).unwrap();
-    f.set_len(blocks * 4096).unwrap();
-    let p = Params { blocks, name: "Data".into(), vol_uuid: [7; 16], cont_uuid: [9; 16], time_ns: T0, sparse: true, preboot: None };
-    mkfs(f, &p, tree).unwrap();
-}
-
-/// Linux CI installs the outside checkers, so a missing one fails there instead of skipping the check.
-fn checkers_required() -> bool {
-    cfg!(target_os = "linux") && std::env::var("CI").is_ok_and(|v| v == "true")
-}
-
-fn apfsck(path: &Path) {
-    apfsck_with(path, "-cw");
-}
-
-fn apfsck_with(path: &Path, opts: &str) {
-    let tool = std::env::var("APFSCK").unwrap_or_else(|_| "apfsck".into());
-    if Command::new(&tool).arg("-v").output().is_err() {
-        assert!(!checkers_required(), "CI: apfsck not found (set APFSCK)");
-        return;
-    }
-    let out = Command::new(&tool).arg(opts).arg(path).output().unwrap();
-    assert!(out.status.success(), "apfsck {opts} {}: {}{}", path.display(), String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-}
+mod apfs_edit_common;
+use apfs_edit_common::*;
 
 #[derive(Clone, Debug, PartialEq)]
 enum Node {
@@ -215,7 +175,7 @@ fn random_op(ed: &mut Editor, m: &mut Model, r: &mut Rng, serial: &mut u32) -> b
             let n = [0, 5, 4096, 12345, 50000][r.below(5) as usize];
             let data = r.bytes(n);
             let mode = (r.below(2) == 0).then_some(0o600);
-            ed.put_file(&p, &data, Attrs { mode, owner: None }).unwrap();
+            ed.put_file(&p, &data, Attrs { mode, ..Default::default() }).unwrap();
             if let Some(Node::File { data: d, mode: md, .. }) = m.get_mut(&p) {
                 *d = data;
                 if let Some(x) = mode {
@@ -301,7 +261,7 @@ fn single_edits_round_trip() {
     verify(&img, &m);
     let mut ed = Editor::open(img.to_str().unwrap(), true).unwrap();
     ed.select("Data").unwrap();
-    ed.put_file("/d1/new.plist", b"<plist/>", Attrs { mode: Some(0o600), owner: Some((501, 20)) }).unwrap();
+    ed.put_file("/d1/new.plist", b"<plist/>", Attrs { mode: Some(0o600), owner: Some((501, 20)), ..Default::default() }).unwrap();
     ed.rm("/f0").unwrap();
     ed.put_file("/d1/d2/f2", &vec![0xAB; 9000], Attrs::default()).unwrap();
     let r = ed.commit(false, Fault::default()).unwrap();
@@ -413,29 +373,25 @@ fn interrupted_commit_keeps_the_old_checkpoint() {
     build(&img, 16384, &mut tree);
     let pristine = std::fs::read(&img).unwrap();
     let edit = |ed: &mut Editor| {
-        ed.select("Data").unwrap();
-        ed.put_file("/d1/new", &vec![7u8; 10000], Attrs::default()).unwrap();
-        ed.rm("/f3").unwrap();
-        ed.chmod("/d1", 0o700).unwrap();
+        ed.put_file("/d1/new", &vec![7u8; 10000], Attrs::default())?;
+        ed.rm("/f3")?;
+        ed.chmod("/d1", 0o700)
     };
     // count the writes of a full commit
     let total = {
-        let mut ed = Editor::open(img.to_str().unwrap(), false).unwrap();
-        edit(&mut ed);
-        ed.commit(true, Fault::default()).unwrap().staged_blocks + ed.ck.objs.len() + 3
+        let (_, ed) = transaction(img.to_str().unwrap(), "Data", false, Fault::default(), &mut |ed| edit(ed))
+        .unwrap();
+        ed.dev.writes()
     };
     let mut seen_old = 0;
     for k in 0..total {
         for torn in [false, true] {
             std::fs::write(&img, &pristine).unwrap();
-            let mut ed = Editor::open(img.to_str().unwrap(), true).unwrap();
-            edit(&mut ed);
-            let res = ed.commit(false, Fault { after_writes: Some(k), torn });
-            drop(ed);
-            let ed = Editor::open(img.to_str().unwrap(), false).unwrap();
+            let res = transaction(img.to_str().unwrap(), "Data", false, Fault { after_writes: Some(k), torn: torn.then_some((0, 2048)) }, &mut |ed| edit(ed));
             if res.is_ok() {
                 continue;
             }
+            let ed = Editor::open(img.to_str().unwrap(), false).unwrap();
             // before the superblock is complete the old checkpoint must be the latest valid one
             if ed.ck.xid == 1 {
                 seen_old += 1;
@@ -444,7 +400,7 @@ fn interrupted_commit_keeps_the_old_checkpoint() {
                 // the new superblock made it: the new state is complete; unless block 0 was rewritten too (a torn
                 // write whose missing half equals the old bytes), it is reported as not cleanly unmounted
                 assert_eq!(ed.ck.xid, 2);
-                assert!(ed.container_refusal().is_some() || ed.ck.block0_current, "crash after {k} writes (torn {torn}, {total} in all): {res:?}");
+                assert!(ed.container_refusal().is_some() || ed.ck.block0_current, "crash after {k} writes (torn {torn}, {total} in all): {:?}", res.as_ref().map(|r| &r.0));
                 apfsck_with(&img, if ed.ck.block0_current { "-cw" } else { "-w" });
             }
         }
@@ -470,12 +426,19 @@ fn refusals() {
     let mut ed = Editor::open(img.to_str().unwrap(), true).unwrap();
     ed.select("Data").unwrap();
     ed.put_file("/z", b"z", Attrs::default()).unwrap();
-    let total = ed.commit(true, Fault::default()).unwrap().staged_blocks + ed.ck.objs.len() + 2;
+    // on a copy: how many block writes a whole commit takes
+    let copy = t.0.join("copy.img");
+    std::fs::copy(&img, &copy).unwrap();
+    let mut ed = Editor::open(copy.to_str().unwrap(), true).unwrap();
+    ed.select("Data").unwrap();
+    ed.put_file("/z", b"z", Attrs::default()).unwrap();
+    ed.commit(false, Fault::default()).unwrap();
+    let total = ed.dev.writes() - 1;
     let mut ed = Editor::open(img.to_str().unwrap(), true).unwrap();
     ed.select("Data").unwrap();
     ed.put_file("/z", b"z", Attrs::default()).unwrap();
     // everything but block 0: new blocks, ephemeral objects, one map block, the superblock
-    assert!(ed.commit(false, Fault { after_writes: Some(total), torn: false }).is_err());
+    assert!(ed.commit(false, Fault { after_writes: Some(total), torn: None }).is_err());
     let mut ed = Editor::open(img.to_str().unwrap(), true).unwrap();
     assert!(ed.select("Data").unwrap_err().to_string().contains("cleanly unmounted"));
 }

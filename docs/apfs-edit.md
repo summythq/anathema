@@ -1,25 +1,43 @@
 # Offline APFS editor (`apfs-edit`)
 
 `crates/anathema-media/src/apfs_edit/` changes an existing APFS container on Linux, without booting macOS: replace
-a file's contents or create one, make a directory, remove a file, symlink or empty directory, change mode or owner,
-set or remove an xattr. It is meant for small fixes to a VM disk or a stick container. Everything not listed under
+a file's contents or create one, make a directory or symlink, rename or move, remove a file, symlink or empty
+directory, change mode, owner, BSD flags or times, set or remove an xattr. It is meant for fixes to a VM disk or a
+stick container and, as a library, for an updater that replaces system files. Everything not listed under
 "Verification" is **not verified**.
 
     anathema-media apfs-edit IMAGE[@BYTES|@pN] [--volume NAME|ROLE] [--dry-run] [OP ...]
       (no OP)                         list volumes and whether they can be edited
       stat PATH | ls DIR | get PATH --out FILE                      read only
-      put PATH --from FILE [--mode OCTAL] [--owner UID:GID]          replace contents, or create
-      mkdir PATH [--mode OCTAL] [--owner UID:GID]
+      put PATH --from FILE [ATTRS]                                   replace contents, or create
+      mkdir PATH [ATTRS]
+      symlink PATH TARGET [ATTRS]
+      mv FROM TO                                                     rename or move; TO must not exist
       rm PATH
+      chflags FLAGS PATH
       chmod OCTAL PATH
       chown UID:GID PATH
       xattr set PATH NAME (--value TEXT | --hex HEX | --from FILE)
       xattr rm PATH NAME
 
+`ATTRS` is `[--mode OCTAL] [--owner UID:GID] [--flags FLAGS] [--mtime NS] [--crtime NS]`.
+
 `IMAGE` is a raw image: the container itself, a GPT disk with one APFS partition, `IMAGE@BYTES` (container offset)
 or `IMAGE@pN` (GPT partition N). A qcow2 disk can be edited through `qemu-storage-daemon --export
-type=fuse,...,writable=on` (see "Verification"). All OPs of one call are one transaction. `--dry-run` builds the
-transaction in memory, prints what it would change, and writes nothing.
+type=fuse,...,writable=on` (see "Verification"). All OPs of one call are one transaction. `--dry-run` rehearses the
+transaction, prints what it would change, and writes nothing.
+
+## Transactions from code
+
+`apfs_edit::transaction(image, volume, dry_run, fault, ops)` is the way to use the editor for anything large. It calls
+`ops` twice: first on the image opened read-only, up to and including the commit, then for real. The rehearsal reads
+no file data and writes nothing, so every refusal, a full container, a quota and space reserved for other volumes are
+found before the first write. `ops` must do the same both times. After any failed operation an `Editor` refuses to
+commit.
+
+File data is streamed (`put_path`, `put_from`) through one 8 MiB buffer straight to blocks the latest checkpoint has
+free; `DATA_IN_FLIGHT_MAX` (64 MiB) is the limit, watched by `tests/apfs_edit_memory.rs`. Only metadata is held until
+the commit. Blocks freed by a transaction are not reused by it, so it needs the whole size of the new files free.
 
 Example (the boot test below):
 
@@ -40,11 +58,16 @@ a symlink as the last component is not. On a case-insensitive volume an existing
   than 4096.
 - Volumes that are encrypted, sealed (signed system volumes), have snapshots or snapshot metadata, a pending revert,
   an encryption change, root-from-snapshot, or incompatible features other than case/normalization insensitivity.
-- Shared (cloned) extents, data streams with more than one reference, files with hard links, directories that keep
-  directory statistics, stream xattrs (values over 3804 bytes), the file-system-owned xattrs
+- Replacing or removing shared (cloned) extents or a data stream with more than one reference (renaming such a file
+  works), removing a file with hard links (renaming and replacing it work, all names see the new contents), anything
+  in or of a directory that keeps directory statistics, setting xattrs over 3804 bytes, the file-system-owned xattrs
   (`com.apple.decmpfs`, `com.apple.ResourceFork`, `com.apple.fs.*`), special inodes (below 16) and APFS-private
   inodes. Creating names on a case-sensitive but normalization-insensitive volume (another hash variant) is refused;
   editing existing names there works.
+- Anything on an inode it does not know: unknown inode or file flags, extended fields or directory-record fields, sync
+  roots, truncation in progress, firmlinks and dataless files. Volumes with read-only compatible features.
+- `chflags` of the compressed, tracked, firmlink and dataless bits, which describe state kept elsewhere.
+- A rename over an existing entry (a change of case only is allowed), and a directory into itself.
 
 `put` on a decmpfs-compressed file stores the new contents uncompressed: the decmpfs and resource-fork xattrs are
 removed and `UF_COMPRESSED` / `INODE_HAS_UNCOMPRESSED_SIZE` are cleared.
@@ -84,7 +107,10 @@ black-box observation of Apple-written containers and by testing (see "Provenanc
 6. **Write order.** All new blocks, flush; ephemeral objects and checkpoint map, flush; container superblock, flush;
    block 0, flush. Until the superblock is complete the latest valid checkpoint is still the old one, and nothing it
    uses has been overwritten. After the superblock but before block 0 the edit is complete but the container is
-   reported as not cleanly unmounted (as after any crash).
+   reported as not cleanly unmounted (as after any crash): this editor refuses it until macOS has mounted and
+   unmounted it.
+   Block 0 is rewritten so that only its first 512 bytes change: macOS 27.3 does not mount a container whose block 0
+   fails its checksum (seen with a half-written block 0), and a disk that writes sectors whole cannot produce that.
 
 Volume superblock bookkeeping: file/directory/symlink counts, `apfs_next_obj_id`, `apfs_fs_alloc_count`
 (every block allocated minus every block freed for the volume, except the volume superblock itself),
@@ -134,6 +160,16 @@ kernel run in a 27.3 guest.
     complete the new state is valid (`apfsck -w`) and reported unclean until block 0 is written;
   - dry run (image hash unchanged), refusals, and replacing a decmpfs-compressed file.
   - `apfsck -u` additionally reports "Defragmentation: not supported" on these images, as it does on unedited ones.
+- `tests/apfs_edit_update.rs`: random sequences with fixed seeds (create, replace with mode/owner/flags/mtime,
+  mkdir, symlink, hard link, rename and move including case changes, remove, chflags, chmod, chown, xattrs) against a
+  model that tracks hard links, link counts and parents; a cut after every single block write of a transaction,
+  data blocks included, clean and torn several ways; refusals leave the image byte for byte; with `--ignored`, one
+  transaction with 6,000 file operations and 5.7 GB of new data across two chunk-info blocks.
+- **macOS 27.3 on the images of those tests:** `fsck_apfs -n` on every distinct cut image, each then mounted read-only
+  and compared: every one showed exactly the old or exactly the new tree. `fsck_apfs -n` passed the random-sequence
+  images and the large transaction.
+- `tests/apfs_edit_survey.rs` (ignored; `APFS_OBS_IMAGE`, `APFS_OBS_VOLUME`) counts what would be refused on a volume
+  macOS has used.
 - **27.3 guest, Apple's checker on our raw output:** two writer images edited by apfs-edit (one with three
   transactions using every operation, one with 900 creations and 600 removals across splits) were attached
   read-only to a 27.3 VM (hashes unchanged afterwards): `fsck_apfs -n` exit 0, "The container ... appears to be
@@ -152,7 +188,8 @@ kernel run in a 27.3 guest.
 - `apfsck` cannot judge that VM disk: on the untouched Apple-written container it already stops with "wrong type
   for purgeable dentry" (an Apple feature it does not model). Apple's `fsck_apfs` and the boots are the check there.
 
-Not verified: block sizes other than 4096, containers above 8 TiB, volumes in a volume group (inode numbers are
+Not verified: booting a volume after a large update, sectors that are written in part, block sizes other than 4096,
+containers above 8 TiB, volumes in a volume group (inode numbers are
 taken from `apfs_next_obj_id` as on any volume), Linux kernel drivers mounting edited images, editing a container
 on real hardware.
 

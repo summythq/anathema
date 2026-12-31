@@ -131,6 +131,16 @@ impl Spaceman {
         r64(&self.raw, 0x48)
     }
 
+    /// Free blocks once this transaction's pending frees are applied.
+    pub fn free_after_commit(&self) -> u64 {
+        self.free_count() + self.pending.iter().map(|p| p.1).sum::<u64>()
+    }
+
+    /// Where the next allocation starts looking (tests of large containers).
+    pub fn set_cursor(&mut self, block: u64) {
+        self.cursor = (block / self.bpc) % self.chunks;
+    }
+
     fn ci(&self, chunk: u64) -> (usize, usize) {
         ((chunk / self.cpc) as usize, CIB_HDR + (chunk % self.cpc) as usize * CI_SIZE)
     }
