@@ -178,9 +178,10 @@ impl Boot<'_> {
 
     /// Takes away collections no record names.
     pub fn tidy(&self) -> Result<(), String> {
-        let used: Vec<String> = [TRIAL, KEPT].iter().filter_map(|p| self.record(p).ok().flatten()).map(|r| r.file).collect();
+        // a record that can't be read may name one of them: then nothing is taken away
+        let used = [self.record(TRIAL)?, self.record(KEPT)?].map(|r| r.map(|r| r.file));
         let fs = open_fs(self.0)?;
-        let r = PLACES.iter().filter(|p| !used.iter().any(|u| u == *p)).try_for_each(|p| remove_if(&fs.root_dir(), p));
+        let r = PLACES.iter().filter(|p| !used.iter().any(|u| u.as_deref() == Some(**p))).try_for_each(|p| remove_if(&fs.root_dir(), p));
         fs.unmount().map_err(text)?;
         r?;
         self.0.settle()
