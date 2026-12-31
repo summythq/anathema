@@ -28,6 +28,7 @@
 #include <sys/sysctl.h>
 #include <stdlib.h>
 #include <vulkan/vulkan.h>
+#include "vkneed.h"
 
 @interface _MTLDevice : NSObject <MTLDevice>
 @end
@@ -161,6 +162,7 @@ static BOOL vulkanHardware(const char **why)
 			enumerate(inst, &np, pds);
 		}
 		int bestScore = -1;
+		VkPhysicalDevice bestDevice = VK_NULL_HANDLE;
 		VkPhysicalDeviceProperties best = {0};
 		uint32_t newest = 0;
 		for (uint32_t i = 0; i < np; i++) {
@@ -175,9 +177,25 @@ static BOOL vulkanHardware(const char **why)
 			if (score > bestScore) {
 				bestScore = score;
 				best = p;
+				bestDevice = pds[i];
 			}
 		}
+		// Intel with AnathemaGen9 only: a device that vk.mm would refuse counts as none, so that the driver hears of it
+		bool lacks = false;
+		io_service_t gen9 = bestScore < 0 ? 0 : IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AnathemaGen9"));
+		if (gen9) {
+			IOObjectRelease(gen9);
+			PFN_vkGetPhysicalDeviceFeatures2 features = (PFN_vkGetPhysicalDeviceFeatures2)gipa(inst, "vkGetPhysicalDeviceFeatures2");
+			VkPhysicalDeviceVulkan12Features f12 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
+			VkPhysicalDeviceFeatures2 f2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &f12};
+			if (features) features(bestDevice, &f2);
+			lacks = !anaVkEnough(&f12, &f2.features);
+		}
 		if (destroy) destroy(inst, NULL);
+		if (lacks) {
+			snprintf(reason, sizeof reason, "Vulkan device %s lacks a feature the layer needs", best.deviceName);
+			return;
+		}
 		if (bestScore < 0) {
 			// (a GPU with only Vulkan 1.2, such as Haswell's hasvk, is hardware but the layer needs 1.3)
 			snprintf(reason, sizeof reason, "no Vulkan 1.3 device (%u devices, newest Vulkan %u.%u)", np, VK_API_VERSION_MAJOR(newest),
@@ -198,13 +216,17 @@ static BOOL vulkanHardware(const char **why)
 // finds the CPU device already holds pipes and would stay black: it exits once, right after the kernel turned them
 // off (never when they already were, so it cannot loop), and launchd starts a WindowServer that finds no pipes and no
 // plugin and composites in software exactly as with anametal=0.
+static void turnOffOnGen9(const char *found);
+
 static void turnOffOnCPU(const char *found)
 {
 	if (getuid() != 0 && getuid() != 88)
 		return;
 	io_service_t s = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AnathemaVirtGPU"));
-	if (!s)
+	if (!s) {
+		turnOffOnGen9(found);
 		return;
+	}
 	io_connect_t c = 0;
 	uint64_t now = 0;
 	kern_return_t kr = IOServiceOpen(s, mach_task_self(), 0, &c);
@@ -217,6 +239,31 @@ static void turnOffOnCPU(const char *found)
 	os_log(gateLog(), "%{public}s: Metal and display pipes turned off for this boot (%{public}s: 0x%x, now %llu)", found,
 	       getprogname(), kr, now);
 	if (kr == KERN_SUCCESS && now == 1 && !strcmp(getprogname(), "WindowServer")) {
+		os_log(gateLog(), "WindowServer restarts without display pipes (it opened them before the Metal device)");
+		_exit(75); // EX_TEMPFAIL; launchd keeps WindowServer alive
+	}
+}
+
+// The same on an Intel chip that AnathemaGen9 offers to the desktop: a client of this type tells the driver that there is no
+// Vulkan device for it. It takes the chip away from the desktop and answers kIOReturnOffline to the one who told it first;
+// any other answer (no such driver, not offered, told before) changes nothing here, so WindowServer can't restart in a loop.
+#define kGen9NoVulkan 0x6e6f566bu // 'noVk'
+static void turnOffOnGen9(const char *found)
+{
+	// only WindowServer speaks for the desktop: another program's report could reach the driver after WindowServer opened
+	// its pipes and before it looks for a device, and then nobody would restart it
+	if (strcmp(getprogname(), "WindowServer"))
+		return;
+	io_service_t s = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AnathemaGen9"));
+	if (!s)
+		return;
+	io_connect_t c = 0;
+	kern_return_t kr = IOServiceOpen(s, mach_task_self(), kGen9NoVulkan, &c);
+	IOObjectRelease(s);
+	if (kr == KERN_SUCCESS)
+		IOServiceClose(c);
+	os_log(gateLog(), "%{public}s: AnathemaGen9 told that the desktop has no Vulkan device (%{public}s: 0x%x)", found, getprogname(), kr);
+	if (kr == kIOReturnOffline && !strcmp(getprogname(), "WindowServer")) {
 		os_log(gateLog(), "WindowServer restarts without display pipes (it opened them before the Metal device)");
 		_exit(75); // EX_TEMPFAIL; launchd keeps WindowServer alive
 	}
