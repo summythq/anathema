@@ -33,6 +33,21 @@ pub struct Daemon {
     install: bool,
 }
 
+/// Whether `what` is a line of this file in a slot. `installed` has the checksum of the main executable we put in place,
+/// `exchange` the folder that is the app since then. Both are written before the exchange; when an app of ours is
+/// exchanged for another, they have a line for each, for whichever of the two a cut leaves in place.
+#[cfg(unix)]
+fn noted(slot: &Path, file: &str, what: &str) -> bool {
+    std::fs::read_to_string(slot.join(file)).is_ok_and(|s| s.lines().any(|l| l == what))
+}
+
+/// Which folder this is, wherever it is moved on its volume.
+#[cfg(unix)]
+fn folder_id(p: &Path) -> std::io::Result<String> {
+    let m = std::fs::symlink_metadata(p)?;
+    Ok(format!("{} {}", std::os::unix::fs::MetadataExt::dev(&m), std::os::unix::fs::MetadataExt::ino(&m)))
+}
+
 fn file_sha(p: &Path) -> std::io::Result<String> {
     hash::sha256_reader(std::fs::File::open(p)?, &mut |_| {})
 }
@@ -118,6 +133,8 @@ impl Daemon {
     /// One failed file doesn't stop the rest.
     pub fn process(&self, app: &Path) -> Result<()> {
         let app = app.canonicalize()?;
+        #[cfg(unix)]
+        self.rescue(&app)?;
         if scan::scan(&app)?.is_empty() {
             return Ok(());
         }
@@ -132,8 +149,25 @@ impl Daemon {
         #[cfg(unix)]
         std::fs::set_permissions(&work, std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
         let result = self.install_app(&app, &slot, &work.join(name));
+        // `work` holds the original if the very last step failed. If it still can't be moved, it stays where it is.
+        #[cfg(unix)]
+        self.rescue(&app)?;
         let _ = std::fs::remove_dir_all(&work);
         result
+    }
+
+    /// Between the exchange and the move after it, the only copy of the original lies in `work`, which is emptied before
+    /// and after every run. Should that be cut short, the move is made up for here: if the app is the folder in
+    /// `exchange`, the exchange took place.
+    #[cfg(unix)]
+    fn rescue(&self, app: &Path) -> Result<()> {
+        let slot = self.slot(app)?;
+        let name = app.file_name().context("app without a name")?;
+        let (left, kept) = (slot.join("work").join(name), slot.join("original").join(name));
+        if left.is_dir() && !kept.exists() && noted(&slot, "exchange", &folder_id(app)?) {
+            std::fs::rename(&left, &kept).with_context(|| format!("keep the original of {}", app.display()))?;
+        }
+        Ok(())
     }
 
     #[cfg(unix)]
@@ -191,19 +225,35 @@ impl Daemon {
             eprintln!("{}: bundle not resealed: {e}", app.display());
         }
         let main = scan::main_executable(clone).context("no main executable")?;
-        let installed = file_sha(&main)?;
+        let new = (file_sha(&main)?, folder_id(clone)?);
+        // Whatever can fail comes before the exchange: after it this folder has the only copy of the original.
+        let original = slot.join("original");
+        let kept = original.join(app.file_name().context("app without a name")?);
+        let old = (file_sha(&scan::main_executable(app).context("no main executable")?)?, folder_id(app)?);
+        // files that failed before are translated now: the app is ours already, and its original is the one that is kept
+        // (installs from before `exchange` was written have only the checksum to go by)
+        let same_folder = noted(slot, "exchange", &old.1) || !slot.join("exchange").exists();
+        let ours = kept.is_dir() && noted(slot, "installed", &old.0) && same_folder;
+        if ours {
+            std::fs::write(slot.join("installed"), format!("{}\n{}", new.0, old.0))?;
+            std::fs::write(slot.join("exchange"), format!("{}\n{}", new.1, old.1))?;
+        } else {
+            // one that is kept from before belongs to a version that is no longer there
+            let _ = std::fs::remove_dir_all(&original);
+            std::fs::create_dir_all(&original)?;
+            // the app as it was, with whatever only its owner could read in it
+            std::fs::set_permissions(&original, std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
+            std::fs::write(slot.join("installed"), new.0)?;
+            std::fs::write(slot.join("exchange"), new.1)?;
+        }
         // the last look before the exchange: an update or a copy still running wins
         anyhow::ensure!(install::fingerprint(app)? == before, "{} changed while it was being translated", app.display());
         install::swap(clone, app).with_context(|| format!("install {}", app.display()))?;
-        // the exchange left the original where the clone was
-        let original = slot.join("original");
-        let _ = std::fs::remove_dir_all(&original);
+        if !ours {
+            // the exchange left the original where the clone was
+            std::fs::rename(clone, &kept)?;
+        }
         let _ = std::fs::remove_file(slot.join("undone"));
-        std::fs::create_dir_all(&original)?;
-        // the app as it was, with whatever only its owner could read in it
-        std::fs::set_permissions(&original, std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
-        std::fs::rename(clone, original.join(app.file_name().context("app without a name")?))?;
-        std::fs::write(slot.join("installed"), installed)?;
         eprintln!("installed {} ({} files)", app.display(), ready.len());
         Ok(())
     }
@@ -212,12 +262,12 @@ impl Daemon {
     #[cfg(unix)]
     pub fn undo(&self, app: &Path) -> Result<()> {
         let app = app.canonicalize()?;
+        self.rescue(&app)?;
         let slot = self.slot(&app)?;
         let original = slot.join("original").join(app.file_name().context("app without a name")?);
         anyhow::ensure!(original.is_dir(), "no original is kept for {}", app.display());
         let main = scan::main_executable(&app).context("no main executable")?;
-        let installed = std::fs::read_to_string(slot.join("installed"))?;
-        anyhow::ensure!(file_sha(&main)? == installed, "{} was changed since it was translated, leaving it alone", app.display());
+        anyhow::ensure!(noted(&slot, "installed", &file_sha(&main)?), "{} was changed since it was translated, leaving it alone", app.display());
         let main = scan::main_executable(&original).context("no main executable in the original")?;
         // written first: the exchange wakes the watcher
         std::fs::write(slot.join("undone"), file_sha(&main)?)?;
