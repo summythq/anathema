@@ -168,32 +168,32 @@ def esc(s):
     return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
-def xml(v, ind=0):
-    pad = "\t" * ind
+def xml(v):
+    """without indentation, a tenth less: there is only so much room for it"""
     if isinstance(v, bool):
-        return pad + ("<true/>" if v else "<false/>")
+        return "<true/>" if v else "<false/>"
     if isinstance(v, int):
         if v < 0:
             v &= 0xffffffffffffffff
-        return pad + '<integer size="64">%d</integer>' % v
+        return '<integer size="64">%d</integer>' % v
     if isinstance(v, float):
-        return pad + "<real>%r</real>" % v
+        return "<real>%r</real>" % v
     if isinstance(v, str):
-        return pad + "<string>%s</string>" % esc(v)
+        return "<string>%s</string>" % esc(v)
     if isinstance(v, (bytes, bytearray)):
-        return pad + "<data>%s</data>" % base64.b64encode(bytes(v)).decode()
+        return "<data>%s</data>" % base64.b64encode(bytes(v)).decode()
     if isinstance(v, list):
-        return pad + "<array>\n" + "\n".join(xml(x, ind + 1) for x in v) + "\n" + pad + "</array>"
+        return "<array>\n" + "\n".join(xml(x) for x in v) + "\n</array>"
     if isinstance(v, dict):
-        out = [pad + "<dict>"]
+        out = ["<dict>"]
         for k, x in v.items():
-            out.append(pad + "\t<key>%s</key>" % esc(str(k)))
-            out.append(xml(x, ind + 1))
-        out.append(pad + "</dict>")
+            out.append("<key>%s</key>" % esc(str(k)))
+            out.append(xml(x))
+        out.append("</dict>")
         return "\n".join(out)
     if hasattr(v, "isoformat"):
-        return pad + "<string>%s</string>" % v.isoformat()
-    return pad + "<string>%s</string>" % esc(str(v))
+        return "<string>%s</string>" % v.isoformat()
+    return "<string>%s</string>" % esc(str(v))
 
 
 def reserved_slot_class(sym):
@@ -548,8 +548,9 @@ def main():
     plist_off = (total + PAGE - 1) & ~(PAGE - 1)
     blob = bytearray(plist_off) + plist
     blob[:total] = block
-    if len(plist) > PLIST_RESERVE:
-        sys.exit("plist larger than the reserved %#x bytes" % PLIST_RESERVE)
+    room = PLIST_RESERVE - 0x2000               # the loader writes the sandbox policy's tables into the last 8 KB
+    if len(plist) > room:
+        sys.exit("plist of %#x bytes, there is room for %#x" % (len(plist), room))
     blob += bytes(PLIST_RESERVE - len(plist))
     blob += bytes(0x2000)  # two spare pages: stub efi runtime table, stand-in amfi interface
     ccs = [e for e in entries if e["bid"] == "com.apple.kec.corecrypto" and e["exe"]]
