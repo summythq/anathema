@@ -70,6 +70,7 @@ On top of that, each device class (storage, USB, network, graphics, audio, Wi-Fi
 
 | Test | What the tester saw | What remains open |
 | --- | --- | --- |
+| ThinkPad P1 Gen 7, Core Ultra 7 165H | [Local build](../tools/m27/p1/README.md) reached Finder on the existing installation at 3840 × 2400 with the boot framebuffer. USB HID and RTL8153 traffic on 00:14.0. | Fresh install, traffic on 00:0d.0 and system suspend remain unverified. The Sensel touchpad delivered no input in earlier physical testing. |
 | QEMU/KVM, 26C5056a | The single-CPU `full5` run showed Finder, wallpaper, menu bar and Dock icons. [Later tests](../PROGRESS.md#2026-12-13) reached the desktop with two and four CPUs. | One of three early four-CPU runs hit an IPI timeout. Record both the VM configuration and kernel arguments. |
 | QEMU/KVM, [26C62](../PROGRESS.md#2026-12-15) | A 27-only Linux build using KDK 26C60 showed Finder, Dock and the menu bar clock with four CPUs. | Individual applications and physical devices need separate tests. |
 | Dell OptiPlex 9020, i5-4570, HD 4600, 16 GB | After the early `pmap_recycle_page` panic, a later 27.3 image on internal SATA reached password login, desktop and the installer agreement. USB keyboard and mouse worked on the tested ports. | The image used an older root and kext collection, one core and software graphics. Retest with the 27-only image. |

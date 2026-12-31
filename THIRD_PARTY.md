@@ -222,6 +222,14 @@ Copyright (c) 2013 Yojiro UO), its header kept at the top of the file; the IOKit
 `axen_hw.h` restates the register values axen uses in Anathema's words: OpenBSD's `if_axenreg.h` carries a copyright
 line but no licence grant, so no text was taken from it.
 
+## OpenBSD ure(4) (AnathemaURE)
+
+The Anathema RTL8153 driver uses the register definitions and device sequences from
+OpenBSD [if_ure.c](https://github.com/openbsd/src/blob/master/sys/dev/usb/if_ure.c) and
+[if_urereg.h](https://github.com/openbsd/src/blob/master/sys/dev/usb/if_urereg.h).
+The IOKit transport follows AnathemaAXEN. Include the [OpenBSD notices](tools/m27/kext/AnathemaURE/LICENSE)
+with distributions that include the driver.
+
 ## OpenBSD uslcom(4) (AnathemaUSBConsole, CP210x set-up)
 
 `tools/m27/kext/AnathemaUSBConsole/usbser_proto.h` issues the CP210x set-up requests OpenBSD's

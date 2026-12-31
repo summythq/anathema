@@ -76,6 +76,12 @@ energy preference 0x80. Boot-arg `anxcppc=0` leaves them off. The same build, on
 So it makes the machine quicker, not cooler. Not tried: on battery, other processors, and S3 (it writes the registers
 again on wake).
 
+`AnathemaHWP` does the same on Intel processors the kernel does not know (HWP, CPUID leaf 6 EAX bit 7). Off by default:
+the stick build adds it with `M27_HWP=1`, and boot-arg `anxhwp=2` turns it on (`1` only logs the registers). The loader
+shows such a processor as a Haswell. On one Core Ultra 7 165H running 26C62, all 16 active processors took the request.
+Throughput suggested a change from 1.01 to 2.82 GHz under load on the efficiency cores. Direct clock measurements,
+HWP requests after wake, battery use and other processors remain unverified.
+
 ### Open
 
 - Remove `cpus=1` from the stick's `xargs.txt` only after one real Ryzen boot with the new counts.
@@ -259,6 +265,7 @@ Host tests:
     cd tools/m27/kext/AnathemaI2CHID   && clang++ -std=gnu++17 -o /tmp/t test.cpp && /tmp/t
     cd tools/m27/kext/AnathemaAMDGPIO  && clang++ -std=gnu++17 -o /tmp/t test.cpp && /tmp/t
     cd tools/m27/kext/AnathemaCPPC     && clang++ -std=gnu++17 -o /tmp/t test.cpp && /tmp/t
+    cd tools/m27/kext/AnathemaHWP      && clang++ -std=gnu++17 -o /tmp/t test.cpp && /tmp/t
     ANATHEMA_KERNEL=<KDK>/System/Library/Kernels/kernel cargo test -p anathema-xboot
 
 For QEMU, Anthem's fork has models of all of it but the embedded controller (`acpi-battery`, `acpi-ac-adapter`,

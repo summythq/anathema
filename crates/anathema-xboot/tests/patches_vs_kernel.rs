@@ -351,13 +351,26 @@ fn hook_sites_match_and_caves_are_empty() {
     let mut ranges = vec![
         ("misaligned sse cave", SSE_CAVE_PA, SSE_CAVE_PA + SSE_CAVE_LEN as u64),
         ("kprintf cave", KPUTC_CAVE_PA, KPUTC_CAVE_PA + 51),
-        ("early vm stubs", 0xc4_d700, 0xc4_d800 + 197),
+        ("early vm stubs", 0xc4_d700, 0xc4_d800 + 232),
         ("commpage stub", CP_PA, CP_PA + cp.len() as u64),
         ("commpage enter stub", CP2_PA, CP2_PA + cp2.len() as u64),
         ("amd cpuid spoof cave", AMD_CAVE_PA, AMD_CAVE_PA + 26),
     ];
     ranges.extend(GUARDED_DIVS.iter().map(|d| ("guarded division cave", d.cave, d.cave + d.code.len() as u64)));
     disjoint(&ranges);
+}
+
+#[test]
+fn early_pv_repair_calls_its_own_function() {
+    // the entry saves the registers and calls the function after its last jump. an unresolved call goes to the next
+    // instruction instead, which pops the saved registers in the wrong order: the kernel stopped there once
+    let code = EARLY_VM_PATCHES.iter().find(|p| p.why == "early pv repair code").unwrap().replace;
+    assert_eq!(code[0xd], 0xe8);
+    let to = 0x12 + i32::from_le_bytes(code[0xe..0x12].try_into().unwrap()) as usize;
+    assert_eq!(&code[to - 2..to], &[0xff, 0xe0], "jmp rax, to pmap_remove_options");
+    assert_eq!(&code[to..to + 3], &[0x48, 0x89, 0xd0], "mov rax, rdx: the size of the range");
+    // and it ends below the next user of the page, the AMFI marker's cave
+    assert!(0xc4_d800 + code.len() <= 0xc4_d900);
 }
 
 #[test]
@@ -387,7 +400,7 @@ fn xmark_sites_match_and_caves_are_empty() {
     }
     // and none of them sits on a stub the loader writes itself (the 0xc4d700 early vm stubs, the commpage stubs)
     let (cp, cp2) = (asset("xcp.bin"), asset("xcp2.bin"));
-    let mut loader = vec![(SSE_CAVE_PA, SSE_CAVE_PA + SSE_CAVE_LEN as u64), (KPUTC_CAVE_PA, KPUTC_CAVE_PA + 51), (0xc4_d700u64, 0xc4_d800 + 197), (CP_PA, CP_PA + cp.len() as u64), (CP2_PA, CP2_PA + cp2.len() as u64), (AMD_CAVE_PA, AMD_CAVE_PA + 26)];
+    let mut loader = vec![(SSE_CAVE_PA, SSE_CAVE_PA + SSE_CAVE_LEN as u64), (KPUTC_CAVE_PA, KPUTC_CAVE_PA + 51), (0xc4_d700u64, 0xc4_d800 + 232), (CP_PA, CP_PA + cp.len() as u64), (CP2_PA, CP2_PA + cp2.len() as u64), (AMD_CAVE_PA, AMD_CAVE_PA + 26)];
     loader.extend(GUARDED_DIVS.iter().map(|d| (d.cave, d.cave + d.code.len() as u64)));
     for (lo, hi, i) in &caves {
         for (a, z) in &loader {

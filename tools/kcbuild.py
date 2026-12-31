@@ -5,6 +5,7 @@ usage: kcbuild.py --kernel KERNEL --ext DIR [--ext DIR2 ...] --out kc.bin --base
        --override BUNDLE_ID=PATH_TO.kext   (use this bundle instead of the one in --ext)
        --kpi warn|error   (imports outside a kext's KPI sets and libraries: list them, or fail)
 """
+import bisect
 import argparse, os, re, struct, sys, plistlib, glob, base64
 
 KBASE = 0xffffff8000000000
@@ -77,8 +78,7 @@ class Macho:
         return None
 
 
-def kernel_symbols(path):
-    k = Macho(macho_slice(open(path, "rb").read()))
+def kernel_symbols(k):
     so, ns, sto, sts = k.sym
     out = {}
     ext = {}
@@ -168,32 +168,32 @@ def esc(s):
     return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
-def xml(v, ind=0):
-    pad = "\t" * ind
+def xml(v):
+    """without indentation, a tenth less: there is only so much room for it"""
     if isinstance(v, bool):
-        return pad + ("<true/>" if v else "<false/>")
+        return "<true/>" if v else "<false/>"
     if isinstance(v, int):
         if v < 0:
             v &= 0xffffffffffffffff
-        return pad + '<integer size="64">%d</integer>' % v
+        return '<integer size="64">%d</integer>' % v
     if isinstance(v, float):
-        return pad + "<real>%r</real>" % v
+        return "<real>%r</real>" % v
     if isinstance(v, str):
-        return pad + "<string>%s</string>" % esc(v)
+        return "<string>%s</string>" % esc(v)
     if isinstance(v, (bytes, bytearray)):
-        return pad + "<data>%s</data>" % base64.b64encode(bytes(v)).decode()
+        return "<data>%s</data>" % base64.b64encode(bytes(v)).decode()
     if isinstance(v, list):
-        return pad + "<array>\n" + "\n".join(xml(x, ind + 1) for x in v) + "\n" + pad + "</array>"
+        return "<array>\n" + "\n".join(xml(x) for x in v) + "\n</array>"
     if isinstance(v, dict):
-        out = [pad + "<dict>"]
+        out = ["<dict>"]
         for k, x in v.items():
-            out.append(pad + "\t<key>%s</key>" % esc(str(k)))
-            out.append(xml(x, ind + 1))
-        out.append(pad + "</dict>")
+            out.append("<key>%s</key>" % esc(str(k)))
+            out.append(xml(x))
+        out.append("</dict>")
         return "\n".join(out)
     if hasattr(v, "isoformat"):
-        return pad + "<string>%s</string>" % v.isoformat()
-    return pad + "<string>%s</string>" % esc(str(v))
+        return "<string>%s</string>" % v.isoformat()
+    return "<string>%s</string>" % esc(str(v))
 
 
 def reserved_slot_class(sym):
@@ -236,7 +236,8 @@ def main():
     a = ap.parse_args()
     base = int(a.base, 0)
 
-    ksyms = kernel_symbols(a.kernel)
+    kernel = Macho(macho_slice(open(a.kernel, "rb").read()))
+    ksyms = kernel_symbols(kernel)
     bundles = find_bundles(a.ext)
     if a.prefer_last:
         last = find_bundles([a.ext[-1]])
@@ -348,6 +349,7 @@ def main():
     for e in entries:
         if not e["exe"]:
             continue
+        e["bound"] = {}  # every pointer bound to another image: address in its image -> symbol
         m, img, load = e["m"], e["img"], e["load"]
         size = e["size"]
         search = [e["bid"]] + deps_closure(e["bid"])
@@ -390,6 +392,7 @@ def main():
                 cls = reserved_slot_class(nm_of(sn))
                 if cls and nm_of(sn) in missing:
                     reserved.append((e, ra, cls, nm_of(sn)))
+                e["bound"][ra] = nm_of(sn)
                 add = struct.unpack_from("<Q", img, ra)[0]
                 struct.pack_into("<Q", img, ra, (S + add) & 0xffffffffffffffff)
                 counts["ext64"] += 1
@@ -465,6 +468,95 @@ def main():
             missing.pop(name, None)
     if filled:
         print("reserved vtable slots filled from the parent class: %d (%d symbols)" % (sum(filled.values()), len(filled)))
+
+    # A slot the compiler bound to an ancestor's method although the direct parent overrides it: the parent's public
+    # header doesn't show the override (IOAccelMemoryMap::release, which unlinks the map before it is freed). kxld
+    # gives every slot the kext doesn't define itself the parent's entry; do the same, parents before children.
+    def word(at):
+        for p in entries:
+            if p["exe"] and p["load"] <= at and at + 8 <= p["load"] + p["size"]:
+                return struct.unpack_from("<Q", p["img"], at - p["load"])[0]
+        for sg in kernel.segs:
+            if sg["vm"] <= at and at + 8 <= sg["vm"] + sg["fs"]:
+                return struct.unpack_from("<Q", kernel.d, sg["fo"] + at - sg["vm"])[0]
+        return 0
+
+    # A nonzero pointer after either vtable may belong to a different symbol.
+    spans = {}
+
+    def index_vtables(m, load):
+        ends = [s["addr"] + s["size"] for s in m.sects] + [s["vm"] + s["fs"] for s in m.segs]
+        tables = []
+        for i in range(m.sym[1]):
+            name, t, _, addr = m.sym_at(i)
+            if t & 0x0e == 0x0e:
+                ends.append(addr)
+                if name.startswith("__ZTV"):
+                    tables.append(addr)
+        ends.sort()
+        for addr in tables:
+            i = bisect.bisect_right(ends, addr)
+            if i < len(ends):
+                spans[load + addr] = ends[i] - addr
+
+    index_vtables(kernel, 0)
+    for e in entries:
+        if e["exe"]:
+            index_vtables(e["m"], e["load"])
+
+    pure = ksyms.get("___cxa_pure_virtual")
+    for e in entries:
+        if not e["exe"]:
+            continue
+        defined = []
+        for i in range(e["m"].sym[1]):
+            nm, t, de, v = e["m"].sym_at(i)
+            if t & 0x0e == 0x0e:
+                defined.append((nm, v))
+        syms, bound = dict(defined), e["bound"]
+        parents = {}
+        for nm, _ in defined:
+            at = syms.get("__ZN%s10superClassE" % nm[5:]) if nm.startswith("__ZTV") else None
+            if at is None:
+                continue
+            meta = bound.get(at)
+            if meta is None:
+                v = struct.unpack_from("<Q", e["img"], at)[0] - e["load"]
+                meta = next((n for n, x in defined if x == v and n.endswith("10gMetaClassE")), "")
+            if meta.startswith("__ZN") and meta.endswith("10gMetaClassE"):
+                parents[nm[5:]] = meta[4:-len("10gMetaClassE")]
+
+        def depth(c):
+            n = 0
+            while c in parents and n <= len(parents):
+                n, c = n + 1, parents[c]
+            return n
+
+        count = 0
+        for cls in sorted(parents, key=lambda c: (depth(c), c)):
+            own, parent_tv = syms["__ZTV" + cls], "__ZTV" + parents[cls]
+            if parent_tv in syms:
+                parent = syms[parent_tv] + e["load"]
+            else:
+                parent = next((exports_by[d][parent_tv] for d in deps_closure(e["bid"]) if parent_tv in exports_by.get(d, ())), None) \
+                    or ksyms.get(parent_tv) or next((ex[parent_tv] for ex in exports_by.values() if parent_tv in ex), None)
+            if not parent:
+                print("vtable of %s in %s: no vtable for its parent %s" % (cls, e["bid"], parents[cls]))
+                continue
+            limit = min(spans.get(e["load"] + own, 0), spans.get(parent, 0))
+            for slot in range(16, limit - 7, 8):
+                want = word(parent + slot)
+                if not want:
+                    break
+                # a method the kext defines itself is never touched, nor one it declares and lacks: that one is an error
+                name = bound.get(own + slot)
+                if name in (None, "___cxa_pure_virtual") or want == pure or name.startswith(("__ZN" + cls, "__ZNK" + cls)):
+                    continue
+                if struct.unpack_from("<Q", e["img"], own + slot)[0] != want:
+                    struct.pack_into("<Q", e["img"], own + slot, want)
+                    count += 1
+        if count:
+            print("vtable slots given the parent class's method: %d in %s" % (count, e["bid"]))
 
     for e in entries:
         if e["exe"] and not e.get("kmod"):
@@ -548,8 +640,9 @@ def main():
     plist_off = (total + PAGE - 1) & ~(PAGE - 1)
     blob = bytearray(plist_off) + plist
     blob[:total] = block
-    if len(plist) > PLIST_RESERVE:
-        sys.exit("plist larger than the reserved %#x bytes" % PLIST_RESERVE)
+    room = PLIST_RESERVE - 0x2000               # the loader writes the sandbox policy's tables into the last 8 KB
+    if len(plist) > room:
+        sys.exit("plist of %#x bytes, there is room for %#x" % (len(plist), room))
     blob += bytes(PLIST_RESERVE - len(plist))
     blob += bytes(0x2000)  # two spare pages: stub efi runtime table, stand-in amfi interface
     ccs = [e for e in entries if e["bid"] == "com.apple.kec.corecrypto" and e["exe"]]

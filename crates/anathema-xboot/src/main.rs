@@ -26,7 +26,7 @@ mod uefi_app {
     };
     use anathema_xboot::boot_data::{
         align_up, build_fake_system_table, finalize_boot_args_mmap, gop_framebuffer_base, init_boot_args, pages,
-        efi_memory_map_len, prepare_efi_memory_map, ring_text, set_boot_args_video, tsc_ratio_from_delta, tsc_100ms_by_pm_timer, bus_for_lapic, write_amfi_standin,
+        efi_memory_map_len, prepare_efi_memory_map, ring_text, set_boot_args_video, tsc_ratio_from_delta, tsc_100ms_by_pm_timer, bus_for_lapic, bus_for_tsc, tsc_hz_by_leaf15, write_amfi_standin,
         amfi_pairing, sandbox_pairing, write_amfi_trace, AMFI_TRACE_SIZE, AMFI_TRACE_ENTS_OFF,
         with_vm_lock_timeout, without_serial_arg, write_identity_tables_and_gdt, write_runtime_stub, AMFI_GLOBAL_PA,
         DEFAULT_ARGS,
@@ -53,7 +53,7 @@ mod uefi_app {
     };
     use core::fmt::Write;
     use anathema_xboot::patches::{
-        apply_dyn_patch_in_buf, apply_patch_in_buf, cpuid_family_model, patches_out_of_place, intel_needs_cpuid_spoof, intel_takes_msr_patches, intel_topology, tsc_leaf15_patch, IntelCpu, IntelTopology, amd_topology, amd_topology_patches, AmdTopology, build_amd_cpuid_spoof_cave, patch_analytics_hub, patch_jmp_rel32, patch_pci_10bit_tags, patch_xhci_intx,
+        apply_dyn_patch_in_buf, apply_patch_in_buf, cpuid_family_model, patches_out_of_place, intel_needs_cpuid_spoof, intel_takes_msr_patches, intel_topology, tsc_leaf15_patch, IntelCpu, IntelTopology, amd_topology, amd_topology_patches, AmdTopology, build_amd_cpuid_spoof_cave, patch_analytics_hub, patch_jmp_rel32, patch_pci_10bit_tags, patch_xhci_intx, patch_xhci_registers,
         commpage_enter_blob_fits, loadkexts_blob_fits, patch_tsc_ratio_site,
         relocate_marker_cave_in_place, relocate_placeholder, COMMPAGE_ENTER_PLACEHOLDER,
         LOADKEXTS_PLACEHOLDER, MARKER_CAVE_MAX, qtn_wait_ms, write_qtn_mailbox, Patch, PatchOutcome, AMD_BACK_PA, AMD_CAVE_PA, AMD_PATCHES,
@@ -356,11 +356,46 @@ mod uefi_app {
     }
 
 
+    /// Puts `copy` in the place of the firmware's `madt`, behind a new xsdt, and returns the address of that xsdt
+    fn replace_madt(madt: &[u8], copy: &[u8]) -> Result<u64, &'static str> {
+        use anathema_xboot::acpi::{update_rsdp_xsdt, xsdt_repoint};
+        let rsdp = unsafe { acpi_rsdp() }.ok_or("no XSDT")?;
+        let xsdt = unsafe { acpi_table(core::ptr::read_unaligned((rsdp + 24) as *const u64)) };
+        let madt_off = align_up(xsdt.len() as u64, 64) as usize;
+        let mem = boot::allocate_pages(
+            AllocateType::MaxAddress(0xffff_ffff),
+            MemoryType::ACPI_RECLAIM,
+            pages((madt_off + copy.len()) as u64),
+        )
+        .map_err(|_| "no memory for the MADT copy")?;
+        let base = mem.as_ptr() as u64;
+        let mut nx = xsdt.to_vec();
+        if !xsdt_repoint(&mut nx, madt.as_ptr() as u64, base + madt_off as u64) {
+            return Err("MADT not in the XSDT");
+        }
+        unsafe {
+            core::ptr::copy_nonoverlapping(nx.as_ptr(), base as *mut u8, nx.len());
+            core::ptr::copy_nonoverlapping(copy.as_ptr(), (base + madt_off as u64) as *mut u8, copy.len());
+            update_rsdp_xsdt(core::slice::from_raw_parts_mut(rsdp as *mut u8, 36), base);
+        }
+        Ok(base)
+    }
+
+    // the kernel counts processors by their local APIC entries only: see madt_with_local_apics
+    fn madt_x2apic_as_local() -> String {
+        let Some(madt) = acpi_find(b"APIC") else { return String::new() };
+        let Some((copy, enabled)) = anathema_xboot::acpi::madt_with_local_apics(madt) else { return String::new() };
+        match replace_madt(madt, &copy) {
+            Ok(base) => alloc::format!("madt: {} processors listed as x2apic entries, now local apic entries; new xsdt at {:#x}\n", enabled, base),
+            Err(why) => alloc::format!("madt: processors listed as x2apic entries, {}, left alone\n", why),
+        }
+    }
+
     // \anathema\xnosmt: cpus=N starts the first N enabled MADT entries, and the firmware lists a core's threads next to
     // each other (cpus=4 = two cores with both threads). A MADT copy, behind a new xsdt, without the second threads
     // leaves one thread per core. Which APIC ID bits number the threads comes from cpuid, not from "odd ids".
     fn madt_without_smt_threads() -> String {
-        use anathema_xboot::acpi::{madt_without_smt, smt_id_bits, update_rsdp_xsdt, xsdt_repoint};
+        use anathema_xboot::acpi::{madt_without_smt, smt_id_bits};
         use core::arch::x86_64::{__cpuid, __cpuid_count};
         let leaf = |l: u32| {
             let r = __cpuid_count(l, 0);
@@ -378,34 +413,19 @@ mod uefi_app {
         if bsp & ((1 << bits) - 1) != 0 {
             return alloc::format!("nosmt: boot cpu has APIC ID {:#x}, a second thread; MADT left alone\n", bsp);
         }
-        let (Some(rsdp), Some(madt)) = (unsafe { acpi_rsdp() }, acpi_find(b"APIC")) else {
-            return String::from("nosmt: no XSDT or MADT, left alone\n");
+        let Some(madt) = acpi_find(b"APIC") else {
+            return String::from("nosmt: no MADT, left alone\n");
         };
-        let xsdt = unsafe { acpi_table(core::ptr::read_unaligned((rsdp + 24) as *const u64)) };
         let Some((copy, kept, off)) = madt_without_smt(madt, bits) else {
             return String::from("nosmt: MADT malformed, left alone\n");
         };
         if off.is_empty() {
             return String::from("nosmt: no second threads in the MADT\n");
         }
-        let madt_off = align_up(xsdt.len() as u64, 64) as usize;
-        let Ok(mem) = boot::allocate_pages(
-            AllocateType::MaxAddress(0xffff_ffff),
-            MemoryType::ACPI_RECLAIM,
-            pages((madt_off + copy.len()) as u64),
-        ) else {
-            return String::from("nosmt: no memory for the MADT copy, left alone\n");
+        let base = match replace_madt(madt, &copy) {
+            Ok(base) => base,
+            Err(why) => return alloc::format!("nosmt: {}, left alone\n", why),
         };
-        let base = mem.as_ptr() as u64;
-        let mut nx = xsdt.to_vec();
-        if !xsdt_repoint(&mut nx, madt.as_ptr() as u64, base + madt_off as u64) {
-            return String::from("nosmt: MADT not in the XSDT, left alone\n");
-        }
-        unsafe {
-            core::ptr::copy_nonoverlapping(nx.as_ptr(), base as *mut u8, nx.len());
-            core::ptr::copy_nonoverlapping(copy.as_ptr(), (base + madt_off as u64) as *mut u8, copy.len());
-            update_rsdp_xsdt(core::slice::from_raw_parts_mut(rsdp as *mut u8, 36), base);
-        }
         alloc::format!(
             "nosmt: {} thread bit(s) per APIC ID; new xsdt at {:#x} with a MADT copy that keeps APIC IDs {:?} and turns off {:?}\n",
             bits, base, kept, off
@@ -2459,7 +2479,9 @@ mod uefi_app {
         boot::stall(core::time::Duration::from_micros(100_000));
         let (pm1, t_tsc1) = (acpi_pm_timer(), unsafe { core::arch::x86_64::_rdtsc() });
         // some firmware stalls for too long (0.2 % on a Lenovo 83JN), and macOS's clock would be slow by as much
-        let tsc_100ms = tsc_100ms_by_pm_timer(t_tsc1 - t_tsc0, pm0, pm1).unwrap_or(t_tsc1 - t_tsc0);
+        let by_pm_timer = tsc_100ms_by_pm_timer(t_tsc1 - t_tsc0, pm0, pm1);
+        let tsc_100ms = by_pm_timer.unwrap_or(t_tsc1 - t_tsc0);
+        let mut tsc_hz = by_pm_timer.map(|t| t * 10);
         println!("tsc: {} ticks in 100 ms, {} in the firmware's", tsc_100ms, t_tsc1 - t_tsc0);
         if !is_amd {
             let max = core::arch::x86_64::__cpuid(0).eax;
@@ -2467,6 +2489,14 @@ mod uefi_app {
             if let Some(p) = tsc_leaf15_patch(leaf1_eax, max, l15.eax, l15.ebx, tsc_100ms * 10) {
                 println!("tsc: cpuid leaf 0x15 is empty (highest leaf {:#x}), the kernel gets the measured speed", max);
                 dyn_patches.push(p);
+            }
+            // the firmware timer decides whether to believe it: a hypervisor can pass on what its host's processor says
+            if let Some(hz) = (max >= 0x15).then(|| tsc_hz_by_leaf15(l15.eax, l15.ebx, l15.ecx)).flatten() {
+                let near = hz.abs_diff(tsc_100ms * 10) < hz / 100;
+                println!("tsc: {} Hz by cpuid leaf 0x15{}", hz, if near { "" } else { ", not what was measured: not used" });
+                if near {
+                    tsc_hz = Some(hz);
+                }
             }
         }
         let tsc_ratio: u32 = if want_tsc_patch || want_amd_patch || true {
@@ -2484,7 +2514,13 @@ mod uefi_app {
                 println!("apic timer: {} kHz, passed as FSBFrequency {} Hz with tsc ratio {}", hz / 1000, bus, r);
                 (bus, r)
             }
-            _ => (100_000_000, tsc_ratio),
+            _ => {
+                let bus = tsc_hz.map_or(100_000_000, |hz| bus_for_tsc(hz, tsc_ratio));
+                if bus != 100_000_000 {
+                    println!("tsc: FSBFrequency {} Hz, so that times ratio {} is the tsc speed", bus, tsc_ratio);
+                }
+                (bus, tsc_ratio)
+            }
         };
         // the kext collection's file: \anathema\xkc.bin, or XBOOT_KC_FILE at build time (a gpu test build loads its own)
         let kc_name = uefi::CString16::try_from(option_env!("XBOOT_KC_FILE").unwrap_or("\\anathema\\xkc.bin"))
@@ -2535,8 +2571,10 @@ mod uefi_app {
         // xhcis with a single interrupt vector only signal interrupter 0, where apple's driver expects transfer
         // events on interrupters 1-7: make the driver use the INTx pin, which ORs all interrupters
         let mut vectors = Vec::new();
+        let mut intel_xhci = false;
         if let Some((ecam, first, last)) = acpi_find(b"MCFG").and_then(xhci::mcfg_segment0) {
             for (b, d, f, cfg) in unsafe { xhci::functions(ecam, first, last) } {
+                intel_xhci |= cfg.len() > 1 && u16::from_le_bytes([cfg[0], cfg[1]]) == 0x8086;
                 let n = xhci::msi_vectors(cfg);
                 let _ = writeln!(kext_note, "xhci {:02x}:{:02x}.{}: {} msi vector(s)", b, d, f, n);
                 vectors.push(n);
@@ -2552,6 +2590,12 @@ mod uefi_app {
             } else {
                 let _ = writeln!(kext_note, "xhci: single msi vector, but the AppleUSBXHCIPCI sites matched {} times, not patched: usb will take seconds per transfer", hits);
             }
+        }
+        // Intel xHCI needs 32-bit halves for both register operations. Keep the
+        // counts in boot.log even when there is no firmware text console.
+        if intel_xhci {
+            let (writes, reads) = patch_xhci_registers(&mut kext_blob);
+            let _ = writeln!(kext_note, "xhci: 64-bit register splits: {} writes, {} reads", writes, reads);
         }
         print!("{}", kext_note);
         let xkc = parse_xkc_header(&kext_blob);
@@ -2820,9 +2864,12 @@ mod uefi_app {
         };
 
         let base = align_up(kern.end_pa, 4096);
-        let nosmt_note = if fs.read(cstr16!("\\anathema\\xnosmt")).is_ok() { madt_without_smt_threads() } else { String::new() };
-        if !nosmt_note.is_empty() {
-            println!("{}", nosmt_note.trim_end());
+        let mut madt_note = madt_x2apic_as_local();
+        if fs.read(cstr16!("\\anathema\\xnosmt")).is_ok() {
+            madt_note.push_str(&madt_without_smt_threads());
+        }
+        if !madt_note.is_empty() {
+            println!("{}", madt_note.trim_end());
         }
         if want_amd_patch {
             add_amd_cpu_ssdt(fs.read(cstr16!("\\anathema\\xacpiforce")).is_ok());
@@ -2845,6 +2892,34 @@ mod uefi_app {
             let l = save_firmware_variables(&mut EspDir { fs: &mut fs, dir: "\\anathema\\firmware-acpi" }, &fw_aml);
             println!("{}", l);
             usb_log.push(l);
+        }
+        // \anathema\xlidopen: patch the DSDT's _LID method(s) to Return(One) in place. A PC laptop's _LID reads
+        // the Embedded Controller, for which Anathema installs no ACPI region handler, so _LID aborts and macOS
+        // treats the lid as closed and disables the internal display (WindowServer then aborts in CoreDisplay
+        // before login). SECURITY: none; this only reports the lid as open.
+        if fs.read(cstr16!("\\anathema\\xlidopen")).is_ok() {
+            let note = if let Some(fadt) = acpi_find(b"FACP") {
+                let x = fadt.get(140..148).map(|b| u64::from_le_bytes(b.try_into().unwrap())).unwrap_or(0);
+                let d32 = fadt.get(40..44).map(|b| u32::from_le_bytes(b.try_into().unwrap()) as u64).unwrap_or(0);
+                let at = if x != 0 { x } else { d32 };
+                if at != 0 {
+                    let len = (unsafe { core::ptr::read_unaligned((at + 4) as *const u32) } as usize).min(0x40_0000);
+                    let dsdt = unsafe { core::slice::from_raw_parts_mut(at as *mut u8, len) };
+                    let before = anathema_xboot::acpi::first_lid_body2(dsdt);
+                    let n = anathema_xboot::acpi::patch_lid_open(dsdt);
+                    let after = anathema_xboot::acpi::first_lid_body2(dsdt);
+                    alloc::format!(
+                        "acpi: xlidopen: {} _LID method(s) set to Return(One) at dsdt={:#x} len={} body {:02x}{:02x}->{:02x}{:02x}",
+                        n, at, len, before[0], before[1], after[0], after[1]
+                    )
+                } else {
+                    String::from("acpi: xlidopen: no DSDT behind the FADT")
+                }
+            } else {
+                String::from("acpi: xlidopen: no FADT")
+            };
+            println!("{}", note);
+            usb_log.push(note);
         }
         if fs.read(cstr16!("\\anathema\\no-usb-map")).is_ok() {
             println!("usb map: skipped, \\anathema\\no-usb-map exists");
@@ -2942,15 +3017,14 @@ mod uefi_app {
         };
         println!("{}", igpu_note);
         let dt = device_tree(boot_uuid_arg(&args), fsb_hz, display_dp.as_deref(), &display_extra, &usb_extra);
-        // \anathema\xnosleep: the tree gets /defaults/sleep-disabled and the kernel refuses to sleep. Without an _S3
-        // (Modern Standby laptops have S0ix only) that is not needed: AnathemaACPIPlatform tells macOS so, which then
-        // goes no further than its dark state, display off and everything else on. After the loader's own ACPI tables are in.
+        // xnosleep forces sleep-disabled. The P1 DSDT contains an
+        // inactive _S3 declaration when booted in low-power S0 mode.
         let force_nosleep = fs.read(cstr16!("\\anathema\\xnosleep")).is_ok();
         let s3 = aml_tables().map(|t| anathema_xboot::acpi::aml_names_s3(&t));
         let sleep_note = alloc::format!("sleep: {}\n", match (force_nosleep, s3) {
             (true, _) => "\\anathema\\xnosleep: /defaults/sleep-disabled = 1",
-            (false, Some(false)) => "no _S3 in the DSDT/SSDTs, macOS only turns the display off",
-            (false, Some(true)) => "firmware has _S3, sleep left to macOS",
+            (false, Some(false)) => "no _S3_ bytes in scanned AML, defer to runtime ACPI",
+            (false, Some(true)) => "found _S3_ bytes in AML, S3 availability requires runtime ACPI evaluation",
             (false, None) => "no DSDT found, sleep left to macOS",
         });
         println!("{}", sleep_note.trim_end());
@@ -3446,7 +3520,7 @@ mod uefi_app {
         hw.push_str(&acpi_note);
         hw.push_str(&fwcfg_note);
         hw.push('\n');
-        hw.push_str(&nosmt_note);
+        hw.push_str(&madt_note);
         hw.push_str(&gop_note);
         if want_pat_wc {
             let _ = writeln!(hw, "pat: \\anathema\\xpat-wc: {}", if want_amd_patch {
@@ -3512,6 +3586,21 @@ mod uefi_app {
         let copy_len = efi_memory_map_len(raw.len(), meta.map_size, mmap_cap as usize);
         if copy_len < raw.len().min(mmap_cap as usize) {
             com1("anathema-xboot: dropped the unused tail of the memory map buffer\n");
+        }
+        // Intel xHCIs the firmware left running: halt and reset them before the kernel's usb driver programs their event
+        // rings (on the 51ed that write froze the machine)
+        if xhci::intel_xhci_present() {
+            unsafe {
+                let cycles_per_us = (tsc_ratio.max(1) as u64) * 100;
+                let spin = |us: u64| {
+                    let t0 = core::arch::x86_64::_rdtsc();
+                    while core::arch::x86_64::_rdtsc().wrapping_sub(t0) < us * cycles_per_us {
+                        core::hint::spin_loop();
+                    }
+                };
+                xhci::reset_intel_xhcis(&spin);
+                paint_band(64, 0x00ff_ffff); // white: intel usb controllers halted and reset
+            }
         }
 
         // real firmware (seen on a coffee lake hp desktop) can leave loaded images mapped read-only with cr0.wp on,

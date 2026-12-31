@@ -81,28 +81,27 @@ pub fn py_float_repr(f: f64) -> String {
     }
 }
 
-/// `xml(v, ind)` from kcbuild.py.
-pub fn write(v: &Value, ind: usize) -> String {
-    let pad = "\t".repeat(ind);
+/// `xml(v)` from kcbuild.py: without indentation, a tenth less, as there is only so much room for it.
+pub fn write(v: &Value) -> String {
     match v {
-        Value::Bool(true) => format!("{pad}<true/>"),
-        Value::Bool(false) => format!("{pad}<false/>"),
-        Value::Int(i) => format!("{pad}<integer size=\"64\">{}</integer>", *i as u64),
-        Value::Real(f) => format!("{pad}<real>{}</real>", py_float_repr(*f)),
-        Value::Str(s) => format!("{pad}<string>{}</string>", esc(s)),
-        Value::Date(d) => format!("{pad}<string>{}</string>", esc(d)),
-        Value::Data(d) => format!("{pad}<data>{}</data>", base64::engine::general_purpose::STANDARD.encode(d)),
+        Value::Bool(true) => "<true/>".into(),
+        Value::Bool(false) => "<false/>".into(),
+        Value::Int(i) => format!("<integer size=\"64\">{}</integer>", *i as u64),
+        Value::Real(f) => format!("<real>{}</real>", py_float_repr(*f)),
+        Value::Str(s) => format!("<string>{}</string>", esc(s)),
+        Value::Date(d) => format!("<string>{}</string>", esc(d)),
+        Value::Data(d) => format!("<data>{}</data>", base64::engine::general_purpose::STANDARD.encode(d)),
         Value::Array(a) => {
-            let inner: Vec<String> = a.iter().map(|x| write(x, ind + 1)).collect();
-            format!("{pad}<array>\n{}\n{pad}</array>", inner.join("\n"))
+            let inner: Vec<String> = a.iter().map(write).collect();
+            format!("<array>\n{}\n</array>", inner.join("\n"))
         }
         Value::Dict(items) => {
-            let mut out = vec![format!("{pad}<dict>")];
+            let mut out = vec!["<dict>".to_string()];
             for (k, x) in items {
-                out.push(format!("{pad}\t<key>{}</key>", esc(k)));
-                out.push(write(x, ind + 1));
+                out.push(format!("<key>{}</key>", esc(k)));
+                out.push(write(x));
             }
-            out.push(format!("{pad}</dict>"));
+            out.push("</dict>".into());
             out.join("\n")
         }
     }
@@ -112,7 +111,7 @@ pub fn write(v: &Value, ind: usize) -> String {
 pub fn document(infos: &[Value]) -> Vec<u8> {
     let root = Value::Dict(vec![("_PrelinkInfoDictionary".into(), Value::Array(infos.to_vec()))]);
     let mut s = String::from(HEADER);
-    s.push_str(&write(&root, 0));
+    s.push_str(&write(&root));
     s.push_str("\n</plist>\n\0");
     s.into_bytes()
 }

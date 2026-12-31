@@ -1,4 +1,4 @@
-use anathema_xboot::acpi::{acpi_sum, madt_without_smt, smt_id_bits, xsdt_repoint};
+use anathema_xboot::acpi::{acpi_sum, madt_with_local_apics, madt_without_smt, smt_id_bits, xsdt_repoint};
 
 fn madt(entries: &[Vec<u8>]) -> Vec<u8> {
     let mut t = vec![0u8; 44];
@@ -86,4 +86,44 @@ fn xsdt_entry_is_repointed() {
     assert_eq!(u64::from_le_bytes(x[44..52].try_into().unwrap()), 0x9000);
     assert_eq!(acpi_sum(&x), 0);
     assert!(!xsdt_repoint(&mut x, 0x2000, 0x9000));
+}
+
+/// What the kernel's acpi_count_enabled_logical_processors makes of a MADT
+fn kernel_count(t: &[u8]) -> usize {
+    let (mut i, mut n) = (44, 0);
+    while i < t.len() {
+        n += (t[i] == 0 && t[i + 4] & 1 == 1) as usize;
+        i += t[i + 1] as usize;
+    }
+    n
+}
+
+#[test]
+fn x2apic_only_firmware_gets_local_apic_entries() {
+    // ThinkPad P1 Gen 7 (Core Ultra 7 165H): 856 bytes, 48 x2APIC entries, 22 of them processors
+    let ioapic = vec![1, 12, 2, 0, 0, 0, 0xc0, 0xfe, 0, 0, 0, 0];
+    let iso = vec![2, 10, 0, 0, 2, 0, 0, 0, 0, 0];
+    let nmi = vec![10, 12, 5, 0, 0xff, 0xff, 0xff, 0xff, 1, 0, 0, 0];
+    let mut entries: Vec<Vec<u8>> = (0..48).map(|i| if i < 22 { x2apic(i * 2, 1) } else { x2apic(u32::MAX, 0) }).collect();
+    entries.extend([ioapic.clone(), iso.clone(), iso.clone(), nmi.clone()]);
+    let t = madt(&entries);
+    assert_eq!(t.len(), 856);
+    assert_eq!(kernel_count(&t), 0, "this is what makes the kernel panic");
+    let (c, enabled) = madt_with_local_apics(&t).unwrap();
+    assert_eq!((enabled, kernel_count(&c)), (22, 22));
+    assert_eq!(acpi_sum(&c), 0);
+    assert_eq!(c.len(), t.len() - 22 * 8);
+    assert_eq!(u32::from_le_bytes(c[4..8].try_into().unwrap()) as usize, c.len());
+    assert_eq!(&c[44 + 8..44 + 16], &lapic(2, 2, 1)[..]);
+    // unused slots and the interrupt entries are copied as they are
+    assert_eq!(&c[44 + 22 * 8..], &t[44 + 22 * 16..]);
+    // an ID that a local APIC entry cannot hold stays an x2APIC entry
+    let (big, n) = madt_with_local_apics(&madt(&[x2apic(4, 1), x2apic(300, 1)])).unwrap();
+    assert_eq!((n, big[44], big[52]), (1, 0, 9));
+    // local APIC entries only, or malformed: left alone
+    assert!(madt_with_local_apics(&madt(&[lapic(0, 0, 1), lapic(1, 2, 1)])).is_none());
+    assert!(madt_with_local_apics(&t[..t.len() - 1]).is_none());
+    let mut bad = t.clone();
+    bad[45] = 0;
+    assert!(madt_with_local_apics(&bad).is_none());
 }

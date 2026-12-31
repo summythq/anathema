@@ -18,6 +18,14 @@ fn s3_is_found_in_any_aml_table_but_not_in_a_header() {
 }
 
 #[test]
+fn inactive_s3_declaration_still_matches_the_loader_scan() {
+    let mut dsdt = vec![0; 36];
+    // If (Zero) { Name (_S3, Package () { Zero, Zero }) }
+    dsdt.extend_from_slice(b"\xa0\x0c\x00\x08_S3_\x12\x04\x02\x00\x00");
+    assert!(aml_names_s3(&[&dsdt]));
+}
+
+#[test]
 fn firmware_memory_under_the_kernel_is_found_joined_and_laid_out() {
     use anathema_xboot::s3::*;
     // OVMF's, in no order: (type, start, pages). 7 is free memory, 10 ACPI NVS, 0 reserved, 6 runtime data

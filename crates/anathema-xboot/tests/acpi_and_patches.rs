@@ -4,7 +4,7 @@ use anathema_xboot::acpi::{
 use anathema_xboot::macho::KBASE;
 use anathema_xboot::patches::{
     apply_patch_in_buf, build_amd_cpuid_spoof_cave, cpuid_family_model, intel_needs_cpuid_spoof, intel_takes_msr_patches, intel_topology, patches_out_of_place, tsc_leaf15_patch, IntelCpu, IntelTopology, commpage_enter_blob_fits, loadkexts_blob_fits,
-    patch_analytics_hub, patch_jmp_rel32, patch_pci_10bit_tags, patch_tsc_ratio_site, patch_xhci_intx, prepare_commpage_enter_blob,
+    patch_analytics_hub, patch_jmp_rel32, patch_pci_10bit_tags, patch_tsc_ratio_site, patch_xhci_intx, patch_xhci_read64_split, patch_xhci_write64_split, prepare_commpage_enter_blob,
     prepare_loadkexts_blob, relocate_marker_cave, relocate_marker_cave_in_place, relocate_placeholder, Patch,
     PatchOutcome, AMD_PATCHES, AMFI_STANDIN_PATCHES, COMMPAGE_ENTER_PLACEHOLDER, CSR_INTERNAL_PATCHES,
     EARLY_NMI_PATCHES, EARLY_VM_PATCHES, KEXTD_BUSY_PATCHES, KPRINTF_PATCHES, LOADKEXTS_PLACEHOLDER, LOG_PA, MARKER_CAVE_MAX, NOKEXT_PATCHES,
@@ -595,5 +595,151 @@ fn patches_that_do_not_fit_the_kernel_are_named_before_the_start() {
     for other in [Some(&[0x90u8; 4][..]), None] {
         let bad = patches_out_of_place(&lists, |pa, n| if pa == gone - KBASE { other } else { fits(pa, n) });
         assert_eq!(bad.iter().map(|p| p.va).collect::<Vec<_>>(), [gone]);
+    }
+}
+
+/// A collection blob with the two xHCI reset routines' log-block signature and every call site of the driver's 64-bit write.
+fn xhci_write64_blob() -> (Vec<u8>, usize) {
+    const SIG: [u8; 29] = [
+        0x41, 0xff, 0x90, 0xf0, 0x0c, 0x00, 0x00, 0x8b, 0x83, 0x34, 0x05, 0x00, 0x00, 0x0f, 0xba, 0xe0, 0x0e, 0x0f, 0x83, 0xf8, 0x00, 0x00,
+        0x00, 0x0f, 0xba, 0xe0, 0x1e, 0x73, 0x6e,
+    ];
+    let mut blob = vec![0u8; 64 + 0x3cc000];
+    blob[..8].copy_from_slice(&0x434b_5841_4e41u64.to_le_bytes());
+    blob[16..24].copy_from_slice(&0x3cc000u64.to_le_bytes());
+    for (off, pos, id) in [(0x340000, 1384, 0x6d2eb23d3ca534479fe74008dcd0fac5u128),
+                           (0x388000, 1224, 0x0812582be6963d959aa3b385494dacbau128)] {
+        let m = &mut blob[off+64..];
+        m[..8].copy_from_slice(&[0xcf,0xfa,0xed,0xfe,7,0,0,1]);
+        m[12..16].copy_from_slice(&11u32.to_le_bytes());
+        m[pos..pos+8].copy_from_slice(&[27,0,0,0,24,0,0,0]);
+        m[pos+8..pos+24].copy_from_slice(&id.to_be_bytes());
+    }
+    blob[8..16].copy_from_slice(&0xffff_ff80_0200_0000u64.to_le_bytes());
+    for at in [0x34fa0cusize, 0x3506dc] {
+        blob[at..at + SIG.len()].copy_from_slice(&SIG);
+        for b in blob[at + 29..at + 29 + 0xf2].iter_mut() {
+            *b = 0xcc;
+        }
+    }
+    let sites: [(usize, &[u8]); 14] = [
+        (0x350967, &[0x41, 0xff, 0x90, 0xf8, 0x0c, 0x00, 0x00]),
+        (0x3512a0, &[0xff, 0x90, 0xf8, 0x0c, 0x00, 0x00]),
+        (0x353e20, &[0xff, 0x90, 0xf8, 0x0c, 0x00, 0x00]),
+        (0x353e41, &[0xff, 0x90, 0xf8, 0x0c, 0x00, 0x00]),
+        (0x353ea1, &[0xff, 0x90, 0xf8, 0x0c, 0x00, 0x00]),
+        (0x353ed6, &[0x41, 0xff, 0x90, 0xf8, 0x0c, 0x00, 0x00]),
+        (0x3540d4, &[0xff, 0x90, 0xf8, 0x0c, 0x00, 0x00]),
+        (0x35a82f, &[0xff, 0x90, 0xf8, 0x0c, 0x00, 0x00]),
+        (0x35ab62, &[0xff, 0x90, 0xf8, 0x0c, 0x00, 0x00]),
+        (0x35ace2, &[0xff, 0x90, 0xf8, 0x0c, 0x00, 0x00]),
+        (0x35f881, &[0xff, 0x90, 0xf8, 0x0c, 0x00, 0x00]),
+        (0x38cecd, &[0xff, 0x90, 0xf8, 0x0c, 0x00, 0x00]),
+        (0x390e6d, &[0x41, 0xff, 0x90, 0xf8, 0x0c, 0x00, 0x00]),
+        (0x39659b, &[0x41, 0xff, 0x90, 0xf8, 0x0c, 0x00, 0x00]),
+    ];
+    for (rel, bytes) in sites {
+        blob[rel + 64..rel + 64 + bytes.len()].copy_from_slice(bytes);
+    }
+    (blob, 0x3506dc + 29)
+}
+
+#[test]
+fn xhci_write64_split_replaces_every_call_with_a_call_to_the_routine() {
+    let (mut blob, second_block) = xhci_write64_blob();
+    let before = blob.clone();
+    assert_eq!(patch_xhci_write64_split(&mut blob), 14);
+    let cave = second_block + 0xf2 - 79;
+    // the routine sits at the end of the second block: write32 twice through vtable slot 0xcf0, low half first
+    assert_eq!(&blob[cave..cave + 4], &[0x55, 0x48, 0x89, 0xe5]);
+    assert_eq!(blob[cave + 78], 0xc3);
+    assert_eq!(blob[cave..cave + 79].windows(6).filter(|w| *w == [0xff, 0x90, 0xf0, 0x0c, 0x00, 0x00]).count(), 2);
+    // everything before the routine, and the first block, are untouched
+    assert_eq!(&blob[second_block..cave], &before[second_block..cave]);
+    assert_eq!(&blob[0x34fa0c..0x34fa0c + 29 + 0xf2], &before[0x34fa0c..0x34fa0c + 29 + 0xf2]);
+    // every site is now `call routine`, padded with nops
+    for (rel, len) in [(0x350967usize, 7usize), (0x3512a0, 6), (0x353ed6, 7), (0x39659b, 7)] {
+        let o = rel + 64;
+        assert_eq!(blob[o], 0xe8);
+        let r = i32::from_le_bytes(blob[o + 1..o + 5].try_into().unwrap()) as i64;
+        assert_eq!((o as i64 + 5 + r) as usize, cave);
+        assert!(blob[o + 5..o + len].iter().all(|&b| b == 0x90));
+    }
+}
+
+#[test]
+fn xhci_write64_split_leaves_other_builds_alone() {
+    let (mut blob, _) = xhci_write64_blob();
+    blob[0x3512a0 + 64 + 2] = 0xf0; // a site that is not the 64-bit write call
+    let before = blob.clone();
+    assert_eq!(patch_xhci_write64_split(&mut blob), 0);
+    assert_eq!(blob, before);
+    let (mut one_block, _) = xhci_write64_blob();
+    one_block[0x3506dc] = 0;
+    let before = one_block.clone();
+    assert_eq!(patch_xhci_write64_split(&mut one_block), 0);
+    assert_eq!(one_block, before);
+}
+
+#[test]
+fn xhci_read64_split_replaces_every_call_with_a_call_to_the_routine() {
+    let (mut blob, _) = xhci_write64_blob();
+    let sites: [u64; 17] = [
+        0x350bda, 0x35385c, 0x3538e2, 0x353f68, 0x353f89, 0x35429e, 0x3542c0, 0x354310, 0x354330, 0x35440c, 0x35a803, 0x35a925, 0x35aa18,
+        0x35ab01, 0x35adc6, 0x35aeac, 0x35f7be,
+    ];
+    for (i, rel) in sites.iter().enumerate() {
+        let at = *rel as usize + 64;
+        blob[at..at + 6].copy_from_slice(&[0xff, if i == 9 { 0x91 } else { 0x90 }, 0xe8, 0x0c, 0x00, 0x00]);
+    }
+    let before = blob.clone();
+    assert_eq!(patch_xhci_read64_split(&mut blob), 17);
+    let cave = 0x34fa0c + 29;
+    // two reads through vtable slot 0xce0, low half first, then the halves are joined
+    assert_eq!(&blob[cave..cave + 4], &[0x55, 0x48, 0x89, 0xe5]);
+    assert_eq!(blob[cave + 77], 0xc3);
+    assert_eq!(blob[cave..cave + 78].windows(6).filter(|w| *w == [0xff, 0x90, 0xe0, 0x0c, 0x00, 0x00]).count(), 2);
+    assert_eq!(&blob[0x3506dc..0x3506dc + 29 + 0xf2], &before[0x3506dc..0x3506dc + 29 + 0xf2]);
+    for rel in sites {
+        let o = rel as usize + 64;
+        assert_eq!(blob[o], 0xe8);
+        let r = i32::from_le_bytes(blob[o + 1..o + 5].try_into().unwrap()) as i64;
+        assert_eq!((o as i64 + 5 + r) as usize, cave);
+        assert_eq!(blob[o + 5], 0x90);
+    }
+    // the signature of both blocks is still there, so the write split can still find them
+    assert_eq!(patch_xhci_write64_split(&mut blob), 14);
+}
+
+#[test]
+fn xhci_read64_split_leaves_other_builds_alone() {
+    let (mut blob, _) = xhci_write64_blob();
+    let before = blob.clone();
+    assert_eq!(patch_xhci_read64_split(&mut blob), 0); // none of the read call sites is there
+    assert_eq!(blob, before);
+}
+
+#[test]
+fn xhci_layout_checks_both_images_before_mutating() {
+    use anathema_xboot::patches::patch_xhci_registers;
+    let (mut b, _) = xhci_write64_blob();
+    let original = b.clone();
+    assert_eq!(patch_xhci_registers(&mut b), (0,0));
+    assert_eq!(b,original);
+    let mut b=original.clone();
+    b[64+0x340000+1384+8]^=1;
+    assert_eq!(patch_xhci_write64_split(&mut b),0);
+    let mut b=original.clone();
+    b.copy_within(64+0x340000..64+0x388000,64);
+    assert_eq!(patch_xhci_write64_split(&mut b),0);
+    let mut b=original;
+    b.copy_within(64+0x388000..,64);
+    b[64+0x388000..].fill(0);
+    b.copy_within(64+0x340000..64+0x388000,64+0x80000);
+    b[64+0x340000..64+0x388000].fill(0);
+    assert_eq!(patch_xhci_write64_split(&mut b),14);
+    for at in [64+0x4ecd,64+0x80000+0x10967] {
+        let rel=i32::from_le_bytes(b[at+1..at+5].try_into().unwrap());
+        assert_eq!(at as i64+5+rel as i64,64+0x80000+0x1069c+29+0xf2-79);
     }
 }

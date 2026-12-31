@@ -14,6 +14,166 @@ pub fn acpi_sum(b: &[u8]) -> u8 {
     0u8.wrapping_sub(b.iter().fold(0u8, |a, &x| a.wrapping_add(x)))
 }
 
+/// Read one AML NameString. Return its end and final segment, including for
+/// root-qualified, parent-relative and multi-segment names.
+fn aml_name(d: &[u8], mut i: usize) -> Option<(usize, &[u8])> {
+    if *d.get(i)? == 0x5c {
+        i += 1;
+    } else {
+        while *d.get(i)? == 0x5e {
+            i += 1;
+        }
+    }
+    let n = match *d.get(i)? {
+        0 => return Some((i + 1, &[])),
+        0x2e => {
+            i += 1;
+            2
+        }
+        0x2f => {
+            i += 2;
+            usize::from(*d.get(i - 1)?)
+        }
+        _ => 1,
+    };
+    if n == 0 {
+        return None;
+    }
+    let end = i + 4 * n;
+    for seg in d.get(i..end)?.chunks_exact(4) {
+        if seg[0].is_ascii_digit() || !seg.iter().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || *b == b'_') {
+            return None;
+        }
+    }
+    Some((end, &d[end - 4..end]))
+}
+
+/// PkgLength includes the length encoding itself and excludes the opcode.
+fn aml_package(d: &[u8], i: usize) -> Option<(usize, usize)> {
+    let lead = *d.get(i)?;
+    let n = usize::from(lead >> 6);
+    if n != 0 && lead & 0x30 != 0 {
+        return None;
+    }
+    let mut size = usize::from(lead & if n == 0 { 63 } else { 15 });
+    for j in 0..n {
+        size |= usize::from(*d.get(i + 1 + j)?) << (4 + 8 * j);
+    }
+    let start = i + 1 + n;
+    let end = i + size;
+    (start <= end && end <= d.len()).then_some((start, end))
+}
+
+// Only step over operands with known extents. In particular do not search
+// buffer initializers, strings, packages or executable method bodies for AML.
+fn aml_operand(d: &[u8], i: usize, depth: u8) -> Option<usize> {
+    let end = match *d.get(i)? {
+        0 | 1 | 0xff => i + 1,
+        0x0a => i + 2,
+        0x0b => i + 3,
+        0x0c => i + 5,
+        0x0e => i + 9,
+        0x0d => i + 2 + d[i + 1..].iter().position(|&b| b == 0)?,
+        0x11..=0x13 => aml_package(d, i + 1)?.1,
+        0x72 if depth < 8 => {
+            // Add (region base, offset, NullName)
+            let j = aml_operand(d, i + 1, depth + 1)?;
+            let k = aml_operand(d, j, depth + 1)?;
+            if *d.get(k)? != 0 {
+                return None;
+            }
+            k + 1
+        }
+        _ => aml_name(d, i)?.0,
+    };
+    (end <= d.len()).then_some(end)
+}
+
+// This is a subset of AML. Stop at an unsupported declaration in this scope.
+// A containing package still has a known end, so its siblings remain safe.
+fn lid_declarations(d: &[u8], mut i: usize, depth: u8, bodies: &mut Vec<core::ops::Range<usize>>) -> Option<()> {
+    if depth > 24 {
+        return None;
+    }
+    while i < d.len() {
+        let mut op = u16::from(d[i]);
+        i += 1;
+        if op == 0x5b {
+            op = 0x5b00 | u16::from(*d.get(i)?);
+            i += 1;
+        }
+        i = match op {
+            0x10 | 0x5b82..=0x5b85 => {
+                // Scope, Device, Processor, PowerResource, ThermalZone
+                let (start, end) = aml_package(d, i)?;
+                let inner = &d[..end];
+                let first = aml_name(inner, start)?.0
+                    + match op {
+                        0x5b83 => 6,
+                        0x5b84 => 3,
+                        _ => 0,
+                    };
+                let _ = lid_declarations(inner, first, depth + 1, bodies);
+                end
+            }
+            0x14 => {
+                let (start, end) = aml_package(d, i)?;
+                let (flags, name) = aml_name(&d[..end], start)?;
+                let body = flags + 1;
+                if name == b"_LID" && body + 2 <= end && d[flags] & 7 == 0 {
+                    bodies.push(body..end);
+                }
+                end
+            }
+            0x5b81 | 0x5b86 | 0x5b87 | 0xa0..=0xa2 => aml_package(d, i)?.1,
+            0x06 => aml_name(d, aml_name(d, i)?.0)?.0,
+            0x08 => aml_operand(d, aml_name(d, i)?.0, 0)?,
+            0x15 => aml_name(d, i)?.0 + 2,
+            0x5b01 => aml_name(d, i)?.0 + 1,
+            0x5b02 => aml_name(d, i)?.0,
+            0x5b80 => aml_operand(d, aml_operand(d, aml_name(d, i)?.0 + 1, 0)?, 0)?,
+            _ => return None,
+        };
+    }
+    Some(())
+}
+
+fn lid_bodies(table: &[u8]) -> Vec<core::ops::Range<usize>> {
+    let mut bodies = Vec::new();
+    if table.len() >= 36
+        && table.starts_with(b"DSDT")
+        && u32::from_le_bytes(table[4..8].try_into().unwrap()) as usize == table.len()
+        && acpi_sum(table) == 0
+    {
+        let _ = lid_declarations(table, 36, 0, &mut bodies);
+    }
+    bodies
+}
+
+/// With xlidopen, avoid the EC access that makes the P1 report a closed lid
+/// before login. Keep package lengths stable. Padding with Noop avoids leaving
+/// a partial AML instruction after Return (One).
+pub fn patch_lid_open(table: &mut [u8]) -> usize {
+    let mut count = 0;
+    for body in lid_bodies(table) {
+        let bytes = &mut table[body];
+        if !bytes.starts_with(&[0xa4, 1]) {
+            bytes[..2].copy_from_slice(&[0xa4, 1]);
+            bytes[2..].fill(0xa3);
+            count += 1;
+        }
+    }
+    if count > 0 {
+        table[9] = 0;
+        table[9] = acpi_sum(table);
+    }
+    count
+}
+
+pub fn first_lid_body2(table: &[u8]) -> [u8; 2] {
+    lid_bodies(table).first().map_or([0, 0], |r| [table[r.start], table[r.start + 1]])
+}
+
 /// The tables an XSDT lists. Some firmware leaves entries at 0; Linux and ACPICA skip those too.
 pub fn xsdt_entries(xsdt: &[u8]) -> impl Iterator<Item = u64> + '_ {
     xsdt.get(36..).unwrap_or(&[]).chunks_exact(8).map(|e| u64::from_le_bytes(e.try_into().unwrap())).filter(|&a| a != 0)
@@ -75,6 +235,43 @@ pub fn madt_enabled_cpus(madt: &[u8]) -> Option<u32> {
     madt_without_smt(madt, 0).map(|(_, kept, _)| kept.len() as u32)
 }
 
+/// A copy of the MADT in which every x2APIC entry (type 9) that fits a local APIC entry (type 0: ID below 255, UID in
+/// one byte) is one, checksum redone, and how many of those are enabled. The kernel counts only type 0
+/// (`acpi_count_enabled_logical_processors`); firmware that starts in x2APIC mode may list no processor that way, and
+/// then the kernel panics with "max_cpus_from_firmware not yet initialized". None if nothing is to be changed or the
+/// table is malformed.
+pub fn madt_with_local_apics(madt: &[u8]) -> Option<(Vec<u8>, usize)> {
+    let rd = |o: usize| u32::from_le_bytes(madt[o..o + 4].try_into().unwrap());
+    if madt.len() < 44 || &madt[..4] != b"APIC" || rd(4) as usize != madt.len() {
+        return None;
+    }
+    let mut t = madt[..44].to_vec();
+    let mut enabled = 0;
+    let mut i = 44;
+    while i < madt.len() {
+        let len = *madt.get(i + 1)? as usize;
+        if len < 2 || i + len > madt.len() {
+            return None;
+        }
+        if (madt[i], len) == (9, 16) && rd(i + 4) < 255 && rd(i + 12) < 256 {
+            t.extend_from_slice(&[0, 8, madt[i + 12], madt[i + 4]]);
+            t.extend_from_slice(&madt[i + 8..i + 12]);
+            enabled += (rd(i + 8) & 1) as usize;
+        } else {
+            t.extend_from_slice(&madt[i..i + len]);
+        }
+        i += len;
+    }
+    if enabled == 0 {
+        return None;
+    }
+    let len = t.len() as u32;
+    t[4..8].copy_from_slice(&len.to_le_bytes());
+    t[9] = 0;
+    t[9] = acpi_sum(&t);
+    Some((t, enabled))
+}
+
 /// Points the XSDT entry that holds `old` at `new` and redoes the checksum; false if no entry holds `old`.
 pub fn xsdt_repoint(xsdt: &mut [u8], old: u64, new: u64) -> bool {
     let Some(e) = xsdt.get_mut(36..).and_then(|b| b.chunks_exact_mut(8).find(|e| u64::from_le_bytes((&**e).try_into().unwrap()) == old)) else {
@@ -111,8 +308,8 @@ pub fn scan_aml_for_cpus(aml: &[u8]) -> AmlCpuScan {
     }
 }
 
-/// True if one of these AML tables (DSDT, SSDTs) names `_S3_`. A conditional `Name (_S3, …)` counts too, so only
-/// firmware with no S3 package anywhere (Modern Standby laptops: S0ix only) comes out false.
+/// A byte scan to decide whether to reserve space for S3. Inactive
+/// definitions and data buffers count too. Only the live ACPI namespace can confirm S3.
 pub fn aml_names_s3(tables: &[&[u8]]) -> bool {
     tables.iter().any(|t| t.get(36..).is_some_and(|b| b.windows(4).any(|w| w == b"_S3_")))
 }
@@ -328,6 +525,69 @@ pub fn xsdt_with_tables(xsdt: &[u8], tables: &[&[u8]], base: u64) -> Option<Vec<
     nx.resize(first, 0);
     nx.extend_from_slice(&body);
     Some(nx)
+}
+
+#[cfg(test)]
+mod lid_tests {
+    use super::*;
+
+    // a 36-byte DSDT header followed by `body` AML
+    fn dsdt(body: &[u8]) -> Vec<u8> {
+        let mut t = vec![0u8; 36];
+        t[..4].copy_from_slice(b"DSDT");
+        t.extend_from_slice(body);
+        let len = t.len() as u32;
+        t[4..8].copy_from_slice(&len.to_le_bytes());
+        t[9] = acpi_sum(&t);
+        t
+    }
+
+    #[test]
+    fn nested_and_qualified_lid_methods() {
+        let mut t = dsdt(b"\x5b\x82\x10LID_\x14\x0a_LID\x00\xa4\x00\xa3\xa3\x14\x09\\_LID\x00\xa4\x00");
+        assert_eq!(first_lid_body2(&t), [0xa4, 0]);
+        assert_eq!(patch_lid_open(&mut t), 2);
+        assert_eq!(first_lid_body2(&t), [0xa4, 1]);
+        assert_eq!(acpi_sum(&t), 0);
+        assert_eq!(patch_lid_open(&mut t), 0);
+        let mut multi = dsdt(b"\x14\x0e\\.LID__LID\x00\xa4\x00");
+        assert_eq!(patch_lid_open(&mut multi), 1);
+    }
+
+    #[test]
+    fn opaque_data_and_invalid_packages_are_never_patched() {
+        for bytes in [
+            &b"\x08DATA\x11\x0c\x0a\x09\x14\x08_LID\x00\xa4\x00"[..],
+            b"\x14\x0fFUNC\x00\x14\x08_LID\x00\xa4\x00",
+            b"\x14\x07_LID\x00\xa4\x00",
+            b"\x14\x09_LID\x00\xa4\x00",
+            b"\x14\x08_LID\x01\xa4\x00",
+            b"\x14\xc0\x00",
+            b"\x14\x08_LID\x00\xa4",
+        ] {
+            let mut t = dsdt(bytes);
+            let before = t.clone();
+            assert_eq!(first_lid_body2(&t), [0, 0]);
+            assert_eq!(patch_lid_open(&mut t), 0);
+            assert_eq!(t, before);
+        }
+        let mut invalid = dsdt(b"\x14\x08_LID\x00\xa4\x00");
+        invalid[9] ^= 1;
+        assert_eq!(patch_lid_open(&mut invalid), 0);
+        invalid[4] += 1;
+        invalid[9] = 0;
+        invalid[9] = acpi_sum(&invalid);
+        assert_eq!(patch_lid_open(&mut invalid), 0);
+    }
+
+    #[test]
+    fn leaves_lid_references_alone_and_rejects_non_tables() {
+        // a bare reference to \_SB.LID._LID (no MethodOp) must not be patched
+        let body = [0x5C, 0x2F, 0x03, b'_', b'S', b'B', b'_', b'L', b'I', b'D', b'_', b'_', b'L', b'I', b'D'];
+        let mut t = dsdt(&body);
+        assert_eq!(patch_lid_open(&mut t), 0);
+        assert_eq!(patch_lid_open(&mut vec![0u8; 10]), 0);
+    }
 }
 
 #[cfg(test)]

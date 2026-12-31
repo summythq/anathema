@@ -210,6 +210,24 @@ fn header_layout() {
     assert!(text.contains("relocs: {'ext64': 0, 'branch': 0, 'rebase': 0}\ncorecrypto start 0x0 kmod 0x0\n"), "{text}");
 }
 
+/// The loader writes into the last 8 KB of the plist's room: a plist that reached into it was cut off, and the kernel, which then
+/// could not read it, started without a single kext.
+#[test]
+fn plist_leaves_the_loaders_8_kb() {
+    let dir = temp_dir("plistmax");
+    let ext = dir.join("ext");
+    let with = |pad: usize| {
+        let extra = format!("<key>Pad</key><string>{}</string>", "x".repeat(pad));
+        bundle(&ext, "A", "com.test.a", Some(&build_kext(&spec_a())), &[], &extra);
+        link(&cfg(&dir, vec![ext.clone()], &["com.test.a"]))
+    };
+    let empty = rd64(&with(0).unwrap().xkc, 32) as usize;
+    let longest = with(0x7e000 - empty).unwrap().xkc;
+    assert_eq!(rd64(&longest, 32), 0x7e000);
+    let err = with(0x7e000 - empty + 1).unwrap_err().to_string();
+    assert!(err.contains("room for 0x7e000"), "{err}");
+}
+
 #[test]
 fn prelink_keys_and_codeless_and_strip_edit_plist() {
     let dir = temp_dir("plist");
@@ -332,6 +350,120 @@ fn reserved_vtable_slot_takes_the_parent_class_entry() {
     let text = out.report.to_string();
     assert!(!text.contains("UNRESOLVED"), "{text}");
     assert!(text.contains("reserved vtable slots filled from the parent class: 1 (1 symbols)"), "{text}");
+}
+
+/// Base (three methods) in one kext; Mid overrides slot 1 and Leaf derives from Mid in another. Both name Base's methods
+/// for everything they don't define, as a compiler does when Mid's header hides the override.
+#[test]
+fn inherited_vtable_slot_takes_the_direct_parents_override() {
+    let dir = temp_dir("inherited");
+    let ext = dir.join("ext");
+    let mut a = spec_a();
+    a.exports = vec![
+        ("__ZTV4Base", 0x4100), ("__ZN4Base10gMetaClassE", 0x4180), ("__ZNK4Base7releaseEv", 0x1010), ("__ZN4Base4freeEv", 0x1020),
+        ("__ZTV3Mid", 0x4140), ("__ZN3Mid10superClassE", 0x4190), ("__ZN3Mid10gMetaClassE", 0x4198), ("__ZNK3Mid7releaseEv", 0x1030),
+    ];
+    for (at, v) in [(0x110, 0x1010u64), (0x118, 0x1020), (0x150, 0x1030), (0x158, 0x1020), (0x190, 0x4180)] {
+        a.data[at..at + 8].copy_from_slice(&v.to_le_bytes());
+    }
+    a.local_relocs = vec![0x4110, 0x4118, 0x4150, 0x4158, 0x4190];
+    bundle(&ext, "A", "com.test.a", Some(&build_kext(&a)), &[], "");
+
+    let mut b = spec_b(vec!["__ZNK4Base7releaseEv", "__ZN4Base4freeEv", "__ZN3Mid10gMetaClassE"]);
+    // Kid : Mid defines slot 1 itself; Baby : Kid is named so that it sorts before its parent
+    b.locals = vec![
+        ("__ZTV3Kid", 0x4040), ("__ZN3Kid10superClassE", 0x40c0), ("__ZN3Kid10gMetaClassE", 0x40c8), ("__ZN3Kid4freeEv", 0x1040),
+        ("__ZTV4Baby", 0x4080), ("__ZN4Baby10superClassE", 0x40d0), ("__ZN4Baby10gMetaClassE", 0x40d8),
+    ];
+    b.data[0x58..0x60].copy_from_slice(&0x1040u64.to_le_bytes());
+    b.data[0xd0..0xd8].copy_from_slice(&0x40c8u64.to_le_bytes());
+    b.local_relocs = vec![0x4058, 0x40d0];
+    let (rel, free, meta) = (b.import_index("__ZNK4Base7releaseEv"), b.import_index("__ZN4Base4freeEv"), b.import_index("__ZN3Mid10gMetaClassE"));
+    b.ext_relocs = vec![
+        (0x4050, rel, 0, 3, false),
+        (0x40c0, meta, 0, 3, false),
+        (0x4090, rel, 0, 3, false),
+        (0x4098, free, 0, 3, false),
+        (0x4120, rel, 0, 3, false), // a pointer outside any vtable stays as bound
+    ];
+    bundle(&ext, "B", "com.test.b", Some(&build_kext(&b)), &["com.test.a"], "");
+    let out = link(&cfg(&dir, vec![ext], &["com.test.b"])).unwrap();
+    let (la, lb) = (map_load(&out.map, "com.test.a"), map_load(&out.map, "com.test.b"));
+    let slot = |a: u64| rd64(&out.xkc, at(lb, a));
+    assert_eq!(slot(0x4050), la + 0x1030, "Kid's release is Mid's, not Base's");
+    assert_eq!(slot(0x4058), lb + 0x1040, "Kid's own method stays");
+    assert_eq!(slot(0x4090), la + 0x1030, "Baby's release is Mid's, through Kid");
+    assert_eq!(slot(0x4098), lb + 0x1040, "Baby's free is Kid's, in the same kext");
+    assert_eq!(slot(0x4120), la + 0x1010);
+    assert_eq!(rd64(&out.xkc, at(la, 0x4150)), la + 0x1030);
+    let text = out.report.to_string();
+    assert!(text.contains("vtable slots given the parent class's method: 3 in com.test.b"), "{text}");
+}
+
+/// The parent class is in the kernel; a slot the parent leaves pure keeps what the kext bound.
+#[test]
+fn inherited_vtable_slot_takes_a_kernel_parents_override() {
+    let dir = temp_dir("inherited-kernel");
+    let ext = dir.join("ext");
+    let mut b = spec_b(vec!["_old", "__ZN5KBase10gMetaClassE", "__ZN3Kid4lostEv"]);
+    b.locals = vec![("__ZTV3Kid", 0x4040), ("__ZN3Kid10superClassE", 0x40c0)];
+    let (old, meta, lost) = (b.import_index("_old"), b.import_index("__ZN5KBase10gMetaClassE"), b.import_index("__ZN3Kid4lostEv"));
+    b.ext_relocs = vec![(0x4050, old, 0, 3, false), (0x4058, old, 0, 3, false), (0x4060, lost, 0, 3, false), (0x4068, old, 0, 3, false), (0x40c0, meta, 0, 3, false)];
+    bundle(&ext, "B", "com.test.b", Some(&build_kext(&b)), &[], "");
+    let cfg = cfg(&dir, vec![ext], &["com.test.b"]);
+    let mut k = KextSpec {
+        exports: vec![("_old", 0x1100), ("_new", 0x1200), ("___cxa_pure_virtual", 0x1300), ("__ZTV5KBase", 0x4000), ("__ZN5KBase10gMetaClassE", 0x4100)],
+        data: vec![0; 0x200],
+        ..Default::default()
+    };
+    for (at, v) in [(0x10, 0x1200u64), (0x18, 0x1300), (0x20, 0x1200)] {
+        k.data[at..at + 8].copy_from_slice(&v.to_le_bytes());
+    }
+    fs::write(&cfg.kernel, build_kext(&k)).unwrap();
+    let out = link(&cfg).unwrap();
+    let slot = |a: u64| rd64(&out.xkc, at(BASE, a));
+    assert_eq!(slot(0x4050), 0x1200, "the kernel class's own override");
+    assert_eq!(slot(0x4058), 0x1100, "the parent has none");
+    assert_ne!(slot(0x4060), 0x1200, "a method the kext declares and lacks is not papered over");
+    assert!(out.missing.contains_key("__ZN3Kid4lostEv"));
+    assert_eq!(slot(0x4068), 0x1100, "past the end of the parent's table");
+}
+
+#[test]
+fn inheritance_stops_at_either_vtable_boundary() {
+    // Move either next symbol by one word to test each limit independently.
+    for (child_end, parent_end, expected) in [
+        (0x4068, 0x4028, 0x1100),
+        (0x4070, 0x4028, 0x1100),
+        (0x4068, 0x4030, 0x1100),
+        (0x4070, 0x4030, 0x1200),
+    ] {
+        let dir = temp_dir("disjoint-adjacent");
+        let ext = dir.join("ext");
+        let mut b = spec_b(vec!["_old", "__ZN5KBase10gMetaClassE"]);
+        b.kmod_info_at = Some(0x4100);
+        b.locals = vec![("__ZTV3Kid", 0x4040), ("__ZN3Kid10superClassE", 0x40c0), ("_child_global", child_end)];
+        let (old, meta) = (b.import_index("_old"), b.import_index("__ZN5KBase10gMetaClassE"));
+        b.ext_relocs = vec![(0x4050, old, 0, 3, false), (0x4058, old, 0, 3, false), (0x4060, old, 0, 3, false), (0x4068, old, 0, 3, false), (0x40c0, meta, 0, 3, false)];
+        bundle(&ext, "B", "com.test.b", Some(&build_kext(&b)), &[], "");
+        let cfg = cfg(&dir, vec![ext], &["com.test.b"]);
+        let mut k = KextSpec {
+            exports: vec![("_old", 0x1100), ("_new", 0x1200), ("___cxa_pure_virtual", 0x1300), ("__ZTV5KBase", 0x4000), ("_parent_global", parent_end), ("__ZN5KBase10gMetaClassE", 0x4100)],
+            data: vec![0; 0x200],
+            ..Default::default()
+        };
+        for (at, v) in [(0x10, 0x1200u64), (0x18, 0x1300), (0x20, 0x1200), (0x28, 0x1200)] {
+            k.data[at..at + 8].copy_from_slice(&v.to_le_bytes());
+        }
+        fs::write(&cfg.kernel, build_kext(&k)).unwrap();
+        let out = link(&cfg).unwrap();
+        let slot = |a: u64| rd64(&out.xkc, at(BASE, a));
+        assert_eq!(slot(0x4050), 0x1200, "the kernel class's own override");
+        assert_eq!(slot(0x4058), 0x1100, "the parent has none");
+        assert!(out.missing.is_empty());
+        assert_eq!(slot(0x4060), 0x1200);
+        assert_eq!(slot(0x4068), expected, "ends {child_end:#x} and {parent_end:#x}");
+    }
 }
 
 #[test]

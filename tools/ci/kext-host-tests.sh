@@ -29,12 +29,20 @@ one AnathemaFB guest_account_test.cpp
 one AnathemaAccel test.cpp
 one AnathemaAMDGPIO test.cpp
 one AnathemaCPPC test.cpp
+one AnathemaHWP test.cpp
+one AnathemaFBMem test.cpp
 one AnathemaDriveGuard test.cpp
 one AnathemaI2CHID test.cpp -Wno-missing-field-initializers
 one AnathemaPlatform test.cpp
+one AnathemaPlatform test_lpit.cpp
+one AnathemaPlatform test_standby.cpp
 one AnathemaUSBConsole test.cpp
+one AnathemaURE test.cpp
 one AnathemaACPIPlatform tests/ranges_test.cpp
 one AnathemaACPIPlatform tests/irq_test.cpp
+one AnathemaACPIPlatform tests/wake_route_test.cpp -isystem acpica/include
+one AnathemaACPIPlatform tests/usb_power_test.cpp
+one AnathemaACPIPlatform tests/lynx_gpu_test.cpp
 
 echo "== AnathemaACPIPlatform/ssealign/tests/run.sh"
 bash "$K/AnathemaACPIPlatform/ssealign/tests/run.sh" 5000 30

@@ -28,8 +28,8 @@ CODE = bytearray.fromhex(
 for field, target in ((0x44, 0x3F56C0), (0x67, 0x3F5870), (0x7D, 0xE9F040), (0x82, 0xAC4A21)):
     struct.pack_into("<i", CODE, field, target - (CAVE + field + 4))
 # keep clear of the loader's own patches in this page (anathema-xboot patches.rs): stubs at 0xc4d700 (37 bytes),
-# 0xc4d800 (197 bytes), xcp at 0xc4da00, the amd cave at 0xc4dc00, xcp2 at 0xc4dc40
-assert 0xC4D8C5 <= CAVE and CAVE + len(CODE) <= 0xC4DA00
+# 0xc4d800 (232 bytes), xcp at 0xc4da00, the amd cave at 0xc4dc00, xcp2 at 0xc4dc40
+assert 0xC4D8E8 <= CAVE and CAVE + len(CODE) <= 0xC4DA00
 # relocate_marker_cave rewrites some 4/8-byte magics; make sure none occur here
 for i in range(len(CODE) - 3):
     v = struct.unpack_from("<I", CODE, i)[0]

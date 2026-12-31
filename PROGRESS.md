@@ -6,7 +6,7 @@ Anyone, human or agent, may commit changes to this file directly to `main`, with
 
 ## Where it stands
 
-Updated 2026-12-23.
+Updated 2026-12-31.
 
 Target: macOS 27.3, the final release (26C62). One row per PC. ✅ works · 🟡 partly or slow · ❌ not working yet · untested
 
@@ -17,6 +17,7 @@ Target: macOS 27.3, the final release (26C62). One row per PC. ✅ works · 🟡
 | HP ProDesk 400 G5 (Coffee Lake) | ✅ | untested | untested | ✅ | ✅ | untested | 🟡 | ✅ |
 | Ryzen 5 5500 + GTX 1650 (A520MHP) | ✅ | ✅ | ✅ | ✅ | untested | untested | 🟡 whole desktop in test starts | ✅ 12 threads |
 | HP 14" laptop (Core 3 100U, Raptor Lake) | 🟡 local build | ✅ | 🟡 software drawing, slow | untested | ➖ no port | untested | 🟡 test apps only | 🟡 `cpus=2` |
+| [ThinkPad P1 Gen 7](tools/m27/p1/README.md) (Core Ultra 7 165H) | ✅ local build | 🟡 automatic login | ✅ Finder | ✅ KVM Shift and mouse | ✅ USB RTL8153 | untested | 🟡 boot framebuffer | ✅ 16 active, SMT off |
 
 These rows are machines with our own measurements. Reports from testers are [further down](#reported-by-testers).
 
@@ -75,6 +76,14 @@ These were in the status table before. They have been tried in QEMU and on the m
 ## Log
 
 Newest first. One line per milestone, finding or fix, with the date. Link commits or pull requests where you can.
+
+### 2026-12-31
+
+- ThinkPad P1 Gen 7 booted the platform pair (`51cf9625` with drivers `94affe67`, EFI `b43e3d91`, collection `f9fb4adc`, xcp3 `dd70fed4`) on the existing 26C62 installation and trust cache. Finder and Dock appeared at 3840 × 2400 with IONDRVFramebuffer and no XeGfx kext. An existing helper loaded a private Vulkan library. A fresh installation remains untested.
+- 16 HWP readbacks, two xHCI controllers, KVM Shift, pointer movement and clicks, 200/200 pings and matching SHA-256 for 300 MiB each way over RTL8153 on 00:14.0. Firmware reports low-power S0 idle and no S3. No system sleep attempted.
+- [ThinkPad P1 Gen 7 platform tests](tools/m27/p1/README.md) with [drivers #25](https://github.com/summythq/anathema-drivers/pull/25). The scoped loader (`51cf9625`, Rust 1.99.1 on macOS) reproduced EFI SHA-256 prefix `b43e3d91` and reached `bsd_autoconf` in a Q35/Haswell boot fixture. A Fedora build of the same loader sources produced `cd8e4230`. The difference is unresolved.
+- Earlier development builds on a 165H (26C62, KDK 26C60, `xnosmt`, `anxhwp=2`, `lynx_nodgpu=1`) reached Finder with 16 HWP readbacks, USB HID and verified RTL8153 traffic. The system image, trust cache and private graphics came from the test installation. Those runs predate the reduced driver set. No accelerated graphics or system sleep claim for this change.
+- The test installation used security exceptions including `ipc_control_port_options=0`, skipped MDS/TAA setup and a graphics shader-cache UID exception. Earlier changes to keystore and ACM checks were reported but their current status is unconfirmed. The platform changes add no security exceptions.
 
 ### 2026-12-30
 

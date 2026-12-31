@@ -340,6 +340,16 @@ if [ "${M27_NET_URE:-0}" = 1 ]; then
   NET_ROOTS="$NET_ROOTS com.apple.driver.usb.realtek8153patcher com.apple.driver.usb.cdc.ncm"
 fi
 
+# M27_NET_URE_DRIVER=1 selects the vendor interface on the P1 adapter. The
+# separate M27_NET_URE option above still enables Apple's CDC drivers.
+if [ "${M27_NET_URE_DRIVER:-0}" = 1 ]; then
+  [ "${M27_NET:-0}" = 1 ] || die "M27_NET_URE_DRIVER needs M27_NET=1"
+  [ -n "$KEXT_BUILD" ] || die "M27_NET_URE_DRIVER requires a source build"
+  log "AnathemaURE ($KEXT_BUILD build)"; kext_build AnathemaURE
+  cp "$M27T/kext/AnathemaURE/LICENSE" "$S/LICENSE.AnathemaURE"
+  NET_ROOTS="$NET_ROOTS net.summyt.anathema.ure"
+fi
+
 # M27_HDA=1 (experimental, off by default; as in 70-stick.sh): onboard audio through Anathema's own HDA driver
 # (kext/AnathemaHDA). 27 ships no AppleHDA; IOAudioFamily comes from the 27.3 KDK, with the entitlement shim from
 # gen_kext_overrides.py: its user client wants com.apple.private.audio.driver-host, which the AMFI stand-in cannot see.
@@ -428,10 +438,35 @@ if [ -n "$KEXT_BUILD" ] && [ "${M27_INPUT:-1}" = 1 ]; then
   for k in AnathemaPS2 AnathemaI2CHID AnathemaAMDGPIO; do log "$k ($KEXT_BUILD build)"; kext_build $k; done
   LAPTOP_ROOTS="net.summyt.anathema.ps2 net.summyt.anathema.i2chid net.summyt.anathema.amdgpio"
 fi
+# For lid bring-up leave the battery, panel and ACPI event policy unchanged.
+if [ "${M27_LID:-0}" != 0 ]; then
+  [ "${M27_LAPTOP:-0}" = 0 ] || die "M27_LID requires M27_LAPTOP=0"
+  [ -n "$KEXT_BUILD" ] || die "M27_LID needs a source build"
+  case "$M27_LID" in observe|policy) ;; *) die "M27_LID must be 0, observe or policy" ;; esac
+  kext_build AnathemaPlatform
+  lid_options=("$M27_LID")
+  if [ "${M27_LPS0_METRICS:-0}" = 1 ]; then lid_options+=(--metrics); fi
+  if [ "${M27_LID_BATTERY:-0}" = 1 ]; then lid_options+=(--battery); fi
+  python3 -I "$P/lid-config.py" "$S/ext_ana/AnathemaPlatform.kext/Contents/Info.plist" "${lid_options[@]}"
+  LAPTOP_ROOTS="$LAPTOP_ROOTS net.summyt.anathema.platform"
+fi
 if [ "${M27_LAPTOP:-0}" = 1 ]; then
   [ -n "$KEXT_BUILD" ] || die "M27_LAPTOP=1 builds its drivers from source: on Linux that needs M27_KEXT_LINUX=1 (and tools/m27/kext/fetch_kernel_headers.py)"
   for k in AnathemaPlatform AnathemaCPPC; do log "$k ($KEXT_BUILD build)"; kext_build $k; done
   LAPTOP_ROOTS="$LAPTOP_ROOTS net.summyt.anathema.platform net.summyt.anathema.cppc"; LAPTOP_ARGS=" anacpi_events=1"
+fi
+# The P1 Gen 7 GOP console is outside the Intel display controller's BARs.
+if [ "${M27_FBMEM:-0}" = 1 ]; then
+  [ -n "$KEXT_BUILD" ] || die "M27_FBMEM needs a source build (M27_KEXT_LINUX=1 on Linux)"
+  log "AnathemaFBMem ($KEXT_BUILD build)"; kext_build AnathemaFBMem
+  LAPTOP_ROOTS="$LAPTOP_ROOTS net.summyt.anathema.fbmem"
+fi
+# M27_HWP=1 (experimental, off by default; run on one Core Ultra 7 165H): Intel's hardware P-states for processors the
+# loader shows to the kernel as a Haswell (kext/AnathemaHWP). The kext does nothing without boot-arg anxhwp=2, added here.
+if [ "${M27_HWP:-0}" = 1 ]; then
+  [ -n "$KEXT_BUILD" ] || die "M27_HWP=1 builds AnathemaHWP from source: on Linux that needs M27_KEXT_LINUX=1 (and tools/m27/kext/fetch_kernel_headers.py)"
+  log "AnathemaHWP ($KEXT_BUILD build)"; kext_build AnathemaHWP
+  LAPTOP_ROOTS="$LAPTOP_ROOTS net.summyt.anathema.hwp"; LAPTOP_ARGS="$LAPTOP_ARGS anxhwp=2"
 fi
 
 # ---- 4. kext collection (+ the IONDRV timing patch)
@@ -439,12 +474,20 @@ fi
 # keychain cannot encrypt a data protection item (0xe00002bc), and routined ends and starts again every 10 s
 log "kcbuild (a few minutes)"
 O=$S/ext_ovr
+# On muxless laptops such as the P1 the 3D controller has no outputs. Matching it
+# as a framebuffer can stall WindowServer before login. Other PCs keep the KDK defaults.
+VGA_OVERRIDE=()
+if [ "${M27_NODGPUFB:-0}" = 1 ]; then
+  log "IONDRVSupport: limit PCI framebuffer matches to VGA controllers"
+  python3 -I "$P/gen_vga_override.py" "$O/IONDRVSupport.kext" "$KDK273/Extensions/IONDRVSupport.kext"
+  VGA_OVERRIDE=(--override "com.apple.iokit.IONDRVSupport=$O/IONDRVSupport.kext")
+fi
 python3 "$REPO/tools/kcbuild.py" --kernel "$KDK273/Kernels/kernel" \
   --ext "$S/ext_ana" --ext "$KDK273/Extensions" \
   --override com.apple.iokit.CoreAnalyticsFamily="$O/CoreAnalyticsFamily.kext" \
   --override com.apple.iokit.IOGraphicsFamily="$O/IOGraphicsFamily.kext" \
   --override com.apple.iokit.IOAcceleratorFamily2="$O/IOAcceleratorFamily2.kext" --override com.apple.AppleGPUWrangler="$O/AppleGPUWrangler.kext" \
-  --override com.apple.AppleGraphicsDeviceControl="$O/AppleGraphicsDeviceControl.kext" --override com.apple.driver.AppleAHCIPort="$O/AppleAHCIPort.kext"  $NET_OVR \
+  --override com.apple.AppleGraphicsDeviceControl="$O/AppleGraphicsDeviceControl.kext" --override com.apple.driver.AppleAHCIPort="$O/AppleAHCIPort.kext"  $NET_OVR ${VGA_OVERRIDE[@]+"${VGA_OVERRIDE[@]}"} \
   --strip com.apple.security.AppleImage4:AppleSecurityExtension --strip com.apple.kext.CoreTrust:AppleSecurityExtension \
   --drop-personality com.apple.iokit.IOUSBHostFamily:AppleUSBHostResourcesTypeC --drop-personality com.apple.iokit.IOUSBHostFamily:AppleUSBHostResourcesTypeCBPC \
   --drop-personality com.apple.driver.AppleBusPowerController:AppleBusPowerController \
