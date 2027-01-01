@@ -75,6 +75,24 @@ pub fn bus_for_lapic(tsc_hz: u64, lapic_hz: u64) -> (u64, u32) {
     (tsc_hz / ratio, ratio as u32)
 }
 
+/// TSC speed from cpuid leaf 0x15 (EAX, EBX, ECX): the crystal's own speed times the ratio. None where the processor
+/// leaves one of them out, as many do with the crystal's speed.
+pub fn tsc_hz_by_leaf15(eax: u32, ebx: u32, ecx: u32) -> Option<u64> {
+    (eax != 0 && ebx != 0 && ecx != 0).then(|| ecx as u64 * ebx as u64 / eax as u64)
+}
+
+/// Bus frequency for the kernel when the APIC timer gives none. XNU takes the TSC speed as this times the ratio, and
+/// the ratio is whole: with a bus of 100 MHz a Core Ultra 7 165H (3072 MHz) counted as 3100, and its clock ran 0.9 %
+/// slow. 100 MHz stays where it is right to 0.05 %, less than a measurement can be trusted to.
+pub fn bus_for_tsc(tsc_hz: u64, ratio: u32) -> u64 {
+    const BUS: u64 = 100_000_000;
+    if ratio == 0 {
+        return BUS;
+    }
+    let bus = tsc_hz / ratio as u64;
+    if bus.abs_diff(BUS) <= BUS / 2000 { BUS } else { bus }
+}
+
 /// Writes the stub EFI runtime services table (every service returns `EFI_NOT_FOUND`) into a 4 KiB page.
 pub fn write_runtime_stub(buf: &mut [u8], rt_va: u64) {
     assert!(buf.len() >= 0x1000);

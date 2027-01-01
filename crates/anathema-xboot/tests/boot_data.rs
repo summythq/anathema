@@ -1,9 +1,27 @@
 use anathema_xboot::boot_data::{
     align_up, build_fake_system_table, crc32, efi_memory_map_len, finalize_boot_args_mmap, init_boot_args, pages,
-    prepare_efi_memory_map, ring_text, set_boot_args_video, tsc_ratio_from_delta, tsc_100ms_by_pm_timer, bus_for_lapic, write_amfi_standin,
+    prepare_efi_memory_map, ring_text, set_boot_args_video, tsc_ratio_from_delta, tsc_100ms_by_pm_timer, bus_for_lapic, bus_for_tsc, tsc_hz_by_leaf15, write_amfi_standin,
     write_identity_tables_and_gdt, write_runtime_stub, kc_takes_over_amfi, amfi_pairing, sandbox_pairing, AMFI_TAKE_OVER_TEXT, SANDBOX_POLICY_TEXT, QUARANTINE_POLICY_TEXT,
 };
 use anathema_xboot::macho::{rd32, rd64, KBASE};
+
+#[test]
+fn the_kernel_gets_the_true_tsc_speed() {
+    // Core Ultra 7 165H: 38.4 MHz crystal, 160/2
+    let hz = tsc_hz_by_leaf15(2, 160, 38_400_000).unwrap();
+    assert_eq!(hz, 3_072_000_000);
+    let ratio = tsc_ratio_from_delta(hz / 10);
+    let bus = bus_for_tsc(hz, ratio);
+    assert_eq!((ratio, bus), (31, 99_096_774));
+    assert!((bus * ratio as u64).abs_diff(hz) < 100);
+    // no crystal speed, no ratio: nothing to go by
+    assert_eq!(tsc_hz_by_leaf15(2, 160, 0), None);
+    assert_eq!(tsc_hz_by_leaf15(0, 0, 0), None);
+    // a measurement that is a little off a whole ratio changes nothing
+    assert_eq!(bus_for_tsc(3_400_400_000, 34), 100_000_000);
+    assert_eq!(bus_for_tsc(2_494_140_000, 25), 99_765_600);
+    assert_eq!(bus_for_tsc(3_072_000_000, 0), 100_000_000);
+}
 
 #[test]
 fn aligns_pages_computes_crc32_and_clamps_tsc_ratio() {

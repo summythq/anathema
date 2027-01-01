@@ -26,7 +26,7 @@ mod uefi_app {
     };
     use anathema_xboot::boot_data::{
         align_up, build_fake_system_table, finalize_boot_args_mmap, gop_framebuffer_base, init_boot_args, pages,
-        efi_memory_map_len, prepare_efi_memory_map, ring_text, set_boot_args_video, tsc_ratio_from_delta, tsc_100ms_by_pm_timer, bus_for_lapic, write_amfi_standin,
+        efi_memory_map_len, prepare_efi_memory_map, ring_text, set_boot_args_video, tsc_ratio_from_delta, tsc_100ms_by_pm_timer, bus_for_lapic, bus_for_tsc, tsc_hz_by_leaf15, write_amfi_standin,
         amfi_pairing, sandbox_pairing, write_amfi_trace, AMFI_TRACE_SIZE, AMFI_TRACE_ENTS_OFF,
         with_vm_lock_timeout, without_serial_arg, write_identity_tables_and_gdt, write_runtime_stub, AMFI_GLOBAL_PA,
         DEFAULT_ARGS,
@@ -2459,7 +2459,9 @@ mod uefi_app {
         boot::stall(core::time::Duration::from_micros(100_000));
         let (pm1, t_tsc1) = (acpi_pm_timer(), unsafe { core::arch::x86_64::_rdtsc() });
         // some firmware stalls for too long (0.2 % on a Lenovo 83JN), and macOS's clock would be slow by as much
-        let tsc_100ms = tsc_100ms_by_pm_timer(t_tsc1 - t_tsc0, pm0, pm1).unwrap_or(t_tsc1 - t_tsc0);
+        let by_pm_timer = tsc_100ms_by_pm_timer(t_tsc1 - t_tsc0, pm0, pm1);
+        let tsc_100ms = by_pm_timer.unwrap_or(t_tsc1 - t_tsc0);
+        let mut tsc_hz = by_pm_timer.map(|t| t * 10);
         println!("tsc: {} ticks in 100 ms, {} in the firmware's", tsc_100ms, t_tsc1 - t_tsc0);
         if !is_amd {
             let max = core::arch::x86_64::__cpuid(0).eax;
@@ -2467,6 +2469,14 @@ mod uefi_app {
             if let Some(p) = tsc_leaf15_patch(leaf1_eax, max, l15.eax, l15.ebx, tsc_100ms * 10) {
                 println!("tsc: cpuid leaf 0x15 is empty (highest leaf {:#x}), the kernel gets the measured speed", max);
                 dyn_patches.push(p);
+            }
+            // the firmware timer decides whether to believe it: a hypervisor can pass on what its host's processor says
+            if let Some(hz) = (max >= 0x15).then(|| tsc_hz_by_leaf15(l15.eax, l15.ebx, l15.ecx)).flatten() {
+                let near = hz.abs_diff(tsc_100ms * 10) < hz / 100;
+                println!("tsc: {} Hz by cpuid leaf 0x15{}", hz, if near { "" } else { ", not what was measured: not used" });
+                if near {
+                    tsc_hz = Some(hz);
+                }
             }
         }
         let tsc_ratio: u32 = if want_tsc_patch || want_amd_patch || true {
@@ -2484,7 +2494,13 @@ mod uefi_app {
                 println!("apic timer: {} kHz, passed as FSBFrequency {} Hz with tsc ratio {}", hz / 1000, bus, r);
                 (bus, r)
             }
-            _ => (100_000_000, tsc_ratio),
+            _ => {
+                let bus = tsc_hz.map_or(100_000_000, |hz| bus_for_tsc(hz, tsc_ratio));
+                if bus != 100_000_000 {
+                    println!("tsc: FSBFrequency {} Hz, so that times ratio {} is the tsc speed", bus, tsc_ratio);
+                }
+                (bus, tsc_ratio)
+            }
         };
         // the kext collection's file: \anathema\xkc.bin, or XBOOT_KC_FILE at build time (a gpu test build loads its own)
         let kc_name = uefi::CString16::try_from(option_env!("XBOOT_KC_FILE").unwrap_or("\\anathema\\xkc.bin"))
