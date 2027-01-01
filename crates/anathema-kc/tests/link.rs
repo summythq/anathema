@@ -210,6 +210,24 @@ fn header_layout() {
     assert!(text.contains("relocs: {'ext64': 0, 'branch': 0, 'rebase': 0}\ncorecrypto start 0x0 kmod 0x0\n"), "{text}");
 }
 
+/// The loader writes into the last 8 KB of the plist's room: a plist that reached into it was cut off, and the kernel, which then
+/// could not read it, started without a single kext.
+#[test]
+fn plist_leaves_the_loaders_8_kb() {
+    let dir = temp_dir("plistmax");
+    let ext = dir.join("ext");
+    let with = |pad: usize| {
+        let extra = format!("<key>Pad</key><string>{}</string>", "x".repeat(pad));
+        bundle(&ext, "A", "com.test.a", Some(&build_kext(&spec_a())), &[], &extra);
+        link(&cfg(&dir, vec![ext.clone()], &["com.test.a"]))
+    };
+    let empty = rd64(&with(0).unwrap().xkc, 32) as usize;
+    let longest = with(0x7e000 - empty).unwrap().xkc;
+    assert_eq!(rd64(&longest, 32), 0x7e000);
+    let err = with(0x7e000 - empty + 1).unwrap_err().to_string();
+    assert!(err.contains("room for 0x7e000"), "{err}");
+}
+
 #[test]
 fn prelink_keys_and_codeless_and_strip_edit_plist() {
     let dir = temp_dir("plist");
