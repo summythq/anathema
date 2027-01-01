@@ -76,6 +76,10 @@ These were in the status table before. They have been tried in QEMU and on the m
 
 Newest first. One line per milestone, finding or fix, with the date. Link commits or pull requests where you can.
 
+### 2027-01-01
+
+- The installer now includes names and directory structure in build stamps for driver bundles and other asset folders. A host test reproduced a stale cache hit after a kext executable was renamed and verified that the EFI partition build step now reruns once.
+
 ### 2026-12-30
 
 - `tools/devtools/install.sh` adds Apple's Command Line Tools 26.6 to an installed Anathema, after Apple's licence is shown and accepted, and sets up Homebrew if wanted. Tried in VMs on installed 0.1.4 and 0.1.5: C, C++ and Swift compile, git, make and python3 run, uninstall takes the tools away again. Homebrew doesn't run on 0.1.5 and older (its sandbox check fails there); with the newer AnathemaSandbox from `agent/drivers-020` it installed and built packages in a VM. These are programs made for macOS 26: the user adds them by choice, none of them is in the images, the releases or this repository. Not tried on a real PC yet

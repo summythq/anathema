@@ -99,13 +99,15 @@ pub(crate) const INSTALLER_APP: &str = "M27Installer.app";
 pub(crate) const COMPANION_APP: &str = "Anathema.app";
 pub(crate) const COMPANION_PROGRAMS: [&str; 3] = ["Anathema", "anathema-update-helper", "anathema-driver"];
 
-/// Size, and sha256 for the small asset files, so that a replaced loader or kext rebuilds what uses it.
+/// Include names and directory boundaries because the installer looks up bundle files by path.
+/// Large files still use size and modification time to avoid reading the whole file on each build.
 fn fingerprint(p: &Path) -> String {
     let Ok(m) = p.metadata() else { return "missing".into() };
     if m.is_dir() {
         let mut names: Vec<PathBuf> = std::fs::read_dir(p).map(|r| r.flatten().map(|e| e.path()).collect()).unwrap_or_default();
         names.sort();
-        return names.iter().map(|n| fingerprint(n)).collect();
+        let all: String = names.iter().map(|n| format!("{:?}:{},", n.file_name().unwrap_or_default(), fingerprint(n))).collect();
+        return format!("{{{all}}}");
     }
     if m.len() < 64 << 20 {
         format!("{:x}", Sha256::digest(std::fs::read(p).unwrap_or_default()))
@@ -1003,6 +1005,11 @@ mod tests {
         assert!(!esp_runs());
         std::fs::write(&kext, b"two").unwrap();
         assert!(esp_runs());
+        assert!(!esp_runs());
+        // A bundle executable is looked up by name as well as by its contents.
+        std::fs::rename(&kext, kext.with_extension("old")).unwrap();
+        assert!(esp_runs(), "a renamed driver reused the previous ESP");
+        assert!(!esp_runs());
         std::fs::remove_dir_all(&d).unwrap();
     }
 
