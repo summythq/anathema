@@ -133,6 +133,12 @@ fn py_str_list(items: &[&String]) -> String {
     format!("[{}]", parts.join(", "))
 }
 
+/// Padding slots of the ACPI platform expert that get a named kernel method, not the parent class's: (slot, method).
+const ACPI_DT_SLOTS: [(&str, &str); 2] = [
+    ("__ZN16IOPlatformExpert26_RESERVEDIOPlatformExpert5Ev", "__ZN18IODTPlatformExpert13getTargetNameEPci"),
+    ("__ZN16IOPlatformExpert26_RESERVEDIOPlatformExpert6Ev", "__ZN18IODTPlatformExpert14getProductNameEPci"),
+];
+
 /// More than twice any score a driver gives itself (ours: 100000 at most).
 pub const SCORE_STEP: i64 = 1_000_000;
 
@@ -184,10 +190,37 @@ fn get32(img: &[u8], at: u64, what: &str) -> Result<u32> {
     Ok(u32::from_le_bytes(img.get(at..at + 4).ok_or_else(|| anyhow!("{what} at {at:#x} is outside the image"))?.try_into().unwrap()))
 }
 
+/// A vtable need not end with a null pointer. Bound it by the next distinct
+/// symbol or section end so adjacent data cannot supply or receive a method.
+fn index_vtables(m: &Macho, load: u64, spans: &mut HashMap<u64, u64>) -> Result<()> {
+    let symbols = m.defined_symbols()?;
+    let mut ends: Vec<_> = symbols.iter().map(|(_, addr)| *addr).collect();
+    ends.extend(m.sects.iter().filter_map(|s| s.addr.checked_add(s.size)));
+    ends.extend(m.segs.iter().filter_map(|s| s.vm.checked_add(s.fs)));
+    ends.sort_unstable();
+    for (name, addr) in symbols {
+        if name.starts_with("__ZTV") {
+            let i = ends.partition_point(|&a| a <= addr);
+            if let (Some(start), Some(&end)) = (load.checked_add(addr), ends.get(i)) {
+                spans.insert(start, end - addr);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The 64-bit word at an address of the kernel, None outside its file contents.
+fn kernel_word(k: &Macho, at: u64) -> Option<u64> {
+    let sg = k.segs.iter().find(|sg| sg.vm <= at && at + 8 <= sg.vm + sg.fs)?;
+    let o = (sg.fo + at - sg.vm) as usize;
+    Some(u64::from_le_bytes(k.data.get(o..o + 8)?.try_into().unwrap()))
+}
+
 pub fn link(cfg: &Config) -> Result<Output> {
     let kdata = std::fs::read(&cfg.kernel).with_context(|| format!("reading {}", cfg.kernel.display()))?;
     let kslice = x86_64_slice(&kdata).ok_or_else(|| anyhow!("{} has no x86_64 kernel", cfg.kernel.display()))?;
-    let ksyms = kernel_symbols(&Macho::parse(kslice)?)?;
+    let kernel = Macho::parse(kslice)?;
+    let ksyms = kernel_symbols(&kernel)?;
 
     let mut bundles: Vec<(String, Bundle)> = find_bundles(&cfg.ext);
     let replace = |bundles: &mut Vec<(String, Bundle)>, bid: &str, b: Bundle| match bundles.iter_mut().find(|(k, _)| k == bid) {
@@ -333,6 +366,8 @@ pub fn link(cfg: &Config) -> Result<Output> {
     let mut missing: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     // vtable slots naming a class's `_RESERVED` padding method: (entry, address in its image, class, symbol)
     let mut reserved: Vec<(usize, u64, String, String)> = Vec::new();
+    // every pointer bound to another image, per entry: address in its image -> symbol
+    let mut bound: HashMap<usize, HashMap<u64, String>> = HashMap::new();
     let (mut ext64, mut branch, mut rebase) = (0u64, 0u64, 0u64);
     for (ei, e) in entries.iter_mut().enumerate() {
         let Some(x) = e.exe.as_mut() else { continue };
@@ -356,12 +391,8 @@ pub fn link(cfg: &Config) -> Result<Output> {
                     if e.bid != "net.summyt.anathema.acpi" {
                         return None;
                     }
-                    let target = match name.as_str() {
-                        "__ZN16IOPlatformExpert26_RESERVEDIOPlatformExpert5Ev" => "__ZN18IODTPlatformExpert13getTargetNameEPci",
-                        "__ZN16IOPlatformExpert26_RESERVEDIOPlatformExpert6Ev" => "__ZN18IODTPlatformExpert14getProductNameEPci",
-                        _ => return None,
-                    };
-                    ksyms.get(target).copied()
+                    let (_, target) = ACPI_DT_SLOTS.iter().find(|(slot, _)| *slot == name)?;
+                    ksyms.get(*target).copied()
                 })
                 .or_else(|| exports_by.iter().find_map(|(_, ex)| ex.get(&name).copied()));
             let addr = match addr {
@@ -387,12 +418,13 @@ pub fn link(cfg: &Config) -> Result<Output> {
             }
             let ra = ra as u64;
             if ty == 0 && ln == 3 && pc == 0 {
+                let name = x.m.sym_at(sn)?.name;
                 if s == stub_va {
-                    let name = x.m.sym_at(sn)?.name;
                     if let Some(class) = reserved_slot_class(&name) {
-                        reserved.push((ei, ra, class, name));
+                        reserved.push((ei, ra, class, name.clone()));
                     }
                 }
+                bound.entry(ei).or_default().insert(ra, name);
                 let add = get64(&x.img, ra, "relocation")?;
                 put64(&mut x.img, ra, s.wrapping_add(add), "relocation")?;
                 ext64 += 1;
@@ -528,6 +560,92 @@ pub fn link(cfg: &Config) -> Result<Output> {
             fixed.values().sum::<usize>(),
             fixed.len()
         ));
+    }
+
+    // A slot the compiler bound to an ancestor's method although the direct parent overrides it: the parent's public
+    // header doesn't show the override (IOAccelMemoryMap::release, which unlinks the map before it is freed). kxld
+    // gives every slot the kext doesn't define itself the parent's entry; do the same, parents before children.
+    let mut spans = HashMap::new();
+    index_vtables(&kernel, 0, &mut spans)?;
+    for x in entries.iter().filter_map(|e| e.exe.as_ref()) {
+        index_vtables(&x.m, x.load, &mut spans)?;
+    }
+    let empty = HashMap::new();
+    for ei in 0..entries.len() {
+        let Some(x) = entries[ei].exe.as_ref() else { continue };
+        let (load, bound) = (x.load, bound.get(&ei).unwrap_or(&empty));
+        let defined = x.m.defined_symbols()?;
+        let syms: HashMap<&str, u64> = defined.iter().map(|(n, v)| (n.as_str(), *v)).collect();
+        // class (with its length, as mangled) -> parent class
+        let mut parents: BTreeMap<&str, String> = BTreeMap::new();
+        for (class, _) in defined.iter().filter_map(|(n, v)| Some((n.strip_prefix("__ZTV")?, v))) {
+            let Some(&at) = syms.get(format!("__ZN{class}10superClassE").as_str()) else { continue };
+            let meta = match bound.get(&at) {
+                Some(n) => Some(n.as_str()),
+                None => {
+                    let v = get64(&x.img, at, "superclass link")?.wrapping_sub(load);
+                    defined.iter().find(|(n, a)| *a == v && n.ends_with("10gMetaClassE")).map(|(n, _)| n.as_str())
+                }
+            };
+            if let Some(parent) = meta.and_then(|n| n.strip_prefix("__ZN")?.strip_suffix("10gMetaClassE")) {
+                parents.insert(class, parent.to_string());
+            }
+        }
+        let mut todo: Vec<&str> = parents.keys().copied().collect();
+        let depth = |class: &str| {
+            let (mut n, mut c) = (0, class);
+            while let Some(p) = parents.get(c).filter(|_| n <= parents.len()) {
+                (n, c) = (n + 1, p.as_str());
+            }
+            n
+        };
+        todo.sort_by_key(|c| (depth(c), *c));
+        let deps = deps_closure(&entries[ei].bid);
+        let mut count = 0usize;
+        for class in todo {
+            let own = syms[format!("__ZTV{class}").as_str()];
+            let parent_tv = format!("__ZTV{}", parents[class]);
+            let parent = syms
+                .get(parent_tv.as_str())
+                .map(|v| v + load)
+                .or_else(|| deps.iter().find_map(|d| exports_index.get(d.as_str()).and_then(|&j| exports_by[j].1.get(&parent_tv).copied())))
+                .or_else(|| ksyms.get(&parent_tv).copied())
+                .or_else(|| exports_by.iter().find_map(|(_, ex)| ex.get(&parent_tv).copied()));
+            let Some(parent) = parent else {
+                report.lines.push(format!("vtable of {class} in {}: no vtable for its parent {}", entries[ei].bid, parents[class]));
+                continue;
+            };
+            let own_method = [format!("__ZN{class}"), format!("__ZNK{class}")];
+            // Skip the two header words. Only complete slots common to both tables can inherit.
+            let Some(&child_len) = own.checked_add(load).and_then(|at| spans.get(&at)) else { continue };
+            let Some(&parent_len) = spans.get(&parent) else { continue };
+            for slot in (16..=child_len.min(parent_len).saturating_sub(8)).step_by(8) {
+                let want = match entries.iter().filter_map(|e| e.exe.as_ref()).find(|p| p.load <= parent + slot && parent + slot + 8 <= p.load + p.size) {
+                    Some(p) => get64(&p.img, parent + slot - p.load, "parent vtable")?,
+                    None => kernel_word(&kernel, parent + slot).unwrap_or(0),
+                };
+                if want == 0 {
+                    break;
+                }
+                // a method the kext defines itself is never touched, nor one it declares and lacks: that one is an error
+                let Some(name) = bound.get(&(own + slot)) else { continue };
+                if name == "___cxa_pure_virtual"
+                    || Some(&want) == ksyms.get("___cxa_pure_virtual")
+                    || own_method.iter().any(|m| name.starts_with(m.as_str()))
+                    || (entries[ei].bid == "net.summyt.anathema.acpi" && ACPI_DT_SLOTS.iter().any(|(s, _)| s == name))
+                {
+                    continue;
+                }
+                let img = &mut entries[ei].exe.as_mut().unwrap().img;
+                if get64(img, own + slot, "vtable slot")? != want {
+                    put64(img, own + slot, want, "vtable slot")?;
+                    count += 1;
+                }
+            }
+        }
+        if count != 0 {
+            report.lines.push(format!("vtable slots given the parent class's method: {count} in {}", entries[ei].bid));
+        }
     }
 
     for e in &entries {
