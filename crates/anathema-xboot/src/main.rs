@@ -3343,6 +3343,8 @@ mod uefi_app {
             copies_note.push_str(&checked);
         }
         hw.push_str(&copies_note);
+        let want_reset = fs.read(cstr16!("\\anathema\\xusbreset")).is_ok();
+        let mut reset_targets = xhci::ResetTargets::default();
         // take the usb controllers from the firmware's smm legacy support, like OpenCore's ReleaseUsbOwnership
         if fs.read(cstr16!("\\anathema\\no-usb-handoff")).is_ok() {
             println!("usb handoff: skipped, \\anathema\\no-usb-handoff exists");
@@ -3358,7 +3360,7 @@ mod uefi_app {
                 hw.push_str(s);
                 hw.push('\n');
             };
-            unsafe { xhci::usb_handoff(ecam, first, last, &|us| boot::stall(core::time::Duration::from_micros(us as u64)), &mut note) };
+            reset_targets = unsafe { xhci::usb_handoff(ecam, first, last, &|us| boot::stall(core::time::Duration::from_micros(us as u64)), &mut note) };
             let t1 = unsafe { core::arch::x86_64::_rdtsc() };
             let line = alloc::format!("done in about {} ms", (t1 - t0) / (tsc_ratio.max(1) as u64 * 100_000_000 / 1000));
             note(&line);
@@ -3512,6 +3514,20 @@ mod uefi_app {
         let copy_len = efi_memory_map_len(raw.len(), meta.map_size, mmap_cap as usize);
         if copy_len < raw.len().min(mmap_cap as usize) {
             com1("anathema-xboot: dropped the unused tail of the memory map buffer\n");
+        }
+        // Intel xHCIs the firmware left running: halt and reset them before the kernel's usb driver programs their event
+        // rings (on the 51ed that write froze the machine)
+        if want_reset && tsc_100ms != 0 {
+            unsafe {
+                let cycles_per_us = tsc_100ms.div_ceil(100_000);
+                let spin = |us: u64| {
+                    let t0 = core::arch::x86_64::_rdtsc();
+                    while core::arch::x86_64::_rdtsc().wrapping_sub(t0) < us * cycles_per_us {
+                        core::hint::spin_loop();
+                    }
+                };
+                reset_targets.reset(&spin);
+            }
         }
 
         // real firmware (seen on a coffee lake hp desktop) can leave loaded images mapped read-only with cr0.wp on,

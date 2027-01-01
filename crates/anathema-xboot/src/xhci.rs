@@ -160,14 +160,137 @@ unsafe fn take_ownership(
     log(&format!("{}: after: legacy support {:#010x} control {:#010x}", name, rd32(cap), rd32(cap + 4)));
 }
 
+/// Captured before ExitBootServices. No allocation, firmware calls or device
+/// discovery are safe during the optional reset after it.
+#[derive(Default)]
+pub struct ResetTargets {
+    controllers: [(u64, u64); 8], // PCI config address and BAR0
+    count: usize,
+}
+
+impl ResetTargets {
+    /// # Safety
+    /// Boot services have ended, ECAM and BARs remain mapped, no other driver
+    /// is using the controllers and spin_us waits at least the supplied time.
+    pub unsafe fn reset(&self, spin_us: &dyn Fn(u64)) -> usize {
+        let mut ok = 0;
+        for &(cfg, base) in &self.controllers[..self.count] {
+            let command = rd32(cfg + 4) as u16;
+            let bar = rd32(cfg + 0x10);
+            let high = if bar & 6 == 4 { rd32(cfg + 0x14) } else { 0 };
+            if bar & 1 != 0 || high == u32::MAX || (u64::from(high) << 32 | u64::from(bar & !15)) != base {
+                continue;
+            }
+            let read = |offset| rd32(base + offset);
+            let write = |offset, value| wr32(base + offset, value);
+            if reset_one(command, read, write, spin_us).is_some() {
+                ok += 1;
+            }
+        }
+        ok
+    }
+}
+
+// Intel 51ed can freeze when the OS programs the event ring of a controller
+// left running by firmware. Abort on an inaccessible register at any step.
+fn reset_one(command: u16, read: impl Fn(u64) -> u32, write: impl Fn(u64, u32), spin_us: &dyn Fn(u64)) -> Option<()> {
+    if command == u16::MAX || command & 2 == 0 {
+        return None;
+    }
+    let reg = |addr| {
+        let v = read(addr);
+        (v != u32::MAX).then_some(v)
+    };
+    let op = u64::from(reg(0)? & 0xff);
+    if op < 0x20 || op % 4 != 0 {
+        return None;
+    }
+    let cmd = reg(op)?;
+    if cmd & 2 != 0 || reg(op + 4)? & (1 << 11) != 0 {
+        return None;
+    }
+    write(op, cmd & !1); // clear Run/Stop
+    for _ in 0..200 {
+        if reg(op + 4)? & 1 != 0 { // HCHalted
+            let halted = reg(op)?;
+            if halted & 3 != 0 {
+                return None;
+            }
+            write(op, halted | 2); // HCRST
+            // Intel controllers can hang on any MMIO access in the first ms.
+            spin_us(1000);
+            for _ in 0..1000 {
+                if reg(op)? & 2 == 0 && reg(op + 4)? & (1 << 11) == 0 {
+                    return Some(());
+                }
+                spin_us(1000);
+            }
+            return None;
+        }
+        spin_us(100);
+    }
+    None
+}
+
+#[cfg(test)]
+mod reset_tests {
+    use super::reset_one;
+    use core::cell::Cell;
+
+    #[test]
+    fn memory_decode_is_required_before_mmio() {
+        for command in [0, 1, 4, 0xffff] {
+            assert_eq!(reset_one(command, |_| panic!(), |_, _| panic!(), &|_| panic!()), None);
+        }
+    }
+
+    #[test]
+    fn halt_timeout_never_starts_reset() {
+        let waits = Cell::new(0);
+        let writes = Cell::new(0);
+        let read = |o| match o { 0 => 0x40, 0x40 => 1, 0x44 => 0, _ => panic!() };
+        let write = |o, v| { assert_eq!((o, v), (0x40, 0)); writes.set(writes.get() + 1); };
+        let spin = |us| waits.set(waits.get() + us);
+        assert_eq!(reset_one(2, read, write, &spin), None);
+        assert_eq!((writes.get(), waits.get()), (1, 20_000));
+    }
+
+    #[test]
+    fn inaccessible_register_aborts_at_each_step_and_reset_waits_one_ms() {
+        let reads = [(0, 0x40), (0x40, 5), (0x44, 0), (0x44, 1), (0x40, 4), (0x40, 4), (0x44, 1)];
+        for bad in 0..=reads.len() {
+            let index = Cell::new(0);
+            let delay = Cell::new(0);
+            let writes = Cell::new(0);
+            let read = |o| {
+                let i = index.get();
+                assert_eq!(o, reads[i].0);
+                if writes.get() == 2 { assert!(delay.get() >= 1000); }
+                index.set(i + 1);
+                if i == bad { u32::MAX } else { reads[i].1 }
+            };
+            let write = |o, v| {
+                assert_eq!((index.get(), o, v), [(3, 0x40, 4), (5, 0x40, 6)][writes.get()]);
+                delay.set(0);
+                writes.set(writes.get() + 1);
+            };
+            let ok = reset_one(2, read, write, &|us| delay.set(delay.get() + us));
+            assert_eq!(ok.is_some(), bad == reads.len());
+            assert_eq!(index.get(), (bad + 1).min(reads.len()));
+            assert_eq!(writes.get(), usize::from(bad >= 3) + usize::from(bad >= 5));
+        }
+    }
+}
+
 /// Hand every usb controller (pci class 0c03) over from the firmware, like OpenCore's ReleaseUsbOwnership, and on Intel
 /// PCH xHCIs route the ports to xHCI.
 ///
 /// # Safety
 /// The ECAM window and the controllers' BARs must be mapped as they are while boot services run, and nothing else may
 /// be using the controllers.
-pub unsafe fn usb_handoff(ecam: u64, first: u8, last: u8, stall_us: &dyn Fn(usize), log: &mut dyn FnMut(&str)) {
+pub unsafe fn usb_handoff(ecam: u64, first: u8, last: u8, stall_us: &dyn Fn(usize), log: &mut dyn FnMut(&str)) -> ResetTargets {
     use alloc::format;
+    let mut targets = ResetTargets::default();
     for b in first..=last {
         for d in 0..32u8 {
             for f in 0..8u8 {
@@ -197,7 +320,7 @@ pub unsafe fn usb_handoff(ecam: u64, first: u8, last: u8, stall_us: &dyn Fn(usiz
                 } else {
                     bar0 as u64 & !0xf
                 };
-                if bar0 & 1 != 0 || base == 0 || cmd & 2 == 0 {
+                if bar0 & 1 != 0 || base == 0 || cmd == u16::MAX || cmd & 2 == 0 {
                     log(&format!("{}: no usable bar0 (bar {:#x}, command {:#06x}), skipped", name, bar0, cmd));
                     continue;
                 }
@@ -207,6 +330,10 @@ pub unsafe fn usb_handoff(ecam: u64, first: u8, last: u8, stall_us: &dyn Fn(usiz
                     match xhci_legacy_cap(xecp, &mut read) {
                         Some(off) => take_ownership(base + off as u64, XHCI_SMI_ENABLES, stall_us, log, &name),
                         None => log(&format!("{}: xhci, no legacy cap (xecp {:#x})", name, xecp)),
+                    }
+                    if vendor == 0x8086 && targets.count < targets.controllers.len() {
+                        targets.controllers[targets.count] = (c, base);
+                        targets.count += 1;
                     }
                     if is_intel_pch_xhci(vendor, device) {
                         let (pssen, usb3prm, xusb2pr, xusb2prm) = (rd32(c + 0xd8), rd32(c + 0xdc), rd32(c + 0xd0), rd32(c + 0xd4));
@@ -228,4 +355,5 @@ pub unsafe fn usb_handoff(ecam: u64, first: u8, last: u8, stall_us: &dyn Fn(usiz
             }
         }
     }
+    targets
 }
